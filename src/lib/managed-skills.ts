@@ -138,8 +138,7 @@ function missing(error: unknown): boolean {
   return (error as NodeJS.ErrnoException).code === "ENOENT";
 }
 
-/** Find user-scope skills created by an older Codex /import that duplicate
- * the skills supplied by darkroom@cc-settings. Never follows symlinks. */
+/** Find legacy imports of active or retired darkroom@cc-settings skills. */
 export async function scanLegacyCodexSkills(home = homedir()): Promise<LegacyCodexSkillScan> {
   const agentsRoot = join(resolve(home), ".agents");
   const root = join(agentsRoot, "skills");
@@ -165,9 +164,11 @@ export async function scanLegacyCodexSkills(home = homedir()): Promise<LegacyCod
   const movableNames: string[] = [];
   const blockedNames: string[] = [];
   for (const entry of await readdir(root, { withFileTypes: true })) {
-    if (!active.has(entry.name)) continue;
+    const isDirectory = entry.isDirectory() && !entry.isSymbolicLink();
+    if (!active.has(entry.name) && !(isDirectory && (await matchesRetiredSkill(root, entry.name))))
+      continue;
     overlapNames.push(entry.name);
-    if (entry.isDirectory() && !entry.isSymbolicLink()) movableNames.push(entry.name);
+    if (isDirectory) movableNames.push(entry.name);
     else blockedNames.push(entry.name);
   }
   return {
@@ -235,6 +236,12 @@ export async function migrateLegacyCodexSkills(
   const movedNames: string[] = [];
   try {
     for (const name of scan.movableNames) {
+      if (
+        !(ACTIVE_SKILLS as readonly string[]).includes(name) &&
+        !(await matchesRetiredSkill(scan.root, name))
+      ) {
+        throw new Error(`Legacy skill changed during migration: ${name}`);
+      }
       await rename(join(scan.root, name), join(backupDir, name));
       movedNames.push(name);
     }
@@ -778,6 +785,17 @@ function gitBlobId(bytes: Uint8Array): string {
   return createHash("sha1").update(`blob ${bytes.length}\0`).update(bytes).digest("hex");
 }
 
+async function matchesRetiredSkill(skillsDir: string, name: string): Promise<boolean> {
+  const known = Object.hasOwn(RETIRED_SKILL_BLOBS, name) ? RETIRED_SKILL_BLOBS[name] : undefined;
+  if (!known) return false;
+  const dir = join(skillsDir, name);
+  if (!(await lstat(dir).catch(() => null))?.isDirectory()) return false;
+  const path = join(dir, "SKILL.md");
+  if (!(await lstat(path).catch(() => null))?.isFile()) return false;
+  const bytes = await readFile(path).catch(() => null);
+  return bytes !== null && known.includes(gitBlobId(bytes));
+}
+
 /** Tombstoned skill directories still present in `skillsDir` whose SKILL.md is
  *  an unmodified copy of a version cc-settings shipped. Full installs remove
  *  only sentinel-recorded files, so skills installed before the sentinel
@@ -785,13 +803,7 @@ function gitBlobId(bytes: Uint8Array): string {
 export async function scanRetiredSkills(skillsDir: string): Promise<string[]> {
   const found: string[] = [];
   for (const name of TOMBSTONE_SKILLS) {
-    const known = RETIRED_SKILL_BLOBS[name];
-    if (!known) continue;
-    const dir = join(skillsDir, name);
-    const info = await lstat(dir).catch(() => null);
-    if (!info?.isDirectory()) continue;
-    const bytes = await readFile(join(dir, "SKILL.md")).catch(() => null);
-    if (bytes && known.includes(gitBlobId(bytes))) found.push(name);
+    if (await matchesRetiredSkill(skillsDir, name)) found.push(name);
   }
   return found;
 }

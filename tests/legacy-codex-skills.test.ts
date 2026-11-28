@@ -13,6 +13,7 @@ import {
 const REPO = resolve(import.meta.dir, "..");
 const SETUP = join(REPO, "src", "setup.ts");
 const MIGRATE = join(REPO, "src", "scripts", "migrate-legacy-codex-skills.ts");
+const RETIRED_FIXTURES = join(REPO, "tests", "fixtures", "retired-skills");
 
 interface CommandResult {
   exitCode: number;
@@ -20,7 +21,11 @@ interface CommandResult {
   stderr: string;
 }
 
-async function seedSkill(home: string, name: string, content = name): Promise<string> {
+async function seedSkill(
+  home: string,
+  name: string,
+  content: string | Uint8Array = name,
+): Promise<string> {
   const dir = join(home, ".agents", "skills", name);
   await mkdir(dir, { recursive: true });
   await writeFile(join(dir, "SKILL.md"), content);
@@ -138,6 +143,27 @@ describe("legacy Codex skill migration", () => {
       expect(await readFile(join(home, ".agents", "skills", "programa", "SKILL.md"), "utf8")).toBe(
         "keep programa",
       );
+    } finally {
+      await rm(home, { recursive: true, force: true });
+    }
+  });
+
+  test("--apply backs up an exact shipped copy under its retired name and keeps an edited copy", async () => {
+    const home = await mkdtemp(join(tmpdir(), "cc-legacy-retired-skills-"));
+    try {
+      const shippedShip = await readFile(join(RETIRED_FIXTURES, "ship-SKILL.md"));
+      const shippedEffort = await readFile(join(RETIRED_FIXTURES, "effort-SKILL.md"), "utf8");
+      const editedEffort = `${shippedEffort}\nPersonal instructions.\n`;
+      const ship = await seedSkill(home, "ship", shippedShip);
+      const effort = await seedSkill(home, "effort", editedEffort);
+
+      const result = await migrateLegacyCodexSkills({ home, apply: true });
+
+      expect(result.movedNames).toEqual(["ship"]);
+      if (!result.backupDir) throw new Error("Migrated skill has no backup directory");
+      expect(await readFile(join(result.backupDir, "ship", "SKILL.md"))).toEqual(shippedShip);
+      expect(existsSync(ship)).toBe(false);
+      expect(await readFile(join(effort, "SKILL.md"), "utf8")).toBe(editedEffort);
     } finally {
       await rm(home, { recursive: true, force: true });
     }
@@ -315,10 +341,10 @@ describe("legacy Codex skill migration", () => {
 });
 
 describe("retired cc-settings skills", () => {
-  const shippedEffort = join(REPO, "tests", "fixtures", "retired-skills", "effort-SKILL.md");
+  const shippedEffort = join(RETIRED_FIXTURES, "effort-SKILL.md");
 
   test("flags a shipped copy of the renamed ship skill and keeps an edited one", async () => {
-    const shippedShip = join(REPO, "tests", "fixtures", "retired-skills", "ship-SKILL.md");
+    const shippedShip = join(RETIRED_FIXTURES, "ship-SKILL.md");
     for (const [bytes, expected] of [
       [await readFile(shippedShip), ["ship"]],
       [Buffer.from("---\nname: ship\n---\nmine\n"), []],
