@@ -24,6 +24,7 @@ import {
   median,
   percentile,
   type SessionCounts,
+  STEERING_HANDLERS,
 } from "../lib/hook-frequency.ts";
 import { claudePath } from "../lib/platform.ts";
 import { projectSlug } from "../lib/token-usage.ts";
@@ -384,6 +385,10 @@ async function main(): Promise<void> {
     }))
     .sort((a, b) => b.total - a.total);
   const rows = firingRows(entries, sessions);
+  const steeringOutputs = STEERING_HANDLERS.map((id) => ({
+    id,
+    total: sessions.reduce((total, session) => total + (session.steeringOutputs[id] ?? 0), 0),
+  }));
   const stops = stopRows(sessions);
   const stopWall = sessions.flatMap((s) => s.stopWallMs);
 
@@ -434,6 +439,7 @@ async function main(): Promise<void> {
           perSession,
           byTool,
           firings: rows,
+          steeringOutputs,
           stopHookDurations: stops,
           stopWallMs: { n: stopWall.length, p50: median(stopWall), p95: percentile(stopWall, 95) },
           combined,
@@ -467,6 +473,8 @@ async function main(): Promise<void> {
       `  ${r.event.padEnd(18)} ${r.id.padEnd(26)} ${(r.async ? "async" : "sync").padEnd(5)} ${fmt(r.median).padStart(5)} ${(r.mean === null ? "n/a" : r.mean.toFixed(1)).padStart(7)} ${fmt(r.p90).padStart(5)} ${fmt(r.total).padStart(7)}  ${where}`,
     );
   }
+  console.log("\nSteering messages and blocks recorded in the selected transcripts:");
+  for (const row of steeringOutputs) console.log(`  ${row.id.padEnd(26)} ${row.total}`);
   console.log(
     `\nStop hook durationMs as recorded by Claude Code (${stopWall.length} Stop firings; slowest hook per firing: p50 ${stopWall.length ? median(stopWall) : "n/a"} ms, p95 ${stopWall.length ? percentile(stopWall, 95) : "n/a"} ms):`,
   );
