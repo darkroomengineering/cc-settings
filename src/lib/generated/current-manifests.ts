@@ -38,6 +38,11 @@ export const CLAUDE_MANIFEST_RECORDS: readonly ClaudeManifestRecord[] = [
       removed: [],
     },
   },
+  {
+    version: 55,
+    full: { added: ["src/scripts/disk-floor.ts"], removed: [] },
+    light: { added: ["src/scripts/disk-floor.ts"], removed: [] },
+  },
 ];
 
 export const CODEX_RUNTIME_MANIFEST_RECORDS: readonly RuntimeManifestRecord[] = [
@@ -55,4 +60,5 @@ export const CODEX_RUNTIME_MANIFEST_RECORDS: readonly RuntimeManifestRecord[] = 
     ],
     removed: [],
   },
+  { version: 42, added: ["src/scripts/disk-floor.ts"], removed: [] },
 ];
