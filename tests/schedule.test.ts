@@ -18,10 +18,12 @@ import {
   isExactAbsentLaunchctlResult,
   plistPath,
   registerAutoUpdate,
+  restoreAutoUpdateState,
   snapshotAutoUpdateState,
   unregisterAutoUpdate,
   xmlEscape,
 } from "../src/lib/schedule.ts";
+import { writeSentinel } from "../src/lib/version-delta.ts";
 
 describe("decideAutoUpdate — every flag × sentinel × TTY × jobPresent combination", () => {
   const flags = ["on", "off", null] as const;
@@ -407,12 +409,12 @@ describe("launchctl bootout absence — ESRCH (real macOS response for an unload
   });
 });
 
-describe("snapshotAutoUpdateState — orphaned canonical plist reclamation", () => {
+describe("snapshotAutoUpdateState — canonical plist ownership", () => {
   // A crashed registration leaves the canonical plist with no managed
   // sentinel. Byte-exact canonical orphans are ours to reclaim; anything
   // off by a byte, a mode bit, or a dead repo pin stays preserve-only.
   // CC_SKIP_SCHEDULE=1 throughout — no real launchctl.
-  async function withOrphan<T>(
+  async function withCanonicalPlist<T>(
     mutate: (args: { home: string; plist: string; repo: string }) => Promise<void>,
     fn: (home: string) => Promise<T>,
   ): Promise<T> {
@@ -449,7 +451,7 @@ describe("snapshotAutoUpdateState — orphaned canonical plist reclamation", () 
   test.skipIf(process.platform !== "darwin")(
     "byte-exact canonical orphan → managed-restorable with the pinned repo path",
     async () => {
-      await withOrphan(
+      await withCanonicalPlist(
         async () => {},
         async (home) => {
           const snapshot = await snapshotAutoUpdateState(home, join(home, ".claude"));
@@ -463,7 +465,7 @@ describe("snapshotAutoUpdateState — orphaned canonical plist reclamation", () 
   test.skipIf(process.platform !== "darwin")(
     "tampered plist bytes stay independent-preserve-only",
     async () => {
-      await withOrphan(
+      await withCanonicalPlist(
         async ({ plist }) => {
           const bytes = await readFile(plist, "utf8");
           await writeFile(plist, bytes.replace("<integer>10</integer>", "<integer>11</integer>"));
@@ -480,7 +482,7 @@ describe("snapshotAutoUpdateState — orphaned canonical plist reclamation", () 
   test.skipIf(process.platform !== "darwin")(
     "a mode other than 0600 stays independent-preserve-only",
     async () => {
-      await withOrphan(
+      await withCanonicalPlist(
         async ({ plist }) => {
           await chmod(plist, 0o644);
         },
@@ -495,13 +497,41 @@ describe("snapshotAutoUpdateState — orphaned canonical plist reclamation", () 
   test.skipIf(process.platform !== "darwin")(
     "a pin to a deleted repo stays independent-preserve-only rather than failing the snapshot",
     async () => {
-      await withOrphan(
+      await withCanonicalPlist(
         async ({ repo }) => {
           await rm(repo, { recursive: true, force: true });
         },
         async (home) => {
           const snapshot = await snapshotAutoUpdateState(home, join(home, ".claude"));
           expect(snapshot?.restoreMode).toBe("independent-preserve-only");
+        },
+      );
+    },
+  );
+
+  test.skipIf(process.platform !== "darwin")(
+    "a managed pin to a deleted checkout can be snapshotted without granting permission to recreate the plist",
+    async () => {
+      await withCanonicalPlist(
+        async ({ home, repo }) => {
+          const claudeDir = join(home, ".claude");
+          await mkdir(claudeDir);
+          await writeSentinel(claudeDir, { auto_update: true, repo_path: repo });
+          await rm(repo, { recursive: true, force: true });
+        },
+        async (home) => {
+          const path = plistPath(home);
+          const initialPlist = await readFile(path);
+          const snapshot = await snapshotAutoUpdateState(home);
+          expect(snapshot?.restoreMode).toBe("independent-preserve-only");
+          await restoreAutoUpdateState(snapshot, home);
+          expect(await readFile(path)).toEqual(initialPlist);
+
+          await rm(path);
+          await expect(restoreAutoUpdateState(snapshot, home)).rejects.toThrow(
+            "Independent preserve-only auto-update state changed",
+          );
+          expect(existsSync(path)).toBe(false);
         },
       );
     },

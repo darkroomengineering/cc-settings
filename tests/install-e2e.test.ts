@@ -37,7 +37,7 @@ import { verifySrcManifest } from "../src/lib/hooks-fingerprint.ts";
 import { CREDIT_LINE } from "../src/lib/install-display.ts";
 import { AUDIT_PERFORMANCE_RESOURCES } from "../src/lib/install-source-inventory.ts";
 import { LIGHT_SKILLS } from "../src/lib/light-profile.ts";
-import { autoUpdateLogPath, buildPlist } from "../src/lib/schedule.ts";
+import { autoUpdateLogPath, buildPlist, plistPath } from "../src/lib/schedule.ts";
 import { GIT_ISOLATION_ENV } from "./support/git.ts";
 import { gitBashPath, prependTestPath } from "./support/portable-process.ts";
 
@@ -3498,6 +3498,43 @@ describe("install E2E — light profile", () => {
 // ---------------------------------------------------------------------------
 
 describe("install E2E — auto-update enrollment", () => {
+  test.skipIf(process.platform !== "darwin")(
+    "rollback refuses to overwrite a preserve-only auto-update job pinned to a deleted checkout",
+    async () => {
+      const home = await mkdtemp(join(tmpdir(), "cc-e2e-autoupdate-rollback-"));
+      const claudeDir = join(home, ".claude");
+      try {
+        const enrolled = await runInstall(home, ["--light", "--auto-update=on"]);
+        expect(enrolled.exitCode, `${enrolled.stdout}\n${enrolled.stderr}`).toBe(0);
+        const reinstalled = await runInstall(home, ["--light"]);
+        expect(reinstalled.exitCode, `${reinstalled.stdout}\n${reinstalled.stderr}`).toBe(0);
+
+        const staleRepo = join(home, ".claude", "worktrees", "deleted");
+        const sentinelPath = join(claudeDir, ".cc-settings-version");
+        const enrolledSentinel = JSON.parse(await readFile(sentinelPath, "utf8"));
+        expect(enrolledSentinel.auto_update).toBe(true);
+        const sentinel = JSON.stringify({ ...enrolledSentinel, repo_path: staleRepo });
+        const plist = buildPlist({
+          bunPath: process.execPath,
+          scriptPath: join(claudeDir, "src", "scripts", "auto-update.ts"),
+          logPath: autoUpdateLogPath(claudeDir),
+          repoPath: staleRepo,
+        });
+        await Promise.all([writeFile(sentinelPath, sentinel), writeFile(plistPath(home), plist)]);
+
+        const rollback = await runInstall(home, ["--rollback"]);
+
+        expect(rollback.exitCode, `${rollback.stdout}\n${rollback.stderr}`).not.toBe(0);
+        expect(`${rollback.stdout}\n${rollback.stderr}`).toContain("preserve-only auto-update job");
+        expect(await readFile(plistPath(home), "utf8")).toBe(plist);
+        expect(await readFile(sentinelPath, "utf8")).toBe(sentinel);
+      } finally {
+        await rm(home, { recursive: true, force: true });
+      }
+    },
+    { timeout: 90_000 },
+  );
+
   test.skipIf(process.platform !== "darwin")(
     "--auto-update=on writes sentinel auto_update:true and registers the launchd plist",
     async () => {

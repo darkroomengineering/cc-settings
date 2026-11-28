@@ -29,6 +29,7 @@ import { CLAUDE_DIR } from "./platform.ts";
 import {
   parseAutoUpdateState,
   restoreAutoUpdateState,
+  snapshotAutoUpdateState,
   validateAutoUpdateStateSnapshot,
 } from "./schedule.ts";
 
@@ -494,6 +495,13 @@ export async function prepareClaudeRollback(
   }
   const autoUpdateSnapshot = parseAutoUpdateState(await readFile(scheduleSidecar, "utf8"));
   await validateAutoUpdateStateSnapshot(autoUpdateSnapshot);
+  const currentAutoUpdate = await snapshotAutoUpdateState();
+  if (currentAutoUpdate?.restoreMode === "independent-preserve-only") {
+    if (autoUpdateSnapshot?.restoreMode === "managed-restorable") {
+      throw new Error("Rollback would overwrite a preserve-only auto-update job.");
+    }
+    await restoreAutoUpdateState(autoUpdateSnapshot);
+  }
   const exactSnapshot = parseClaudeBackupState(await readFile(stateSidecar, "utf8"), archivePath);
   const currentOwnership = await captureCurrentClaudeOwnership();
   if (exactSnapshot.restoreScope === "managed-absent") {

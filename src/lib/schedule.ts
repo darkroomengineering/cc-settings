@@ -359,6 +359,17 @@ function canonicalPlistCandidates(homeDir: string, claudeDir: string, repoPath: 
   ];
 }
 
+function isCanonicalPlist(
+  bytes: Uint8Array,
+  homeDir: string,
+  claudeDir: string,
+  repoPath: string,
+): boolean {
+  return canonicalPlistCandidates(homeDir, claudeDir, repoPath).some((candidate) =>
+    Buffer.from(bytes).equals(Buffer.from(candidate)),
+  );
+}
+
 function xmlUnescape(s: string): string {
   return s
     .replace(/&lt;/g, "<")
@@ -399,7 +410,7 @@ function reclaimOrphanRepoPath(
   // than turn snapshotting into a hard failure.
   const repoMetadata = lstatSync(repoPath, { throwIfNoEntry: false });
   if (!repoMetadata?.isDirectory() || repoMetadata.isSymbolicLink()) return null;
-  return canonicalPlistCandidates(homeDir, claudeDir, repoPath).includes(text) ? repoPath : null;
+  return isCanonicalPlist(bytes, homeDir, claudeDir, repoPath) ? repoPath : null;
 }
 
 /** Validate that persisted scheduler bytes can only recreate cc-settings' canonical job. */
@@ -417,8 +428,7 @@ export async function validateAutoUpdateStateSnapshot(
   if (!repoMetadata?.isDirectory() || repoMetadata.isSymbolicLink()) {
     throw new Error("Unsafe auto-update snapshot repository path");
   }
-  const bytes = Buffer.from(snapshot.plist.bytes).toString("utf8");
-  if (!canonicalPlistCandidates(homeDir, claudeDir, snapshot.repoPath).includes(bytes)) {
+  if (!isCanonicalPlist(snapshot.plist.bytes, homeDir, claudeDir, snapshot.repoPath)) {
     throw new Error("Auto-update snapshot plist is not the canonical cc-settings LaunchAgent");
   }
 }
@@ -451,12 +461,21 @@ export async function snapshotAutoUpdateState(
     !ownership.managed && plist.present
       ? reclaimOrphanRepoPath(plist.bytes, plist.mode, homeDir, claudeDir)
       : null;
+  const deletedManagedPin =
+    ownership.managed &&
+    ownership.repoPath !== null &&
+    plist.present &&
+    plist.mode === 0o600 &&
+    isCanonicalPlist(plist.bytes, homeDir, claudeDir, ownership.repoPath) &&
+    lstatSync(ownership.repoPath, { throwIfNoEntry: false }) === undefined;
   const snapshot: AutoUpdateStateSnapshot = {
     plist,
     loaded,
     repoPath: ownership.managed ? ownership.repoPath : (reclaimedRepoPath ?? ownership.repoPath),
     restoreMode:
-      ownership.managed || (!metadata && !loaded) || reclaimedRepoPath !== null
+      (ownership.managed && !deletedManagedPin) ||
+      (!metadata && !loaded) ||
+      reclaimedRepoPath !== null
         ? "managed-restorable"
         : "independent-preserve-only",
   };
