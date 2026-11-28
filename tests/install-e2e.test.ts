@@ -3003,6 +3003,7 @@ describe("install E2E — uninstall ownership", () => {
             "src/lib/generated/current-manifests.ts",
             "src/scripts/emit-manifests.ts",
             "src/hooks/dispatch-handlers.ts",
+            "src/scripts/disk-floor.ts",
             "src/lib/hooks-doc.ts",
             "src/scripts/gen-hooks-doc.ts",
             "skills/case-study/SKILL.md",

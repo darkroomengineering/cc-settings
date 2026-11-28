@@ -1,4 +1,4 @@
-// SessionStart starts two background bun scripts. A child bun does not inherit the
+// SessionStart starts background bun scripts. A child bun does not inherit the
 // parent's --config, so it must be started with the shipped bunfig itself or a
 // project bunfig.toml `preload` runs inside it.
 
@@ -32,7 +32,8 @@ describe("session-start background scripts", () => {
       await mkdir(project, { recursive: true });
       await copyFile(BUNFIG, join(home, ".claude", "src", "bunfig.toml"));
       const ran = (name: string) => join(root, `${name}-ran`);
-      for (const name of ["prune-mcp-auth-cache", "refresh-knowledge-index"]) {
+      const background = ["prune-mcp-auth-cache", "disk-floor", "refresh-knowledge-index"];
+      for (const name of background) {
         await writeFile(
           join(scripts, `${name}.ts`),
           `await Bun.write(${JSON.stringify(ran(name))}, "x");\n`,
@@ -54,9 +55,9 @@ describe("session-start background scripts", () => {
       });
       await proc.exited;
 
-      // Both children ran, so the absence of the preload marker is meaningful.
-      expect(await waitFor(ran("prune-mcp-auth-cache"), 10_000)).toBe(true);
-      expect(await waitFor(ran("refresh-knowledge-index"), 10_000)).toBe(true);
+      for (const name of background) {
+        expect(await waitFor(ran(name), 10_000), name).toBe(true);
+      }
       await Bun.sleep(300);
       expect(existsSync(preloadMarker)).toBe(false);
     } finally {
