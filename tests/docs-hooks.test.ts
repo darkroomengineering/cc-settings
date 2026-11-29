@@ -102,7 +102,26 @@ describe("hook-bench coverage", () => {
       matcher: "NotebookEdit",
     });
     expect(benchCoverage([...entries, notebook])).toEqual([
-      "dispatch PreToolUse (PreToolUse, matcher NotebookEdit): no payload in buildCases has a tool its matcher accepts",
+      "dispatch PreToolUse (PreToolUse, matcher NotebookEdit): no payload in buildCases matches",
+    ]);
+  });
+
+  test("rejects a resume payload for a startup-only entry", () => {
+    const startup = entry({ id: "cache-cold", event: "SessionStart", matcher: "startup" });
+    expect(benchCoverage([...entries, startup])).toEqual([
+      "cache-cold (SessionStart, matcher startup): no payload in buildCases matches",
+    ]);
+  });
+
+  test("rejects a Bash payload excluded by an if filter", () => {
+    const filtered = entry({
+      id: "check-docs-before-install",
+      event: "PreToolUse",
+      matcher: "Bash",
+      filter: "Bash(npm install*)",
+    });
+    expect(benchCoverage([...entries, filtered])).toEqual([
+      "check-docs-before-install (PreToolUse, matcher Bash, if Bash(npm install*)): no payload in buildCases matches",
     ]);
   });
 });

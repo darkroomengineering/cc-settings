@@ -117,6 +117,20 @@ export interface ToolCall {
   failed: boolean;
 }
 
+const STEERING_CONTEXT = [
+  ["quota-steer", "UserPromptSubmit", /^\[quota:(?:elevated|critical|exhausted)\]/m],
+  [
+    "tool-cadence",
+    "PostToolUse",
+    /^(?:Review queue: \d+ agent results unreviewed|You committed \d+ agents' work ~\d+s after the first spawn)/m,
+  ],
+  ["promote-memory", "PostToolUse", /^Saved a `(?:project|feedback)` learning locally \(/m],
+  ["knowledge-hint", "PreToolUse", /^\[team-knowledge\] Notes that may apply to this step:/m],
+] as const;
+
+export const STEERING_HANDLERS = [...STEERING_CONTEXT.map(([id]) => id), "ask-gate"] as const;
+type SteeringHandler = (typeof STEERING_HANDLERS)[number];
+
 export interface SessionCounts {
   id: string;
   calls: ToolCall[];
@@ -133,6 +147,7 @@ export interface SessionCounts {
   stopHooks: { command: string; durationMs: number }[];
   /** Per Stop firing: the slowest hook's durationMs. */
   stopWallMs: number[];
+  steeringOutputs: Partial<Record<SteeringHandler, number>>;
 }
 
 function obj(v: unknown): Record<string, unknown> | undefined {
@@ -157,7 +172,31 @@ export function emptyCounts(id: string): SessionCounts {
     spanMs: 0,
     stopHooks: [],
     stopWallMs: [],
+    steeringOutputs: {},
   };
+}
+
+function countSteeringOutput(attachment: Record<string, unknown>, into: SessionCounts): void {
+  const bump = (id: SteeringHandler) => {
+    into.steeringOutputs[id] = (into.steeringOutputs[id] ?? 0) + 1;
+  };
+  if (attachment.type === "hook_additional_context" && Array.isArray(attachment.content)) {
+    for (const [id, event, signature] of STEERING_CONTEXT) {
+      if (
+        attachment.hookEvent === event &&
+        attachment.content.some((text) => typeof text === "string" && signature.test(text))
+      )
+        bump(id);
+    }
+  } else if (attachment.type === "hook_blocking_error" && attachment.hookEvent === "Stop") {
+    const reason = obj(attachment.blockingError)?.blockingError;
+    if (
+      typeof reason === "string" &&
+      reason.startsWith("Your turn ends with a question in prose.")
+    ) {
+      bump("ask-gate");
+    }
+  }
 }
 
 /** Fold one transcript (main or subagent thread) into `into`. Tool calls and
@@ -223,6 +262,9 @@ export function countTranscript(text: string, into: SessionCounts, main: boolean
             parts.some((b) => b.type === "text") &&
             !parts.some((b) => b.type === "tool_result"));
       if (main && isPrompt) into.prompts++;
+    } else if (entry.type === "attachment") {
+      const attachment = obj(entry.attachment);
+      if (attachment) countSteeringOutput(attachment, into);
     } else if (main && entry.type === "system") {
       if (entry.subtype === "compact_boundary") into.compactions++;
       else if (entry.subtype === "turn_duration") {

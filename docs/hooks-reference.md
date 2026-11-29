@@ -81,6 +81,7 @@ This surface may change between Claude Code releases without notice — regenera
 |-------|------|----------------|----------|
 | `UserPromptSubmit` | User submits a prompt, before Claude sees it | -- | Yes |
 | `UserPromptExpansion` | User prompt expansion events (e.g., skill or template expansion) | -- | Yes |
+| `MessageDisplay` | Transforms batches of assistant text as they render (v2.1.152). Input includes `turn_id`, `message_id`, `index`, `final` and `delta`. The `displayContent` output replaces the rendered batch. The default timeout is 10 s, and a failure or timeout displays the original text. [Claude Code hook reference](https://code.claude.com/docs/en/hooks#messagedisplay) | -- | Display waits for the result. The hook has no decision control |
 | `Notification` | Claude sends a notification to the user | Notification type | No |
 | `Stop` | Claude finishes generating a response | -- | Yes |
 | `StopFailure` | Turn ends due to API error (rate limit, auth failure) | -- | No |

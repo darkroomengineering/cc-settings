@@ -11,12 +11,13 @@
 // The cost ceiling covers both arms.
 // Exit 0: nothing changed, every case passed, or the run could not finish
 // (missing CLI, auth, cost ceiling), which warns instead of blocking.
-// Exit 1: a changed skill has no case, a blocking rule fired, or
+// Exit 1: a changed skill has no case, a capture failed, a blocking rule fired, or
 // evals/quarantine.json has an expired or malformed entry.
 
 import {
   cpSync,
   existsSync,
+  mkdirSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
@@ -89,8 +90,8 @@ export function classifyArms(oldScore: number, newScore: number, threshold: numb
   return "still-failing";
 }
 
-export function splitCost(total: string, arms: number): string {
-  return String(Number(total) / arms);
+export function splitCost(total: number, arms: number): number {
+  return total / arms;
 }
 
 function git(args: string[]): string | null {
@@ -189,46 +190,63 @@ function runnerFlags(maxCost: string): string[] {
   ];
 }
 
-/**
- * Writes history.jsonl for each multi-turn case of `targets` in `plugin`, from
- * a fresh run of its source case, and returns the capture cost. A failed
- * capture leaves no history, so that case errors and goes ungraded.
- */
-function captureHistories(
+/** Refresh the selected multi-turn histories and return the unspent arm budget. */
+export function captureHistories(
   plugin: string,
   cases: Map<string, string[]>,
   targets: string[],
-  maxCost: string,
+  maxCost: number,
+  captureOne = capture,
 ): number {
-  let cost = 0;
+  let remaining = maxCost;
   for (const c of captureCases(join(plugin, "evals"))) {
     if (!(cases.get(c.name) ?? []).some((tag) => targets.includes(tag))) continue;
-    const result = capture(plugin, c, runnerFlags(maxCost));
-    cost += result.costUsd;
-    console.error(`  ${result.ok ? "captured" : "capture FAILED"}  ${c.name}: ${result.detail}`);
+    const result = captureOne(plugin, c, runnerFlags(String(remaining)));
+    if (!result.ok) throw new Error(`capture FAILED  ${c.name}: ${result.detail}`);
+    remaining -= result.costUsd;
+    if (!Number.isFinite(remaining) || result.costUsd < 0 || remaining <= 0) {
+      throw new Error(`capture exhausted the arm budget  ${c.name}`);
+    }
+    console.error(`  captured  ${c.name}: ${result.detail}`);
   }
-  return cost;
+  return remaining;
 }
 
 // Worktrees nested in ROOT each hold a full plugin copy, and the runner loads
 // every one it finds: duplicate cases, then E2BIG from the oversized argv.
 const NESTED_WORKTREES = ".worktrees";
+const CLAUDE_WORKTREES = join(".claude", "worktrees");
 
 // A throwaway plugin that mirrors ROOT without `.git` or nested worktrees.
 // `skills/` and `evals/` are copied so callers can swap a skill and capture
 // histories without touching ROOT (the runner refuses a symlinked evals dir).
-function mirrorPlugin(label: string): string {
+export function mirrorPlugin(label: string, root = ROOT): string {
   const dir = mkdtempSync(join(tmpdir(), `cc-settings-eval-${label}-`));
-  for (const entry of readdirSync(ROOT)) {
-    if ([".git", NESTED_WORKTREES, "skills", "evals"].includes(entry)) continue;
-    symlinkSync(join(ROOT, entry), join(dir, entry));
+  try {
+    for (const entry of readdirSync(root)) {
+      if ([".git", NESTED_WORKTREES, "skills", "evals"].includes(entry)) continue;
+      if (entry === ".claude-plugin") {
+        cpSync(join(root, entry), join(dir, entry), { recursive: true });
+      } else if (entry === ".claude" && existsSync(join(root, CLAUDE_WORKTREES))) {
+        mkdirSync(join(dir, entry));
+        for (const child of readdirSync(join(root, entry))) {
+          if (join(entry, child) === CLAUDE_WORKTREES) continue;
+          symlinkSync(join(root, entry, child), join(dir, entry, child));
+        }
+      } else {
+        symlinkSync(join(root, entry), join(dir, entry));
+      }
+    }
+    cpSync(join(root, "skills"), join(dir, "skills"), { recursive: true });
+    cpSync(join(root, "evals"), join(dir, "evals"), {
+      recursive: true,
+      filter: (src) => src !== join(root, "evals", "results"),
+    });
+    return dir;
+  } catch (error) {
+    rmSync(dir, { recursive: true, force: true });
+    throw error;
   }
-  cpSync(join(ROOT, "skills"), join(dir, "skills"), { recursive: true });
-  cpSync(join(ROOT, "evals"), join(dir, "evals"), {
-    recursive: true,
-    filter: (src) => !src.startsWith(join(ROOT, "evals", "results")),
-  });
-  return dir;
 }
 
 // A mirror where each skill in `swap` is replaced by its version at
@@ -459,8 +477,10 @@ function main(): never {
   }
 
   let runs: string;
+  let totalCost: number;
   try {
     runs = String(positiveNumber("--runs", flag("--runs", "1"), true));
+    totalCost = positiveNumber("--max-cost-usd", flag("--max-cost-usd", "5"), false);
   } catch (err) {
     console.error(`[eval-changed] ${(err as Error).message}`);
     process.exit(1);
@@ -501,19 +521,21 @@ function main(): never {
     process.exit(0);
   }
 
-  const totalCost = flag("--max-cost-usd", "5");
-  const armCost = baseCommit !== null ? splitCost(totalCost, 2) : totalCost;
+  const armCost = splitCost(totalCost, baseCommit !== null ? 2 : 1);
 
   console.error(
     `[eval-changed] running evals for: ${targets.join(", ")} (${runs} run(s) per case)`,
   );
-  const mirrored = existsSync(join(ROOT, NESTED_WORKTREES));
+  const mirrored = [NESTED_WORKTREES, CLAUDE_WORKTREES].some((path) =>
+    existsSync(join(ROOT, path)),
+  );
   const plugin = mirrored ? mirrorPlugin("current") : ROOT;
   let captureCost: number;
   let current: Arm;
   try {
-    captureCost = captureHistories(plugin, cases, targets, armCost);
-    current = runArm(plugin, targets, armCost, "current", runs);
+    const remaining = captureHistories(plugin, cases, targets, armCost);
+    captureCost = armCost - remaining;
+    current = runArm(plugin, targets, String(remaining), "current", runs);
   } finally {
     if (mirrored) rmSync(plugin, { recursive: true, force: true });
   }
@@ -537,8 +559,9 @@ function main(): never {
         console.error(
           `[eval-changed] base arm at ${baseCommit.slice(0, 9)} for: ${baseTargets.join(", ")}`,
         );
-        cost = (cost ?? 0) + captureHistories(dir, cases, baseTargets, armCost);
-        const old = runArm(dir, baseTargets, armCost, "base", runs);
+        const remaining = captureHistories(dir, cases, baseTargets, armCost);
+        cost = (cost ?? 0) + armCost - remaining;
+        const old = runArm(dir, baseTargets, String(remaining), "base", runs);
         if (old.report.cases) {
           reportBaseArm(old, current);
           baseRuns = caseRuns(old.report);
@@ -593,4 +616,11 @@ function main(): never {
   process.exit(blocked ? 1 : 0);
 }
 
-if (import.meta.main) main();
+if (import.meta.main) {
+  try {
+    main();
+  } catch (error) {
+    console.error(`[eval-changed] ${error instanceof Error ? error.message : String(error)}`);
+    process.exit(1);
+  }
+}

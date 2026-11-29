@@ -288,6 +288,7 @@
           "Setup",
           "UserPromptSubmit",
           "UserPromptExpansion",
+          "MessageDisplay",
           "PreSkillShellCommand",
           "PreToolUse",
           "PermissionRequest",

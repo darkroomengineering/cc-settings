@@ -137,6 +137,13 @@ describe("HookEvent schema — v11.6.0 new events", () => {
   });
 });
 
+test("HooksBlock accepts a MessageDisplay command hook", () => {
+  expect(
+    HooksBlock.safeParse({ MessageDisplay: [{ hooks: [{ type: "command", command: "true" }] }] })
+      .success,
+  ).toBe(true);
+});
+
 describe("HooksBlock — PreSkillShellCommand hook types", () => {
   const block = (hook: Record<string, unknown>) => ({
     PreSkillShellCommand: [{ matcher: "Bash", hooks: [hook] }],

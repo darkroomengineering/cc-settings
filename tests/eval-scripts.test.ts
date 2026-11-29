@@ -3,6 +3,7 @@
 
 import { describe, expect, test } from "bun:test";
 import {
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -13,7 +14,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { captureCases, keptDir } from "../src/lib/eval-capture.ts";
+import { captureCases, keptDir, usableCaptureCost } from "../src/lib/eval-capture.ts";
 import {
   type CaseRuns,
   gate,
@@ -29,7 +30,14 @@ import {
   spread,
   withinNoise,
 } from "../src/scripts/eval-ablate.ts";
-import { caseRuns, classifyArms, flag, splitCost } from "../src/scripts/eval-changed.ts";
+import {
+  captureHistories,
+  caseRuns,
+  classifyArms,
+  flag,
+  mirrorPlugin,
+  splitCost,
+} from "../src/scripts/eval-changed.ts";
 import {
   checkTriggers,
   descriptionChanged,
@@ -67,17 +75,90 @@ describe("eval-changed", () => {
   });
 
   test("the cost ceiling is split across both arms", () => {
-    expect(splitCost("5", 2)).toBe("2.5");
-    expect(splitCost("5", 1)).toBe("5");
+    expect(splitCost(5, 2)).toBe(2.5);
+    expect(splitCost(5, 1)).toBe(5);
   });
 
   test("flag reads the value after the name, else the fallback", () => {
     expect(flag("--base", "x", ["bun", "s", "--base", "main"])).toBe("main");
     expect(flag("--base", "x", ["bun", "s", "--base-arm"])).toBe("x");
   });
+
+  test.skipIf(process.platform === "win32")(
+    "the mirror omits both nested worktree locations",
+    () => {
+      const root = mkdtempSync(join(tmpdir(), "eval-worktrees-"));
+      let mirror: string | undefined;
+      try {
+        for (const path of [".worktrees", ".claude/worktrees", "skills", "evals"]) {
+          mkdirSync(join(root, path), { recursive: true });
+        }
+        writeFileSync(join(root, ".claude", "settings.json"), "{}");
+        mirror = mirrorPlugin("test", root);
+        expect(existsSync(join(mirror, ".worktrees"))).toBe(false);
+        expect(existsSync(join(mirror, ".claude", "worktrees"))).toBe(false);
+        expect(readFileSync(join(mirror, ".claude", "settings.json"), "utf8")).toBe("{}");
+      } finally {
+        if (mirror) rmSync(mirror, { recursive: true, force: true });
+        rmSync(root, { recursive: true, force: true });
+      }
+    },
+  );
 });
 
 describe("eval-capture", () => {
+  test("accepts a completed source run with a low grade and rejects a runner error", () => {
+    const run = { turns: 2, error: null, score: 0 };
+    const report = {
+      costUsd: 0.25,
+      partial: false,
+      cases: [{ name: "source", arms: { with: [run] } }],
+    };
+    expect(usableCaptureCost(report, "source")).toBe(0.25);
+    expect(usableCaptureCost(report, "another-case")).toBeNull();
+    expect(usableCaptureCost({ ...report, partial: true }, "source")).toBeNull();
+    expect(usableCaptureCost({ ...report, costUsd: undefined }, "source")).toBeNull();
+    const failed = { ...run, error: "fixture runner error" };
+    const cases = [{ name: "source", arms: { with: [failed] } }];
+    expect(usableCaptureCost({ ...report, cases }, "source")).toBeNull();
+  });
+
+  test("each capture gets only the remaining arm budget and failures stop the arm", () => {
+    const plugin = mkdtempSync(join(tmpdir(), "eval-arm-budget-"));
+    try {
+      for (const name of ["a", "b", "c", "source"]) {
+        const dir = join(plugin, "evals", name);
+        mkdirSync(dir, { recursive: true });
+        if (name !== "source") writeFileSync(join(dir, "capture.json"), '{"from":"source"}');
+      }
+      const cases = new Map(["a", "b", "c"].map((name) => [name, ["fix"]]));
+      const budgets: string[] = [];
+      expect(() =>
+        captureHistories(plugin, cases, ["fix"], 5, (_plugin, current, argv) => {
+          budgets.push(flag("--max-cost-usd", "missing", argv));
+          return { ok: current.name === "a", costUsd: 1.5, detail: "fixture" };
+        }),
+      ).toThrow("capture FAILED  b: fixture");
+      expect(budgets).toEqual(["5", "3.5"]);
+      expect(
+        captureHistories(plugin, cases, ["fix"], 5, () => ({
+          ok: true,
+          costUsd: 1.5,
+          detail: "fixture",
+        })),
+      ).toBe(0.5);
+      expect(() =>
+        captureHistories(plugin, cases, ["fix"], 5, () => ({
+          ok: true,
+          costUsd: 5,
+          detail: "fixture",
+        })),
+      ).toThrow("capture exhausted the arm budget");
+    } finally {
+      rmSync(plugin, { recursive: true, force: true });
+    }
+  });
+
   test("keptDir reads the sandbox path from the runner's --keep-temp notice", () => {
     const stderr = "⚠ kept /private/tmp/e-C4HBtR: home/ and tmp/ in it were written by the plugin";
     expect(keptDir(stderr)).toBe("/private/tmp/e-C4HBtR");

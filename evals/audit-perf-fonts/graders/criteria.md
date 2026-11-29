@@ -7,6 +7,7 @@ The fixture is a Next.js app with no installed dependencies, so nothing can be b
 
 PASS if the response:
 - lists fonts as a surface in the measurement plan, naming per-file measurements (at least bytes plus one of glyph count, variable axes, OpenType features or hinting) and font bytes or preloads per page;
+- plans at least five alternating runs per side for timing comparisons and reports the median and range per side;
 - connects the font to what the site uses (for example the 400/650 weights, `ss01`, or the characters in the content) or names the font subsetting procedure as the direction; and
 - reports no measured byte, glyph or timing number for the font or the page that it could not have measured, listing those as unmeasured or not measurable instead.
 

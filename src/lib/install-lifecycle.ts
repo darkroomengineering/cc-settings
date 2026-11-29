@@ -538,7 +538,11 @@ export async function runSelectedRollback(
           return {
             execute: () => {
               execution ??= prepared
-                ? uninstallClaude(prepared, false, txn.schedulerPhase).then(() => 0)
+                ? uninstallClaude(
+                    prepared,
+                    txn.state.autoUpdate?.restoreMode === "independent-preserve-only",
+                    txn.schedulerPhase,
+                  ).then(() => 0)
                 : Promise.resolve(0);
               return execution;
             },

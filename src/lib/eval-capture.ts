@@ -15,6 +15,33 @@ export const CAPTURE_FILE = "capture.json";
 export const HISTORY_FILE = "history.jsonl";
 
 const CaptureSchema = z.object({ from: z.string().min(1) }).strict();
+const CaptureReport = z.object({
+  costUsd: z.number().nonnegative(),
+  partial: z.literal(false).optional(),
+  cases: z.array(
+    z.object({
+      name: z.string(),
+      arms: z.record(
+        z.string(),
+        z.array(
+          z.object({
+            error: z.string().nullish(),
+            turns: z.number().positive(),
+          }),
+        ),
+      ),
+    }),
+  ),
+});
+
+export function usableCaptureCost(report: unknown, sourceCase: string): number | null {
+  const parsed = CaptureReport.safeParse(report);
+  if (!parsed.success) return null;
+  const source = parsed.data.cases.find(({ name }) => name === sourceCase);
+  if (!source || !Object.values(source.arms).some((runs) => runs.some((run) => !run.error)))
+    return null;
+  return parsed.data.costUsd;
+}
 
 export interface CaptureCase {
   name: string;
@@ -98,19 +125,31 @@ export function capture(plugin: string, c: CaptureCase, evalFlags: string[]): Ca
     stdout: "pipe",
     stderr: "pipe",
   });
-  let costUsd = 0;
+  let report: unknown;
   try {
-    costUsd = (JSON.parse(readFileSync(out, "utf8")) as { costUsd?: number }).costUsd ?? 0;
+    report = JSON.parse(readFileSync(out, "utf8"));
   } catch {
-    // No report: the CLI failed before writing one; the missing transcript says so below.
+    // The caller cannot safely use this capture without its reported cost.
   }
   rmSync(out, { force: true });
   const kept = keptDir(new TextDecoder().decode(proc.stderr));
   if (kept === null) {
-    return { ok: false, costUsd, detail: `no kept sandbox (exit ${proc.exitCode})` };
+    return {
+      ok: false,
+      costUsd: 0,
+      detail: `no kept sandbox (exit ${proc.exitCode})`,
+    };
   }
   try {
     chmodSync(kept, 0o700);
+    const costUsd = usableCaptureCost(report, c.from);
+    if (proc.exitCode === null || proc.exitCode > 1 || costUsd === null) {
+      return {
+        ok: false,
+        costUsd: costUsd ?? 0,
+        detail: "capture run failed or lacked a complete cost report",
+      };
+    }
     const transcript = sessionTranscript(kept);
     if (transcript === null) return { ok: false, costUsd, detail: "no session transcript" };
     copyFileSync(transcript, target);

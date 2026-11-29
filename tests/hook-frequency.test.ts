@@ -162,6 +162,47 @@ describe("countTranscript and firingsFor", () => {
     expect(by("post-edit")).toBe(1); // the failed Write is excluded
     expect(by("notify")).toBeNull();
   });
+
+  test("counts steering output once from each transcript attachment", () => {
+    const context = (hookEvent: string, ...content: string[]) => ({
+      type: "hook_additional_context",
+      hookEvent,
+      content,
+    });
+    const quota = "[quota:critical] Quota is nearly spent.";
+    const attachments = [
+      context("UserPromptSubmit", quota),
+      context("PreToolUse", "[team-knowledge] Notes that may apply to this step:\n- note"),
+      context(
+        "PostToolUse",
+        "Review queue: 3 agent results unreviewed.\nSaved a `project` learning locally (example).",
+        "You committed 3 agents' work ~10s after the first spawn.",
+      ),
+      { type: "hook_success", hookEvent: "UserPromptSubmit", stdout: quota },
+      context("PreToolUse", quota),
+      {
+        type: "hook_blocking_error",
+        hookEvent: "Stop",
+        blockingError: { blockingError: "Your turn ends with a question in prose. Use the tool." },
+      },
+    ];
+    const counts = emptyCounts("steering");
+    countTranscript(transcript, counts, true);
+    countTranscript(
+      attachments
+        .map((attachment) => JSON.stringify({ type: "attachment", attachment }))
+        .join("\n"),
+      counts,
+      false,
+    );
+    expect(counts.steeringOutputs).toEqual({
+      "quota-steer": 1,
+      "tool-cadence": 1,
+      "promote-memory": 1,
+      "knowledge-hint": 1,
+      "ask-gate": 1,
+    });
+  });
 });
 
 describe("percentile", () => {

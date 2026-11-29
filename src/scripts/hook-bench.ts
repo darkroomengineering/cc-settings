@@ -25,6 +25,7 @@ import {
   type HookEntry,
   hooksConfigPath,
   loadHookEntries,
+  matchesFilter,
   matchesTool,
   median,
   percentile,
@@ -50,7 +51,7 @@ export const SKIP: Record<string, string> = {
 const SESSION = "00000000-0000-4000-8000-000000000001";
 
 interface Variant {
-  /** Tool the payload represents; also selects which matchers it satisfies. */
+  /** Tool the payload represents, for the report. */
   tool?: string;
   payload: Record<string, unknown>;
   /** Run in the temp work dir instead of the repo (hooks that rewrite files). */
@@ -173,15 +174,30 @@ function buildCases(work: string, sample: string, transcript: string): Record<st
   };
 }
 
-/** The payloads a config entry runs: those whose tool its matcher accepts. The
- *  bench does not evaluate `if` filters, so a filtered entry runs every payload
- *  its matcher accepts. */
+const MATCHER_FIELD: Partial<Record<string, string>> = {
+  SessionStart: "source",
+  PreCompact: "trigger",
+  PostCompact: "trigger",
+  PreModelSwitch: "to_model",
+  PostModelSwitch: "to_model",
+};
+
 function variantsFor(e: HookEntry, cases: Record<string, Variant[]>): Variant[] {
-  return (cases[e.id] ?? []).filter((v) => !v.tool || matchesTool(e.matcher, v.tool));
+  return (cases[e.id] ?? []).filter(({ payload, tool }) => {
+    if (payload.hook_event_name !== e.event) return false;
+    const field = MATCHER_FIELD[e.event];
+    const value = field ? payload[field] : tool;
+    if (typeof value === "string" && !matchesTool(e.matcher, value)) return false;
+    if (field && typeof value !== "string") return false;
+    const input = payload.tool_input;
+    const command =
+      input && typeof input === "object" && "command" in input ? input.command : undefined;
+    return matchesFilter(e.filter, tool ?? "", typeof command === "string" ? command : "");
+  });
 }
 
 /** Gaps between the config and this bench: a synchronous entry with neither a
- *  skip reason nor a payload its matcher accepts, and a payload or skip key no
+ *  skip reason nor a matching payload, and a payload or skip key no
  *  synchronous entry has. */
 export function benchCoverage(entries: readonly HookEntry[]): string[] {
   const cases = buildCases("", "", "");
@@ -196,7 +212,7 @@ export function benchCoverage(entries: readonly HookEntry[]): string[] {
       problems.add(`${e.id}: synchronous hook with no payload in buildCases and no SKIP reason`);
     else if (hasCase && variantsFor(e, cases).length === 0)
       problems.add(
-        `${e.id} (${e.event}, matcher ${e.matcher ?? "none"}): no payload in buildCases has a tool its matcher accepts`,
+        `${e.id} (${e.event}, matcher ${e.matcher ?? "none"}${e.filter ? `, if ${e.filter}` : ""}): no payload in buildCases matches`,
       );
   }
   for (const id of Object.keys(cases))
@@ -377,10 +393,10 @@ async function main(): Promise<void> {
       }
       const variants = variantsFor(e, cases);
       if (variants.length === 0) {
-        skipped.push({ id: e.id, event: e.event, reason: "no payload its matcher accepts" });
+        skipped.push({ id: e.id, event: e.event, reason: "no matching payload" });
         continue;
       }
-      const key = `${e.event}:${e.matcher}:${e.id}`;
+      const key = JSON.stringify([e.event, e.matcher, e.filter, e.id]);
       if (tested.has(key)) continue;
       tested.add(key);
       for (const v of variants) {
