@@ -6,6 +6,7 @@ All notable changes to cc-settings are documented here.
 
 ## [Unreleased]
 
+- `bun run process-lease` starts managed background commands on macOS and Linux. Parallel sessions can claim a shared command independently. The pilot reports when a command can be stopped, with automatic termination available per launch through `--apply` (OSS-267).
 - Session start clears Rust build caches from idle git-cow spare checkouts when the home volume falls below 80 GiB of free space. It clears incremental caches first and leaves active worktrees alone (OSS-265).
 - Adding, removing or renaming an installed file needs no hand edits to the install manifests anymore. `bun run manifests:emit` derives the Claude and Codex file lists from the tracked source tree and appends the next manifest version (Claude 53, Codex runtime 40); CI fails when the committed records are out of date (OSS-256).
 - `rules/releases.md` now installs. It was added without a manifest version, so no install had received it.
