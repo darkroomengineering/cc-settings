@@ -164,6 +164,31 @@ Small habits make the biggest difference in how well sessions go:
 7. **When something feels off, look before you guess.** `whats-on.ts` shows what is installed and
    active; [troubleshooting](./docs/troubleshooting.md) covers hook warnings and install health.
 
+## Share and clean up background commands
+
+On macOS and Linux, start a temporary server from the project worktree. In an installed Claude setup:
+
+```sh
+lease_script="$HOME/.claude/src/scripts/process-lease.ts"
+bun --no-env-file "$lease_script" start session-a -- bun run dev
+```
+
+The JSON result gives you a lease ID and a private log path. Pass the ID to `claim LEASE_ID session-b`,
+`release LEASE_ID session-a`, or `status LEASE_ID` to use the same server from another worktree.
+Give each consumer a distinct owner label and claim the lease before using the server. Repeat
+`claim` to renew a claim. Claims last 15 minutes by default. `keep` holds a server for manual use
+until `unkeep`. Steering messages leave claims alone. `list` shows commands across worktrees
+that use the same local user account.
+
+The pilot reports a command as eligible 60 seconds after its final claim ends. Run `stop LEASE_ID`
+to stop an eligible command, or pass `--apply` at launch to stop it automatically when eligible.
+The supervisor sends `SIGTERM` only to its own process group. Use foreground commands that stay in
+that group and handle `SIGTERM`. This pilot covers commands you start through the launcher. Native
+interactive shells and existing processes are outside its scope.
+
+Codex installations include the script in the plugin's `src/scripts/`. In the cc-settings checkout,
+use `bun run process-lease` with the same arguments.
+
 ## Make it better for everyone
 
 cc-settings improves when people feed back what they learn. There are three levels, from quickest
