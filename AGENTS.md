@@ -129,7 +129,9 @@ Default to no comment. Add one only when an agent without it would make a wrong 
 
 ### Ask Through the Question Tool
 
-Ask only a decision that changes the work and that the user alone knows. Read before asking. Make routine calls (conventional default) yourself; state the assumption. Per round: at most 4 questions, 2 to 4 concrete options, recommended first, through the host's question tool (`AskUserQuestion`; Codex `request_user_input`), never a prose list. Ask any user decision, mid-task too, through the tool that turn; never end a turn on a prose question.
+Read before asking. Make routine decisions yourself and state any assumption that affects the work. Always ask for the user's guidance, preferences, missing information, or decisions through the host's interactive question tool (`AskUserQuestion` in Claude Code), including during ongoing work. Ask at most 4 related questions per round. Offer 2 to 4 concrete options when useful, with the recommendation first. Use free text in the form when the answer needs it.
+
+If the interactive tool is unavailable, finish the work that can proceed and pause the work that depends on the answer. State what is blocked and how to enable the form if the host offers a way. Keep the question itself in the interactive form.
 
 ### Plan Before Multi-File Changes
 
