@@ -289,11 +289,9 @@ export interface KnownVendorPattern {
 
 export const KNOWN_VENDOR_HOOK_PATTERNS: KnownVendorPattern[] = [
   {
-    // Programa terminal app (Programa.app ships this exact template; verified
-    // against the bundled CLI's strings, 2026-08-04). Gated on being inside a
-    // programa surface, fail-open to an empty JSON reply. Exactly the six
-    // events programa 0.4.0 installs.
-    rx: /^\[ -n "\$PROGRAMA_SURFACE_ID" \] && command -v programa >\/dev\/null 2>&1 && programa claude-hook (?:prompt-submit|pre-tool-use|session-start|session-end|stop|notification) \|\| echo '\{\}'$/,
+    // Programa's CLI/CLI+HookSettingsIO.swift installs this exact template
+    // and uses post-tool-use for both PostToolUse and PostToolUseFailure.
+    rx: /^\[ -n "\$PROGRAMA_SURFACE_ID" \] && command -v programa >\/dev\/null 2>&1 && programa claude-hook (?:prompt-submit|pre-tool-use|permission-request|post-tool-use|session-start|session-end|subagent-start|subagent-stop|stop|notification) \|\| echo '\{\}'$/,
     vendor: "programa",
     match: [
       `[ -n "$PROGRAMA_SURFACE_ID" ] && command -v programa >/dev/null 2>&1 && programa claude-hook stop || echo '{}'`,

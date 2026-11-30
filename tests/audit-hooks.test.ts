@@ -1023,13 +1023,17 @@ describe("classifyHookCommand — known-vendor templates", () => {
     for (const event of [
       "prompt-submit",
       "pre-tool-use",
+      "permission-request",
+      "post-tool-use",
       "session-start",
       "session-end",
+      "subagent-start",
+      "subagent-stop",
       "stop",
       "notification",
     ]) {
       const r = classifyHookCommand(programaCmd(event));
-      expect(r.severity).toBe("trusted");
+      expect(r.severity, event).toBe("trusted");
       expect(r.reasons[0]).toContain("programa");
     }
   });
@@ -1057,7 +1061,7 @@ describe("classifyHookCommand — known-vendor templates", () => {
     }
   });
 
-  test("only the six verified event names match — not arbitrary lowercase or option-shaped tokens", () => {
+  test("rejects unrecognized event names and option-shaped tokens", () => {
     for (const bad of ["not-a-real-event", "--help", "-", "stopp", "pre-tool"]) {
       expect(classifyHookCommand(programaCmd(bad)).severity).toBe("unknown");
     }
