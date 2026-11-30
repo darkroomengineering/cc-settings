@@ -16,7 +16,7 @@
 		"figma": {
 			"type": "http",
 			"url": "https://mcp.figma.com/mcp",
-			"serverInstructions": "Figma design inspection and extraction: tokens, styles, component props, variables, and file structure. Use for design-to-code workflows, design fidelity checks, and extracting design tokens. Prefer this over screenshot-based workflows when structured design data is needed."
+			"serverInstructions": "Figma design inspection and extraction: tokens, styles, component props, variables, and file structure. Use for design-to-code workflows, design fidelity checks, and extracting design tokens. Prefer this over screenshot-based workflows when structured design data is needed. When writing to a Figma file (slides, frames, text), first list the file's enabled libraries and search its design system, then apply the library's text styles and color variables by reference; never set a font family, font size, or hex color directly. If the team's brand library is not enabled in the file, or its fonts are unavailable, stop and tell the user to enable the library and remove Figma's default styles instead of falling back to default fonts."
 		}
 	}
 }
