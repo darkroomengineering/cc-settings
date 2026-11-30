@@ -48,6 +48,24 @@ export const CLAUDE_MANIFEST_RECORDS: readonly ClaudeManifestRecord[] = [
     full: { added: ["src/scripts/process-lease.ts"], removed: [] },
     light: { added: ["src/scripts/process-lease.ts"], removed: [] },
   },
+  {
+    version: 57,
+    full: {
+      added: [
+        "skills/research-sources/LICENSE",
+        "skills/research-sources/SKILL.md",
+        "skills/research-sources/references/appstore.md",
+        "skills/research-sources/references/hn.md",
+        "skills/research-sources/references/linkedin.md",
+        "skills/research-sources/references/reddit.md",
+        "skills/research-sources/references/x.md",
+        "skills/research-sources/references/youtube.md",
+        "src/lib/rsrc.ts",
+      ],
+      removed: [],
+    },
+    light: { added: ["src/lib/rsrc.ts"], removed: [] },
+  },
 ];
 
 export const CODEX_RUNTIME_MANIFEST_RECORDS: readonly RuntimeManifestRecord[] = [
@@ -67,4 +85,19 @@ export const CODEX_RUNTIME_MANIFEST_RECORDS: readonly RuntimeManifestRecord[] = 
   },
   { version: 42, added: ["src/scripts/disk-floor.ts"], removed: [] },
   { version: 43, added: ["src/scripts/process-lease.ts"], removed: [] },
+  {
+    version: 44,
+    added: [
+      "skills/research-sources/LICENSE",
+      "skills/research-sources/SKILL.md",
+      "skills/research-sources/references/appstore.md",
+      "skills/research-sources/references/hn.md",
+      "skills/research-sources/references/linkedin.md",
+      "skills/research-sources/references/reddit.md",
+      "skills/research-sources/references/x.md",
+      "skills/research-sources/references/youtube.md",
+      "src/lib/rsrc.ts",
+    ],
+    removed: [],
+  },
 ];
