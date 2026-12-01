@@ -5,12 +5,12 @@
 // must never wait on `gh`.
 
 import { spawn } from "node:child_process";
-import { open, readdir, readFile } from "node:fs/promises";
-import { join } from "node:path";
+import { link, mkdir, open, readdir, readFile, rename, stat, unlink } from "node:fs/promises";
+import { dirname, join } from "node:path";
 import { z } from "zod";
-import { isPlainObject, readValidatedState, writeState } from "./hook-runtime.ts";
-import { CLAUDE_DIR, hookBunArgv } from "./platform.ts";
-import { endsWithProseQuestion } from "./prose-question.ts";
+import { isPlainObject, readState, writeState } from "./hook-runtime.ts";
+import { CLAUDE_DIR, claudePath, hookBunArgv } from "./platform.ts";
+import { proseQuestionLine } from "./prose-question.ts";
 
 // Claude Code keeps one `<pid>.json` per running session here (interactive and
 // background); `claude agents --json` reads the same files but takes ~2 s.
@@ -114,13 +114,28 @@ function firstAskQuestion(input: unknown): string {
     : "AskUserQuestion";
 }
 
-/** The question the transcript ends on, or null. An AskUserQuestion is pending
- *  until a tool_result carries its tool_use_id; prose is pending when the last
- *  thing the assistant did was write text ending in a question. Any later tool
- *  call or real user message clears it. Both rules look only at entries after
- *  the question, so a tail read that cut off older turns stays correct. */
+/** A user entry typed by the person: `origin.kind` "human", or (older
+ *  transcripts) no origin, not `isMeta`, and no tool_result. Task
+ *  notifications, peer messages, skill bodies and hook reminders are user
+ *  entries too, and none of them answers a question. */
+function isHumanTurn(entry: Record<string, unknown>, blocks: unknown[]): boolean {
+  if (isPlainObject(entry.origin)) return entry.origin.kind === "human";
+  if (entry.isMeta === true) return false;
+  return !blocks.some((b) => isPlainObject(b) && b.type === "tool_result");
+}
+
+/** The question the transcript ends on, or null.
+ *  - An AskUserQuestion stays pending until a tool_result carries its
+ *    tool_use_id or the person types a new message; later assistant blocks,
+ *    sibling tool calls and synthetic user entries leave it pending.
+ *  - Prose is pending when the assistant's last action was text whose
+ *    question line (proseQuestionLine) ends in `?`; any later assistant block
+ *    or a human turn clears it.
+ *  Both rules look only at entries after the question, so a tail read that
+ *  cut off older turns stays correct. */
 export function pendingQuestion(jsonl: string): PendingQuestion | null {
-  let pending: (PendingQuestion & { id?: string }) | null = null;
+  const asks = new Map<string, string>();
+  let prose: string | null = null;
   for (const line of jsonl.split("\n")) {
     if (!line.trim()) continue;
     let entry: unknown;
@@ -131,31 +146,35 @@ export function pendingQuestion(jsonl: string): PendingQuestion | null {
     }
     if (!isPlainObject(entry) || !isPlainObject(entry.message)) continue;
     const content = entry.message.content;
-    const blocks = Array.isArray(content) ? content : [{ type: "text", text: content }];
+    const blocks: unknown[] = Array.isArray(content) ? content : [{ type: "text", text: content }];
     if (entry.type === "user") {
-      const results = blocks.filter((b) => isPlainObject(b) && b.type === "tool_result");
-      if (results.length < blocks.length) {
-        pending = null;
+      if (isHumanTurn(entry, blocks)) {
+        asks.clear();
+        prose = null;
         continue;
       }
-      if (pending?.id && results.some((b) => isPlainObject(b) && b.tool_use_id === pending?.id)) {
-        pending = null;
+      for (const b of blocks) {
+        if (isPlainObject(b) && b.type === "tool_result" && typeof b.tool_use_id === "string") {
+          asks.delete(b.tool_use_id);
+        }
       }
     } else if (entry.type === "assistant") {
       for (const b of blocks) {
         if (!isPlainObject(b)) continue;
-        if (b.type === "tool_use" && b.name === "AskUserQuestion" && typeof b.id === "string") {
-          pending = { kind: "ask", text: firstAskQuestion(b.input), id: b.id };
-        } else if (b.type === "tool_use") {
-          pending = null;
+        if (b.type === "tool_use") {
+          prose = null;
+          if (b.name === "AskUserQuestion" && typeof b.id === "string") {
+            asks.set(b.id, firstAskQuestion(b.input));
+          }
         } else if (b.type === "text" && typeof b.text === "string" && b.text.trim()) {
-          pending = endsWithProseQuestion(b.text) ? { kind: "prose", text: b.text.trim() } : null;
+          prose = proseQuestionLine(b.text);
         }
       }
     }
   }
-  if (!pending) return null;
-  return { kind: pending.kind, text: pending.text };
+  const ask = [...asks.values()].at(-1);
+  if (ask !== undefined) return { kind: "ask", text: ask };
+  return prose === null ? null : { kind: "prose", text: prose };
 }
 
 // ── PR checks ────────────────────────────────────────────────────────────────
@@ -172,8 +191,15 @@ export const PrListSchema = z.array(
     title: z.string(),
     reviewDecision: z.string().nullable().optional(),
     statusCheckRollup: z.array(RollupEntrySchema).nullable().optional(),
+    isDraft: z.boolean().optional(),
+    mergeable: z.string().nullable().optional(),
   }),
 );
+
+/** `gh pr list` returns 30 by default; ask for this many and report a full
+ *  page as "N+" rather than as an exact count. */
+export const PR_LIST_LIMIT = 100;
+export const PR_LIST_FIELDS = "number,title,statusCheckRollup,reviewDecision,isDraft,mergeable";
 
 export type CheckState = "failing" | "pending" | "green" | "none";
 
@@ -204,10 +230,13 @@ export function classifyChecks(rollup: z.infer<typeof RollupEntrySchema>[]): Che
 }
 
 export type PrState =
+  | "draft"
+  | "conflicts"
   | "failing"
   | "pending"
   | "no-checks"
   | "ready"
+  | "merge-unknown"
   | "changes-requested"
   | "needs-review";
 
@@ -217,88 +246,156 @@ export interface PrSummary {
   state: PrState;
 }
 
-/** Mergeable means green checks AND an approving review: repos under the org
- *  ruleset require one, and an empty reviewDecision does not mean approved. */
+function prState(pr: z.infer<typeof PrListSchema>[number]): PrState {
+  if (pr.isDraft === true) return "draft";
+  if (pr.mergeable === "CONFLICTING") return "conflicts";
+  const checks = classifyChecks(pr.statusCheckRollup ?? []);
+  if (checks === "failing") return "failing";
+  if (checks === "pending") return "pending";
+  if (checks === "none") return "no-checks";
+  if (pr.reviewDecision === "CHANGES_REQUESTED") return "changes-requested";
+  if (pr.reviewDecision !== "APPROVED") return "needs-review";
+  // GitHub computes mergeability lazily and answers UNKNOWN until it has.
+  return pr.mergeable === "MERGEABLE" ? "ready" : "merge-unknown";
+}
+
+/** Ready to merge means not a draft, no conflicts (`mergeable` MERGEABLE),
+ *  green checks AND an approving review: repos under the org ruleset require
+ *  one, and an empty reviewDecision does not mean approved. */
 export function summarizePrs(raw: unknown): PrSummary[] {
-  return PrListSchema.parse(raw).map((pr) => {
-    const checks = classifyChecks(pr.statusCheckRollup ?? []);
-    const state: PrState =
-      checks === "failing"
-        ? "failing"
-        : checks === "pending"
-          ? "pending"
-          : checks === "none"
-            ? "no-checks"
-            : pr.reviewDecision === "APPROVED"
-              ? "ready"
-              : pr.reviewDecision === "CHANGES_REQUESTED"
-                ? "changes-requested"
-                : "needs-review";
-    return { number: pr.number, title: pr.title, state };
-  });
+  return PrListSchema.parse(raw).map((pr) => ({
+    number: pr.number,
+    title: pr.title,
+    state: prState(pr),
+  }));
 }
 
 // ── PR count cache (statusline) ──────────────────────────────────────────────
 
-export const PR_CACHE_STATE = "needs-me-prs.json";
-export const PR_CACHE_TTL_MS = 60_000;
-const PR_CACHE_CAP = 50;
-
-// Keyed by working directory: one statusline per workspace renders from its
-// own entry, so concurrent workspaces never overwrite each other's count.
+// One file per working directory under ~/.claude/tmp/needs-me-prs/, so
+// concurrent statuslines never read-modify-write a shared file. A refresh is
+// claimed by creating `<key>.claim` exclusively; only the process that creates
+// it starts `gh`, and the refresher deletes it when done.
 // `open` is null when the last refresh failed (no gh, no auth, not a GitHub
 // repo); `at` still advances, so a failing source is retried once per TTL.
-export const PrCacheSchema = z.record(
-  z.string(),
-  z.object({ at: z.number(), open: z.number().nullable() }),
-);
-export type PrCache = z.infer<typeof PrCacheSchema>;
+export const PR_CACHE_DIR = "needs-me-prs";
+export const PR_CACHE_TTL_MS = 60_000;
+/** A claim older than this belongs to a refresher that died; take it over. */
+export const PR_CLAIM_STALE_MS = 30_000;
+/** The refresher deletes entries and claims untouched for this long. */
+const PR_CACHE_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 
-export function setPrCacheEntry(
-  cache: PrCache,
-  cwd: string,
-  open: number | null,
-  now: number,
-): PrCache {
-  const next: PrCache = { ...cache, [cwd]: { at: now, open } };
-  return Object.fromEntries(
-    Object.entries(next)
-      .sort((a, b) => b[1].at - a[1].at)
-      .slice(0, PR_CACHE_CAP),
-  );
+const PrCacheEntrySchema = z.object({
+  cwd: z.string(),
+  at: z.number(),
+  open: z.number().nullable(),
+});
+export type PrCacheEntry = z.infer<typeof PrCacheEntrySchema>;
+
+function prCacheKey(cwd: string): string {
+  return Bun.hash(cwd).toString(36);
 }
 
-export async function readPrCache(tmpDir?: string): Promise<PrCache> {
-  return readValidatedState(PR_CACHE_STATE, PrCacheSchema, {}, tmpDir);
+/** State-file name (relative to ~/.claude/tmp) of the entry for `cwd`. */
+export function prCacheName(cwd: string): string {
+  return `${PR_CACHE_DIR}/${prCacheKey(cwd)}.json`;
+}
+
+function prClaimPath(cwd: string): string {
+  return join(claudePath("tmp"), PR_CACHE_DIR, `${prCacheKey(cwd)}.claim`);
+}
+
+export async function readPrCacheEntry(cwd: string): Promise<PrCacheEntry | null> {
+  const parsed = PrCacheEntrySchema.safeParse(await readState<unknown>(prCacheName(cwd), null));
+  // The key is a hash; a colliding directory's entry is not this one's.
+  return parsed.success && parsed.data.cwd === cwd ? parsed.data : null;
 }
 
 export async function writePrCount(cwd: string, open: number | null, now = Date.now()) {
-  await writeState(PR_CACHE_STATE, setPrCacheEntry(await readPrCache(), cwd, open, now));
+  await writeState(prCacheName(cwd), { cwd, at: now, open } satisfies PrCacheEntry);
+}
+
+/** Create the claim file exclusively. A claim older than PR_CLAIM_STALE_MS is
+ *  moved aside first. Rename moves whatever file is there now, which can be a
+ *  fresh claim another process created after this one judged the old one
+ *  stale; the inode check catches that and links the fresh claim back. */
+export async function claimPrRefresh(cwd: string, now = Date.now()): Promise<boolean> {
+  const path = prClaimPath(cwd);
+  await mkdir(dirname(path), { recursive: true });
+  const create = async () => {
+    await (await open(path, "wx")).close();
+    return true;
+  };
+  try {
+    return await create();
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST") return false;
+  }
+  try {
+    const seen = await stat(path);
+    if (now - seen.mtimeMs <= PR_CLAIM_STALE_MS) return false;
+    const aside = `${path}.${process.pid}-${Math.random().toString(36).slice(2)}.stale`;
+    await rename(path, aside);
+    if ((await stat(aside)).ino !== seen.ino) {
+      await link(aside, path).catch(() => {});
+      await unlink(aside).catch(() => {});
+      return false;
+    }
+    await unlink(aside).catch(() => {});
+    return await create();
+  } catch {
+    return false;
+  }
+}
+
+export async function releasePrRefresh(cwd: string): Promise<void> {
+  await unlink(prClaimPath(cwd)).catch(() => {});
+}
+
+/** Delete entries and claims nobody has touched in a week. Runs in the
+ *  background refresher, never on the statusline's path. */
+export async function prunePrCache(now = Date.now()): Promise<void> {
+  const dir = join(claudePath("tmp"), PR_CACHE_DIR);
+  const names = await readdir(dir).catch(() => [] as string[]);
+  await Promise.all(
+    names.map(async (name) => {
+      const path = join(dir, name);
+      const info = await stat(path).catch(() => null);
+      if (info && now - info.mtimeMs > PR_CACHE_MAX_AGE_MS) await unlink(path).catch(() => {});
+    }),
+  );
 }
 
 const NEEDS_ME_SCRIPT = join(import.meta.dir, "..", "scripts", "needs-me.ts");
 
+function startRefresher(cwd: string): void {
+  const [bin = "bun", ...args] = hookBunArgv();
+  const child = spawn(bin, [...args, NEEDS_ME_SCRIPT, "--refresh-prs", cwd], {
+    cwd,
+    detached: true,
+    stdio: "ignore",
+    windowsHide: true,
+  });
+  child.on("error", () => void releasePrRefresh(cwd));
+  child.unref();
+}
+
 /** The cached open-PR count for `cwd`. When the entry is missing or older than
- *  the TTL, claim the refresh by stamping `at` first (so a burst of renders
- *  starts one `gh`, not one each), then start the refresher detached and
+ *  the TTL and this process wins the claim, start the refresher detached and
  *  return the old value without waiting for it. */
 export async function cachedPrCount(cwd: string, now = Date.now()): Promise<number> {
-  const cache = await readPrCache();
-  const entry = cache[cwd];
+  const entry = await readPrCacheEntry(cwd);
   if (!entry || now - entry.at > PR_CACHE_TTL_MS) {
     try {
-      await writeState(PR_CACHE_STATE, setPrCacheEntry(cache, cwd, entry?.open ?? null, now));
-      const [bin = "bun", ...args] = hookBunArgv();
-      const child = spawn(bin, [...args, NEEDS_ME_SCRIPT, "--refresh-prs", cwd], {
-        cwd,
-        detached: true,
-        stdio: "ignore",
-        windowsHide: true,
-      });
-      child.on("error", () => {});
-      child.unref();
+      if (await claimPrRefresh(cwd, now)) {
+        try {
+          startRefresher(cwd);
+        } catch {
+          await releasePrRefresh(cwd);
+        }
+      }
     } catch {
-      // A failed claim or spawn costs this refresh only; the old count renders.
+      // A failed claim costs this refresh only; the old count renders.
     }
   }
   return entry?.open ?? 0;
@@ -344,7 +441,11 @@ export async function needsMeCounts(opts: {
 export function formatNeedsMeSegment(counts: NeedsMeCounts): string {
   return [
     counts.agents > 0 ? plural(counts.agents, "agent") : "",
-    counts.prs > 0 ? plural(counts.prs, "PR") : "",
+    counts.prs >= PR_LIST_LIMIT
+      ? `${PR_LIST_LIMIT}+ PRs`
+      : counts.prs > 0
+        ? plural(counts.prs, "PR")
+        : "",
     counts.questions > 0 ? plural(counts.questions, "question") : "",
   ]
     .filter(Boolean)

@@ -10,14 +10,19 @@
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { stripVTControlCharacters } from "node:util";
 import {
   type LiveSession,
   type PendingQuestion,
+  PR_LIST_FIELDS,
+  PR_LIST_LIMIT,
   type PrState,
   type PrSummary,
   pendingQuestion,
+  prunePrCache,
   readLiveSessions,
   readTranscriptTail,
+  releasePrRefresh,
   summarizePrs,
   writePrCount,
 } from "../lib/needs-me.ts";
@@ -83,8 +88,10 @@ export async function fetchPrs(cwd: string, timeoutMs = GH_TIMEOUT_MS): Promise<
       "list",
       "--author",
       "@me",
+      "--limit",
+      String(PR_LIST_LIMIT),
       "--json",
-      "number,title,statusCheckRollup,reviewDecision",
+      PR_LIST_FIELDS,
     ],
     {
       cwd,
@@ -159,22 +166,35 @@ const PR_LABEL: Record<PrState, string> = {
   ready: "green and approved, ready to merge",
   "needs-review": "green, waiting for review",
   "changes-requested": "green, changes requested",
+  "merge-unknown": "green and approved, GitHub has not computed mergeability yet",
+  conflicts: "merge conflicts",
   failing: "checks failing",
   pending: "checks pending",
   "no-checks": "no checks",
+  draft: "draft",
 };
 
 const PR_ORDER: PrState[] = [
   "ready",
   "needs-review",
   "changes-requested",
+  "merge-unknown",
+  "conflicts",
   "failing",
   "pending",
   "no-checks",
+  "draft",
 ];
 
-function oneLine(text: string, max = 160): string {
-  const flat = text.replace(/\s+/g, " ").trim();
+/** Every dynamic string (PR titles, transcript text, session fields, error
+ *  messages) goes through this before it reaches the terminal: escape
+ *  sequences are removed, whitespace runs become one space, and any control
+ *  character left is printed as `\xNN` instead of being interpreted. */
+export function oneLine(text: string, max = 160): string {
+  const flat = stripVTControlCharacters(text)
+    .replace(/\s+/g, " ")
+    .replace(/\p{Cc}/gu, (c) => `\\x${c.charCodeAt(0).toString(16).padStart(2, "0")}`)
+    .trim();
   return flat.length > max ? `${flat.slice(0, max - 1)}…` : flat;
 }
 
@@ -184,7 +204,7 @@ function tildify(path: string): string {
 }
 
 function section<T>(title: string, s: Section<T>, body: (value: T) => string[]): string[] {
-  if (s.status === "unavailable") return [`${title}: unavailable: ${s.reason}`];
+  if (s.status === "unavailable") return [`${title}: unavailable: ${oneLine(s.reason)}`];
   return [title, ...body(s.value)];
 }
 
@@ -199,29 +219,29 @@ export function formatReport(report: NeedsMeReport): string {
         s.sessionId === view.currentSessionId && view.currentSubagents
           ? `subagents: ${view.currentSubagents}`
           : "",
-      ].filter(Boolean);
+      ]
+        .map((tag) => oneLine(tag, 80))
+        .filter(Boolean);
       const suffix = tags.length > 0 ? ` (${tags.join("; ")})` : "";
-      return `  ${s.name}: ${status}, ${tildify(s.cwd)}${suffix}`;
+      return `  ${oneLine(s.name, 80)}: ${oneLine(status, 80)}, ${oneLine(tildify(s.cwd))}${suffix}`;
     });
     return [...lines, "  Subagents are listed for this session only."];
   });
 
   const prs = section("PRs waiting", report.prs, (list) => {
     if (list.length === 0) return ["  none open"];
-    return [...list]
+    const lines = [...list]
       .sort((a, b) => PR_ORDER.indexOf(a.state) - PR_ORDER.indexOf(b.state) || a.number - b.number)
       .map((pr) => `  #${pr.number} ${oneLine(pr.title, 80)}: ${PR_LABEL[pr.state]}`);
+    if (list.length >= PR_LIST_LIMIT) {
+      lines.push(`  Showing the first ${PR_LIST_LIMIT}; more may be open.`);
+    }
+    return lines;
   });
 
   const questions = section("Questions waiting on you", report.questions, (q) => {
     if (!q) return ["  none"];
-    if (q.kind === "ask") return [`  AskUserQuestion: ${oneLine(q.text)}`];
-    const last =
-      q.text
-        .split("\n")
-        .filter((l) => l.trim())
-        .at(-1) ?? q.text;
-    return [`  ${oneLine(last)}`];
+    return [q.kind === "ask" ? `  AskUserQuestion: ${oneLine(q.text)}` : `  ${oneLine(q.text)}`];
   });
 
   return [...agents, "", ...prs, "", ...questions].join("\n");
@@ -232,11 +252,16 @@ export function formatReport(report: NeedsMeReport): string {
 async function main(argv: string[]): Promise<number> {
   if (argv[0] === "--refresh-prs" && argv[1] && argv.length === 2) {
     const cwd = argv[1];
-    const open = await fetchPrs(cwd).then(
-      (prs) => prs.length,
-      () => null,
-    );
-    await writePrCount(cwd, open).catch(() => {});
+    try {
+      const open = await fetchPrs(cwd).then(
+        (prs) => prs.length,
+        () => null,
+      );
+      await writePrCount(cwd, open).catch(() => {});
+      await prunePrCache();
+    } finally {
+      await releasePrRefresh(cwd);
+    }
     return 0;
   }
   const json = argv.length === 1 && argv[0] === "--json";

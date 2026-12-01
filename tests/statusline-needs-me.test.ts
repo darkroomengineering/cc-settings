@@ -8,8 +8,9 @@
 
 import { afterAll, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
-import { join, resolve } from "node:path";
-import { makeRepo } from "./support/git.ts";
+import { dirname, join, resolve } from "node:path";
+import { prCacheName } from "../src/lib/needs-me.ts";
+import { git, makeRepo } from "./support/git.ts";
 import { prependTestPath } from "./support/portable-process.ts";
 import { spawnCapture } from "./support/proc.ts";
 import { cleanup, sandbox } from "./support/tmp.ts";
@@ -43,6 +44,19 @@ interface Seed {
   transcript?: object[];
 }
 
+function prEntryPath(home: string, cwd: string): string {
+  return join(home, ".claude", "tmp", prCacheName(cwd));
+}
+
+async function writePrEntry(
+  home: string,
+  cwd: string,
+  entry: { at: number; open: number | null },
+): Promise<void> {
+  await mkdir(dirname(prEntryPath(home, cwd)), { recursive: true });
+  await writeFile(prEntryPath(home, cwd), JSON.stringify({ cwd, ...entry }));
+}
+
 async function seedHome(seed: Seed): Promise<{ home: string; transcript: string }> {
   const home = await tempDir("cc-statusline-needs-me");
   const claude = join(home, ".claude");
@@ -54,8 +68,8 @@ async function seedHome(seed: Seed): Promise<{ home: string; transcript: string 
       JSON.stringify({ pid, sessionId, cwd: home, kind: "interactive", status: "busy" }),
     );
   }
-  if (seed.prCache) {
-    await writeFile(join(claude, "tmp", "needs-me-prs.json"), JSON.stringify(seed.prCache));
+  for (const [cwd, entry] of Object.entries(seed.prCache ?? {})) {
+    await writePrEntry(home, cwd, entry);
   }
   const transcript = join(home, "transcript.jsonl");
   await writeFile(transcript, (seed.transcript ?? []).map((e) => JSON.stringify(e)).join("\n"));
@@ -162,14 +176,65 @@ describe("statusline needs-me segment", () => {
       );
       const out = await render(home, repo, transcript, { PATH: prependTestPath(bin) });
       expect(out).toContain("5 PRs");
+      expect(await waitForOpen(home, repo, 1)).toBe(1);
+    },
+  );
 
-      const cacheFile = join(home, ".claude", "tmp", "needs-me-prs.json");
-      let open: number | null = 5;
-      for (let i = 0; i < 100 && open !== 1; i++) {
-        await Bun.sleep(100);
-        open = JSON.parse(await readFile(cacheFile, "utf8"))[repo]?.open ?? null;
-      }
-      expect(open).toBe(1);
+  test("a detached HEAD still shows the cached PR count", async () => {
+    const repo = await makeRepo("cc-statusline-needs-me-detached");
+    dirs.push(repo);
+    await git(repo, ["checkout", "-q", "--detach"]);
+    const { home, transcript } = await seedHome({
+      prCache: { [repo]: { at: Date.now(), open: 4 } },
+    });
+    const out = await render(home, repo, transcript);
+    expect(out).toContain("4 PRs");
+  });
+
+  test.skipIf(process.platform === "win32")(
+    "concurrent statuslines on one stale directory start gh once",
+    async () => {
+      const repo = await makeRepo("cc-statusline-needs-me-burst");
+      dirs.push(repo);
+      const { home, transcript } = await seedHome({
+        prCache: { [repo]: { at: Date.now() - 10 * 60_000, open: 5 } },
+      });
+      await mkdir(join(home, ".claude", "src"), { recursive: true });
+      await writeFile(join(home, ".claude", "src", "bunfig.toml"), "");
+      const dir = await tempDir("cc-statusline-needs-me-gh");
+      const bin = join(dir, "bin");
+      const calls = join(dir, "calls.log");
+      await mkdir(bin);
+      await writeFile(calls, "");
+      // Slow enough that every statusline renders before the first refresh lands.
+      await writeFile(
+        join(bin, "gh"),
+        `#!/usr/bin/env bash\necho call >> "$GH_CALLS"\nsleep 2\necho '[{"number":1,"title":"a","statusCheckRollup":[]}]'\n`,
+        { mode: 0o755 },
+      );
+      const env = { PATH: prependTestPath(bin), GH_CALLS: calls };
+      const outs = await Promise.all(
+        Array.from({ length: 8 }, () => render(home, repo, transcript, env)),
+      );
+      for (const out of outs) expect(out).toContain("5 PRs");
+      expect(await waitForOpen(home, repo, 1)).toBe(1);
+      // Give any duplicate refresher time to reach gh before counting.
+      await Bun.sleep(1500);
+      const lines = (await readFile(calls, "utf8")).split("\n").filter(Boolean);
+      expect(lines).toHaveLength(1);
     },
   );
 });
+
+async function waitForOpen(home: string, cwd: string, want: number): Promise<number | null> {
+  let open: number | null = null;
+  for (let i = 0; i < 150 && open !== want; i++) {
+    await Bun.sleep(100);
+    try {
+      open = JSON.parse(await readFile(prEntryPath(home, cwd), "utf8")).open ?? null;
+    } catch {
+      open = null;
+    }
+  }
+  return open;
+}

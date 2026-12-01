@@ -3,18 +3,20 @@
 // question rule, the session registry reader, and each section's degrade path.
 
 import { afterAll, describe, expect, setDefaultTimeout, test } from "bun:test";
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import {
   classifyChecks,
   formatNeedsMeSegment,
-  type PrCache,
   pendingQuestion,
+  prCacheName,
   readLiveSessions,
-  setPrCacheEntry,
   summarizePrs,
 } from "../src/lib/needs-me.ts";
 import { formatReport, gatherReport, type Sources } from "../src/scripts/needs-me.ts";
+
+const LIB = resolve(import.meta.dir, "..", "src", "lib", "needs-me.ts");
+
 import { prependTestPath } from "./support/portable-process.ts";
 import { spawnCapture } from "./support/proc.ts";
 import { cleanup, sandbox } from "./support/tmp.ts";
@@ -64,6 +66,10 @@ describe("formatNeedsMeSegment", () => {
     expect(formatNeedsMeSegment({ agents: 0, prs: 2, questions: 0 })).toBe("2 PRs");
     expect(formatNeedsMeSegment({ agents: 0, prs: 0, questions: 0 })).toBe("");
   });
+
+  test("a full page of PRs shows as 100+", () => {
+    expect(formatNeedsMeSegment({ agents: 0, prs: 100, questions: 0 })).toBe("100+ PRs");
+  });
 });
 
 describe("classifyChecks", () => {
@@ -97,11 +103,31 @@ describe("classifyChecks", () => {
 
 describe("summarizePrs", () => {
   const green = [{ status: "COMPLETED", conclusion: "SUCCESS" }];
-  const pr = (number: number, reviewDecision: string, statusCheckRollup: object[] = green) => ({
+  const pr = (
+    number: number,
+    reviewDecision: string,
+    statusCheckRollup: object[] = green,
+    extra: object = {},
+  ) => ({
     number,
     title: `PR ${number}`,
     reviewDecision,
     statusCheckRollup,
+    isDraft: false,
+    mergeable: "MERGEABLE",
+    ...extra,
+  });
+
+  test("ready needs a non-draft, conflict-free PR, not only green and approved", () => {
+    expect(
+      summarizePrs([
+        pr(1, "APPROVED"),
+        pr(2, "APPROVED", green, { isDraft: true }),
+        pr(3, "APPROVED", green, { mergeable: "CONFLICTING" }),
+        pr(4, "APPROVED", green, { mergeable: "UNKNOWN" }),
+        pr(5, "APPROVED", [{ status: "COMPLETED", conclusion: "FAILURE" }], { isDraft: true }),
+      ]).map((p) => p.state),
+    ).toEqual(["ready", "draft", "conflicts", "merge-unknown", "draft"]);
   });
 
   test("mergeable needs green checks and an approval", () => {
@@ -150,9 +176,54 @@ describe("pendingQuestion", () => {
     expect(q?.kind).toBe("ask");
   });
 
-  test("a turn ending in a prose question is pending", () => {
+  test("a turn ending in a prose question is pending, as its question line", () => {
     const q = pendingQuestion(jsonl([user("go"), assistant(text("Done.\n\nShould I merge it?"))]));
-    expect(q).toEqual({ kind: "prose", text: "Done.\n\nShould I merge it?" });
+    expect(q).toEqual({ kind: "prose", text: "Should I merge it?" });
+  });
+
+  test("a question followed by a code block reports the question, not the fence", () => {
+    const q = pendingQuestion(
+      jsonl([assistant(text("Run this one?\n\n```sh\nbun run needs-me\n```"))]),
+    );
+    expect(q).toEqual({ kind: "prose", text: "Run this one?" });
+  });
+
+  test("a sibling tool call or later assistant text does not clear a pending ask", () => {
+    expect(
+      pendingQuestion(jsonl([user("go"), assistant(ask("a1", "Which form?"), bash("b1"))])),
+    ).toEqual({ kind: "ask", text: "Which form?" });
+    expect(
+      pendingQuestion(
+        jsonl([
+          user("go"),
+          assistant(ask("a1", "Which form?")),
+          result("b1"),
+          assistant(text("Waiting on your answer.")),
+        ]),
+      ),
+    ).toEqual({ kind: "ask", text: "Which form?" });
+  });
+
+  test("synthetic user entries do not clear a pending ask; a human turn does", () => {
+    const asked = [user("go"), assistant(ask("a1", "Which form?"))];
+    const synthetic = [
+      {
+        type: "user",
+        origin: { kind: "task-notification" },
+        message: { content: "<task-notification>" },
+      },
+      {
+        type: "user",
+        origin: { kind: "peer" },
+        isMeta: true,
+        message: { content: "peer message" },
+      },
+      { type: "user", isMeta: true, message: { content: [{ type: "text", text: "skill body" }] } },
+    ];
+    expect(pendingQuestion(jsonl([...asked, ...synthetic]))?.kind).toBe("ask");
+    const human = { type: "user", origin: { kind: "human" }, message: { content: "never mind" } };
+    expect(pendingQuestion(jsonl([...asked, ...synthetic, human]))).toBeNull();
+    expect(pendingQuestion(jsonl([...asked, user("never mind")]))).toBeNull();
   });
 
   test("a prose question followed by a tool call or a user message is not", () => {
@@ -191,13 +262,66 @@ describe("readLiveSessions", () => {
   });
 });
 
-describe("setPrCacheEntry", () => {
-  test("keeps the 50 newest entries", () => {
-    let cache: PrCache = {};
-    for (let i = 0; i < 55; i++) cache = setPrCacheEntry(cache, `/repo/${i}`, i, i);
-    expect(Object.keys(cache)).toHaveLength(50);
-    expect(cache["/repo/0"]).toBeUndefined();
-    expect(cache["/repo/54"]).toEqual({ at: 54, open: 54 });
+// Run a snippet against the shared module under a throwaway HOME, so the
+// cache lands in that HOME's ~/.claude/tmp.
+async function inHome(home: string, body: string): Promise<string> {
+  const { stdout, exit } = await spawnCapture(
+    ["bun", "-e", `const m = await import(${JSON.stringify(LIB)});\n${body}`],
+    { env: { HOME: home, USERPROFILE: home, CC_SETTINGS_HOME: undefined } },
+  );
+  expect(exit).toBe(0);
+  return stdout.trim();
+}
+
+describe("PR count cache", () => {
+  test("concurrent writes for different directories all survive", async () => {
+    const home = await tempDir("needs-me-cache");
+    const out = await inHome(
+      home,
+      `const dirs = Array.from({ length: 12 }, (_, i) => "/repo/" + i);
+       await Promise.all(dirs.map((d, i) => m.writePrCount(d, i)));
+       const read = await Promise.all(dirs.map((d) => m.readPrCacheEntry(d)));
+       console.log(JSON.stringify(read.map((e) => e?.open ?? null)));`,
+    );
+    expect(JSON.parse(out)).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
+  });
+
+  test("of many concurrent claims for one directory exactly one wins", async () => {
+    const home = await tempDir("needs-me-claim");
+    const out = await inHome(
+      home,
+      `const won = await Promise.all(Array.from({ length: 10 }, () => m.claimPrRefresh("/repo/x")));
+       const again = await m.claimPrRefresh("/repo/x");
+       await m.releasePrRefresh("/repo/x");
+       const afterRelease = await m.claimPrRefresh("/repo/x");
+       console.log(JSON.stringify({ won: won.filter(Boolean).length, again, afterRelease }));`,
+    );
+    expect(JSON.parse(out)).toEqual({ won: 1, again: false, afterRelease: true });
+  });
+
+  test("a claim older than the stale limit is taken over by exactly one claimant", async () => {
+    const home = await tempDir("needs-me-stale-claim");
+    const out = await inHome(
+      home,
+      `await m.claimPrRefresh("/repo/y");
+       const later = Date.now() + m.PR_CLAIM_STALE_MS + 1000;
+       const won = await Promise.all(Array.from({ length: 10 }, () => m.claimPrRefresh("/repo/y", later)));
+       console.log(won.filter(Boolean).length);`,
+    );
+    expect(out).toBe("1");
+  });
+
+  test("an entry under a colliding key is not read as this directory's", async () => {
+    const home = await tempDir("needs-me-collide");
+    const name = prCacheName("/repo/z");
+    await mkdir(join(home, ".claude", "tmp", "needs-me-prs"), { recursive: true });
+    await writeFile(
+      join(home, ".claude", "tmp", name),
+      JSON.stringify({ cwd: "/repo/other", at: Date.now(), open: 7 }),
+    );
+    expect(
+      await inHome(home, `console.log(JSON.stringify(await m.readPrCacheEntry("/repo/z")));`),
+    ).toBe("null");
   });
 });
 
@@ -277,14 +401,63 @@ describe("report", () => {
     );
   });
 
-  test("a prose question shows its last line", async () => {
+  test("a prose question shows its question line", async () => {
     const out = formatReport(
       await gatherReport({
         ...ok,
-        questions: async () => ({ kind: "prose", text: "Done.\nMerge it?" }),
+        questions: async () => ({ kind: "prose", text: "Merge it?" }),
       }),
     );
     expect(out).toContain("Questions waiting on you\n  Merge it?");
+  });
+
+  test("terminal control sequences in dynamic fields are never printed raw", async () => {
+    const esc = "\u001b";
+    const evil = `${esc}]0;pwned\u0007${esc}[31mred${esc}[0m\u009bx\u0008`;
+    const out = formatReport(
+      await gatherReport({
+        agents: async () => ({
+          sessions: [
+            {
+              pid: 1,
+              sessionId: "s",
+              cwd: `/w/${evil}`,
+              kind: evil,
+              name: `name ${evil}`,
+              status: evil,
+              waitingFor: evil,
+            },
+          ],
+          currentSessionId: "s",
+          currentSubagents: evil,
+        }),
+        prs: async () => [{ number: 1, title: `title ${evil}`, state: "pending" }],
+        questions: async () => ({ kind: "ask", text: `ask ${evil}` }),
+      }),
+    );
+    expect(out).not.toMatch(/\p{Cc}(?<!\n)/u);
+    expect(out).toContain("title red\\x9bx\\x08");
+    const failed = formatReport(
+      await gatherReport({
+        agents: async () => {
+          throw new Error(`boom ${evil}`);
+        },
+        prs: ok.prs,
+        questions: ok.questions,
+      }),
+    );
+    expect(failed).toContain("Running agents: unavailable: boom red\\x9bx\\x08");
+    expect(failed).not.toContain(esc);
+  });
+
+  test("a full page of PRs says more may be open", async () => {
+    const prs = Array.from({ length: 100 }, (_, i) => ({
+      number: i + 1,
+      title: `pr ${i + 1}`,
+      state: "pending" as const,
+    }));
+    const out = formatReport(await gatherReport({ ...ok, prs: async () => prs }));
+    expect(out).toContain("  Showing the first 100; more may be open.");
   });
 });
 
@@ -349,18 +522,26 @@ describe.skipIf(process.platform === "win32")("needs-me CLI", () => {
         title: "feat: thing",
         reviewDecision: "APPROVED",
         statusCheckRollup: [{ status: "COMPLETED", conclusion: "SUCCESS" }],
+        isDraft: false,
+        mergeable: "MERGEABLE",
       },
     ]);
+    const argsLog = join(home, "gh-args.log");
     const { stdout, exit } = await spawnCapture(["bun", SCRIPT], {
       cwd: work,
       env: {
         HOME: home,
         USERPROFILE: home,
         CLAUDE_CODE_SESSION_ID: "sess-1",
-        PATH: await fakeGh(`echo '${prs}'`),
+        GH_ARGS_LOG: argsLog,
+        PATH: await fakeGh(`echo "$*" > "$GH_ARGS_LOG"; echo '${prs}'`),
       },
     });
     expect(exit).toBe(0);
+    const args = await readFile(argsLog, "utf8");
+    expect(args).toContain("--limit 100");
+    expect(args).toContain("isDraft");
+    expect(args).toContain("mergeable");
     expect(stdout).toContain("test-b0: idle, ~/work (this session)");
     expect(stdout).toContain("#12 feat: thing: green and approved, ready to merge");
     expect(stdout).toContain("AskUserQuestion: Ship it?");
@@ -381,9 +562,14 @@ describe.skipIf(process.platform === "win32")("needs-me CLI", () => {
     expect(Date.now() - started).toBeLessThan(15_000);
   });
 
-  test("--refresh-prs writes the open count for that directory", async () => {
+  test("--refresh-prs writes the open count for that directory and releases the claim", async () => {
     const home = await tempDir("needs-me-home");
     const cwd = await tempDir("needs-me-cwd");
+    const claimed = await inHome(
+      home,
+      `console.log(await m.claimPrRefresh(${JSON.stringify(cwd)}));`,
+    );
+    expect(claimed).toBe("true");
     const { exit } = await spawnCapture(["bun", SCRIPT, "--refresh-prs", cwd], {
       cwd,
       env: {
@@ -395,10 +581,15 @@ describe.skipIf(process.platform === "win32")("needs-me CLI", () => {
       },
     });
     expect(exit).toBe(0);
-    const cache = JSON.parse(
-      await Bun.file(join(home, ".claude", "tmp", "needs-me-prs.json")).text(),
+    const entry = JSON.parse(
+      await readFile(join(home, ".claude", "tmp", prCacheName(cwd)), "utf8"),
     );
-    expect(cache[cwd].open).toBe(2);
+    expect(entry).toMatchObject({ cwd, open: 2 });
+    const reclaimed = await inHome(
+      home,
+      `console.log(await m.claimPrRefresh(${JSON.stringify(cwd)}));`,
+    );
+    expect(reclaimed).toBe("true");
   });
 
   test("an unknown flag prints usage and exits 1", async () => {
