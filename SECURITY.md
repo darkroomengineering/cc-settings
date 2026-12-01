@@ -597,10 +597,12 @@ rules it holds for; one that names none holds for the push rule:
   holds `?`, `*` or a closed `[...]` is also read as `git` and as `rm` when
   the glob matches that name, in any letter case. The glob keeps its own
   case: a letter matches in either case, and a bracket matches when it holds
-  the letter in either case, so `[!S]` and `[!A-Z]` match `s` and `[Z-t]`
-  holds `a` to `t`. `/usr/bin/g?t push origin +HEAD:main`,
-  `/usr/bin/g[!A-Z]t push origin +HEAD:main`, `/bin/r[m] -rf ~` and
-  `/bin/r[Z-n] -rf ~` block, while
+  the letter in either case, so `[!S]` and `[!A-Z]` match `s`. Which
+  letters a range between letters of different case holds depends on the
+  locale's collation (macOS bash orders aAbB..zZ), so `[a-Z]`, `[Z-t]` and
+  `[!A-z]` match any letter. `/usr/bin/g?t push origin +HEAD:main`,
+  `/usr/bin/g[!A-Z]t push origin +HEAD:main`, `/usr/bin/g[a-Z]t push origin
+  +HEAD:main`, `/bin/r[m] -rf ~` and `/bin/r[Z-n] -rf ~` block, while
   a character class, an equivalence class or a collating symbol in the
   brackets (`[[:alpha:]]`, `[[=g=]]`, `[[.g.]]`) matches any character, and
   `/bin/l? -la` and the test command `[` match neither. A glob with no
@@ -634,20 +636,32 @@ rules it holds for; one that names none holds for the push rule:
 - **Globs and brace lists in a git subcommand.** The shell matches a glob
   against file names, so `git pu?h` runs push beside a file named `push`.
   When the word after `git` and its options holds `?`, `*`, a closed `[...]`
-  or a `{a,b}` list, the rules that read the command, and the rules that
-  read its text, also read it once for each subcommand a rule checks
-  (`checkout`, `commit`, `config`, `merge`, `push`, `reset`, `restore`,
-  `send-pack`, `stash`, `submodule`, `subtree`) that the glob matches, with
-  the same letter-case rules as a command word. Every word a list makes goes
-  into the command, with the empty words bash drops left out, and the
-  subcommand is found again among them, since a list can put git options in
-  front of it: `git pu?h origin +HEAD:main`, `git st[!A]sh clear`,
+  or a `{a,b}` list, or a git option before it holds a list, the rules that
+  read the command, and the rules that read its text, also read it once for
+  each subcommand a rule checks (`checkout`, `commit`, `config`, `merge`,
+  `push`, `reset`, `restore`, `send-pack`, `stash`, `submodule`, `subtree`)
+  that the glob matches, with the same letter-case rules as a command word.
+  Lists are expanded from the left, one word at a time, up to and including
+  the subcommand. Every word a list makes goes into the command, with the
+  empty words bash drops left out, and the subcommand is found again after
+  each expansion, since a list can put git options in front of it, sit in an
+  option word that hides it, or lead to another list:
+  `git pu?h origin +HEAD:main`, `git st[!A]sh clear`,
   `git co{mmit,} --no-verify -m x`, `git {,push} origin +HEAD:main`,
-  `git {-p,stash} clear` and `git {-c,core.hooksPath=/dev/null} commit -m x`
-  block, and `git s*` asks because it may be `send-pack`. A list the hook
-  does not expand is read as each of them. The same holds when git comes
-  from a variable the hook trusts, with that variable's environment and
-  directory (`G='env HUSKY=0 git'; $G co?mit -m x` blocks).
+  `git {-p,stash} clear`, `git {-c,core.hooksPath=/dev/null} commit -m x`,
+  `git -P{,} stash clear`, `git -{P,c} core.hooksPath=/dev/null commit -m x`
+  and `git {-p,-P} {stash,clear}` block, and `git s*` asks because it may be
+  `send-pack`. A list the hook does not expand is read as each of them in
+  the subcommand position, and asks in an option word. Past 16 expansions
+  the rest is not read and the command asks. A glob is matched after
+  variables and substitutions are filled in, as bash does
+  (`S=st; git ${S}a?h clear` blocks). The same holds when git comes from a
+  variable the hook trusts, with that variable's environment and directory
+  (`G='env HUSKY=0 git'; $G co?mit -m x` blocks). A word with whitespace
+  stays one word in the text the rules read (`git -C "/tmp/x stash"
+  {-P,-p} {stash,clear}` blocks). A glob or a list in `git remote set-url`,
+  `add` or `rename` counts as a remote change, so a later push to a remote
+  that was on the local disk asks, as it does after the literal command.
 - **Git subcommands that are not literal text.** When the word after `git`
   and its options holds a variable or a substitution, the push rule and the
   git hook rule read the command more than once. A variable the hook trusts
