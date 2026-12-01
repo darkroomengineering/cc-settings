@@ -258,7 +258,14 @@ Residuals:
   need a direct settings.json edit, which the deny list and the hooks
   fingerprint catch. An interactive setup where you decline the hook group that
   carries the flag asks again on every run, because nothing was applied or
-  recorded; that is the safe direction.
+  recorded; that is the safe direction. Stdin paths match exact spellings
+  only, so `bash /dev/./stdin`, `//dev/stdin` or `/proc/$$/fd/0` count as a
+  named script and the heredoc is not read. A script written to a file first
+  (`cat <<'EOF' > x.sh; bash x.sh`) is not read. Each shell stage re-reads
+  every earlier heredoc, so a very long chain of shell stages can hit the
+  hook's 5-second timeout, which blocks the command. Pipe feeders carry across
+  `;`, so `cat > d.json <<'EOF'; echo x | bash` reads the data heredoc as code;
+  that can only add a block.
 
 ## The auto-update launchd job — a persistence surface outside the four layers
 
