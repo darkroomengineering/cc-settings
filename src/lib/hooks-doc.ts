@@ -264,7 +264,7 @@ export async function updateHooksDoc(
 // Purpose column, keyed by "<event> <id>". A table cell: escape `|` as `\|`.
 export const HOOK_DESCRIPTIONS: Record<string, string> = {
   "SessionStart verify-hooks":
-    "Validates the hooks-block fingerprint on session start; warns on tampering. Names the safety-net checks personal overrides lift in a `systemMessage` shown to the user; the tampering warnings stay model context",
+    "Validates the hooks-block fingerprint on session start; warns on tampering. Names the safety-net checks personal overrides lift and the permission rules they drop in a `systemMessage` shown to the user; the tampering warnings stay model context",
   "SessionStart session-start":
     "Surfaces auto-memory pointer, auto-warms TLDR index, and prints one `Git push:` line for a GitHub origin: SSH when an agent has a key loaded, the gh login (git over HTTPS with gh's token) otherwise, or a request to log in. It reads exit codes of `ssh-add -l` and `gh auth token` only, never a credential, and mentions 1Password only on macOS when its agent socket exists. `bun ~/.claude/src/scripts/git-transport.ts` prints the same line for the current directory.",
   "SessionStart codex-verify":

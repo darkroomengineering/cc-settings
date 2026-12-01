@@ -175,6 +175,27 @@ async function liftedChecksNotice(modules: TrustedModules): Promise<string | nul
   return `ℹ cc-settings: safety-net checks lifted by personal overrides: ${lifted.join(", ")}`;
 }
 
+// A dropped rule leaves no trace in settings.json, so it is read from the
+// applied set setup records in the baseline.
+async function droppedRulesNotice(): Promise<string | null> {
+  const baseline: unknown = JSON.parse(
+    await readFile(join(claudeDir, ".cc-settings-baseline.json"), "utf8"),
+  );
+  const permissions = (
+    baseline as { personal_overrides?: { permissions?: Record<string, unknown> } } | null
+  )?.personal_overrides?.permissions;
+  const rules = (key: string): string[] => {
+    const list = permissions?.[key];
+    return Array.isArray(list) ? list.filter((r): r is string => typeof r === "string") : [];
+  };
+  const dropped = [
+    ...rules("dropAsk").map((r) => `ask ${JSON.stringify(r)}`),
+    ...rules("dropDeny").map((r) => `deny ${JSON.stringify(r)}`),
+  ];
+  if (dropped.length === 0) return null;
+  return `ℹ cc-settings: permission rules dropped by personal overrides: ${dropped.join(", ")}`;
+}
+
 async function checkHooksFingerprint(modules: TrustedModules): Promise<void> {
   const verify = await modules.fingerprint.verifyAgainstSettings();
   if (verify.status === "missing-settings") return;
@@ -291,6 +312,12 @@ async function main(): Promise<void> {
   // the others, and none may ever block session start.
   try {
     notice = await liftedChecksNotice(modules);
+  } catch {
+    // Fail open.
+  }
+  try {
+    const dropped = await droppedRulesNotice();
+    if (dropped) notice = notice ? `${notice}\n${dropped}` : dropped;
   } catch {
     // Fail open.
   }

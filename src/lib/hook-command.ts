@@ -32,24 +32,15 @@ export function safetyNetAllow(value: string | undefined): string[] {
   return value.split(",").filter((id) => SAFETY_NET_ALLOW_IDS.has(id));
 }
 
-/** The ids a PreToolUse dispatcher (or a direct safety-net.ts hook) passes to the
- *  safety net, read from the argument position those scripts parse. */
+/** The known ids on every `--safety-net-allow=` word of every hook command. A hook
+ *  can reach dispatch.ts or safety-net.ts by more paths than one pattern lists
+ *  (`hooks/./dispatch.ts`, `cd` first), so every such word is named. */
 export function liftedSafetyNetChecks(settings: unknown): string[] {
   const ids = new Set<string>();
-  for (const { event, command } of iterCommandHooks(settings)) {
-    if (event !== "PreToolUse") continue;
-    // dispatch.ts reads argv[3] (after the event name), safety-net.ts argv[2].
-    const words = shellWords(command);
-    for (const [i, word] of words.entries()) {
-      const arg = /[\\/]hooks[\\/]dispatch\.ts$/.test(word)
-        ? words[i + 1] === "PreToolUse"
-          ? words[i + 2]
-          : undefined
-        : /[\\/]hooks[\\/]safety-net\.ts$/.test(word)
-          ? words[i + 1]
-          : undefined;
-      if (!arg?.startsWith("--safety-net-allow=")) continue;
-      for (const id of safetyNetAllow(arg.slice("--safety-net-allow=".length))) ids.add(id);
+  for (const { command } of iterCommandHooks(settings)) {
+    for (const word of shellWords(command)) {
+      if (!word.startsWith("--safety-net-allow=")) continue;
+      for (const id of safetyNetAllow(word.slice("--safety-net-allow=".length))) ids.add(id);
     }
   }
   return [...ids].sort();

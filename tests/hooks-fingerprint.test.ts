@@ -703,17 +703,55 @@ describe("verify-hooks recovery command", () => {
       expect((JSON.parse(await run(direct, direct)) as Output).systemMessage).toContain(
         "lifted by personal overrides: git-push-main",
       );
+      // Any flag token in any hook command is named, however the script is reached.
+      for (const settings of [
+        bash(
+          'bun "$HOME/.claude/src/hooks/./dispatch.ts" PreToolUse --safety-net-allow=git-push-main',
+        ),
+        bash(
+          "cd ~/.claude/src/hooks && bun dispatch.ts PreToolUse --safety-net-allow=git-push-main",
+        ),
+        withSuffix(" Bash --safety-net-allow=git-push-main"),
+        bash(dispatch, "echo --safety-net-allow=git-push-main"),
+      ]) {
+        expect((JSON.parse(await run(settings, settings)) as Output).systemMessage).toContain(
+          "lifted by personal overrides: git-push-main",
+        );
+      }
       for (const settings of [
         withSuffix(""),
         // Unknown ids lift nothing at runtime.
         withSuffix(" --safety-net-allow=made-up"),
-        // The hook reads the flag only right after the event name.
-        withSuffix(" Bash --safety-net-allow=git-push-main"),
-        // Only the dispatcher reads it.
-        bash(dispatch, "echo --safety-net-allow=git-push-main"),
       ]) {
         expect(await run(settings, settings)).not.toContain("lifted");
       }
+    } finally {
+      await rm(home, { recursive: true, force: true });
+    }
+  });
+
+  test("every session shows the user the permission rules personal overrides drop", async () => {
+    const home = await mkdtemp(join(tmpdir(), "cc-verify-dropped-"));
+    const claudeDir = join(home, ".claude");
+    const settings = { hooks: {} };
+    try {
+      await mkdir(claudeDir, { recursive: true });
+      await writeSrcManifest(join(claudeDir, "src"), claudeDir, []);
+      await writeFile(join(claudeDir, "settings.json"), JSON.stringify(settings));
+      await writeFingerprint(settings, claudeDir);
+      const baseline = (permissions: unknown) =>
+        writeFile(
+          join(claudeDir, ".cc-settings-baseline.json"),
+          JSON.stringify({ personal_overrides: { safetyNet: { allow: [] }, permissions } }),
+        );
+      await baseline({ dropAsk: ["Bash(brew install:*)"], dropDeny: ["Bash(rm -rf build)"] });
+      const { stdout } = await runVerifyHook(home);
+      const message = (JSON.parse(stdout) as { systemMessage?: string }).systemMessage;
+      expect(message).toContain(
+        'permission rules dropped by personal overrides: ask "Bash(brew install:*)", deny "Bash(rm -rf build)"',
+      );
+      await baseline({ dropAsk: [], dropDeny: [] });
+      expect((await runVerifyHook(home)).stdout).not.toContain("dropped");
     } finally {
       await rm(home, { recursive: true, force: true });
     }
