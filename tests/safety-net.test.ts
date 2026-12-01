@@ -3021,15 +3021,17 @@ describe("TS safety-net — updates of main or master", () => {
       "git co{mmit,} --no-verify -m x",
       "git conf?g core.hooksPath /dev/null",
       "git subm?dule foreach 'git push origin +HEAD:main'",
-      "$G pu?h origin +HEAD:main",
+      "G=git; $G pu?h origin +HEAD:main",
       "/usr/bin/g?t pu?h origin +HEAD:main",
+      // bash drops the empty word.
+      "git {,push} origin +HEAD:main",
+      "git {,commit} --no-verify -m x",
     ]) {
       test(`block: ${cmd}`, () => expectBlock(cmd, feature));
     }
     for (const cmd of [
       "git pu?h origin main",
       "git pu[s]h origin HEAD:master",
-      "$G pu?h origin main",
       // `s*` may be send-pack, which without refs updates every ref.
       "git s*",
     ]) {
@@ -3042,6 +3044,9 @@ describe("TS safety-net — updates of main or master", () => {
       "git c?mmit -m x",
       "git st?sh list",
       "git [",
+      // A command word the hook cannot read is not read as git with a glob subcommand.
+      "$MV r* old/",
+      "$LS *",
     ]) {
       test(`allow: ${cmd}`, () => expectAllow(cmd, feature));
     }
@@ -3078,6 +3083,11 @@ describe("TS safety-net — updates of main or master", () => {
       "$A p='git push origin +HEAD:main'\np",
       "A=$(echo alias); $A p='git push origin +HEAD:main'\np",
       "$A r=rm\nr -rf ~",
+      "{alias,p='git push origin +HEAD:main'}\np",
+      "=alias p='git push origin +HEAD:main'\np",
+      // A definition the hook cannot place last adds a text and keeps the others.
+      "alias p='git push origin +HEAD:main'\n$X p=true\np",
+      `alias p='git push origin +HEAD:main'\neval "false && alias p=true"\np`,
     ]) {
       test(`block: ${JSON.stringify(cmd)}`, () => expectBlock(cmd, feature));
     }

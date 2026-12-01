@@ -909,9 +909,9 @@ interface ShellCtx {
   /** What a variable assigned from a substitution, or read from a here-string,
    *  may hold. An added reading only: the variable itself stays unread. */
   guesses: Map<string, string>;
-  /** Text of each `alias NAME=TEXT` on the line: a command word of that name
-   *  may run it. */
-  aliases: Map<string, string>;
+  /** Every text an `alias NAME=TEXT` on the line may have given NAME: a command
+   *  word of that name may run any of them. */
+  aliases: Map<string, string[]>;
 }
 
 // Variables whose value the hook does not trust anywhere on the line, because
@@ -1241,10 +1241,11 @@ function subcommandWords(word: string): string[][] {
   if (!/[?*[{]/.test(word)) return [];
   const braced = braceExpand(word);
   if (braced === null) return GUARDED_GIT_SUBCOMMANDS.map((name) => [name]);
-  const [first = "", ...more] = braced;
+  // bash drops an empty word a list makes: `git {,push}` runs push.
+  const [first = "", ...more] = braced.filter(Boolean);
   const names = /[?*[]/.test(first)
     ? globNames(first, GUARDED_GIT_SUBCOMMANDS)
-    : more.length > 0 && GUARDED_GIT_SUBCOMMANDS.includes(first)
+    : first !== word && GUARDED_GIT_SUBCOMMANDS.includes(first)
       ? [first]
       : [];
   return names.map((name) => [name, ...more]);
@@ -1253,15 +1254,14 @@ function subcommandWords(word: string): string[][] {
 // Every command a stage may run: each form of its command word, each again
 // with a leading `=` removed, since zsh runs `=git` as the path of git, and
 // each git command again with a subcommand written as a glob or a brace list
-// read as each guarded subcommand it may be (`git pu?h`). A command word the
-// hook cannot read may be git (`$G pu?h`).
+// read as each guarded subcommand it may be (`git pu?h`).
 function stageForms(c: Command, ctx: ShellCtx, seg: ShellSegment): Command[] {
   const forms = commandForms(c, ctx, seg);
   for (const form of [...forms]) {
     if (/^=./.test(form.typed)) forms.push(reparse([form.typed.slice(1), ...form.args], c));
   }
   for (const form of [...forms]) {
-    if (form.word !== "git" && !/[$`]/.test(form.typed)) continue;
+    if (form.word !== "git") continue;
     const at = readGitGlobals(form.args).sub;
     for (const words of subcommandWords(form.args[at] ?? "")) {
       const args = [...form.args.slice(0, at), ...words, ...form.args.slice(at + 1)];
@@ -1408,13 +1408,18 @@ function trackState(c: Command, ctx: ShellCtx, seg: ShellSegment): void {
 // Records the aliases a command may define: `alias NAME=TEXT`; each one an
 // `eval` script defines, since eval runs in this shell; and each `NAME=TEXT`
 // argument of a command word the hook cannot read, which may be `alias`
-// (`A=alias; $A p='...'`). A recorded alias only adds a reading of a later
-// command word.
+// (`A=alias; $A p='...'`). A text is added to the ones NAME already has, never
+// put in their place, because the hook does not know which definition ran
+// last (`$X p=true`, `false && alias p=true`).
 function trackAliases(c: Command, ctx: ShellCtx, depth: number): void {
   if (c.typed === "alias" || /[$`]/.test(c.typed)) {
     for (const t of c.args) {
       const m = t.match(/^([^=\s]+)=(.*)$/s);
-      if (m) ctx.aliases.set(m[1] as string, m[2] as string);
+      if (!m) continue;
+      const name = m[1] as string;
+      const text = m[2] as string;
+      const texts = ctx.aliases.get(name) ?? [];
+      if (!texts.includes(text)) ctx.aliases.set(name, [...texts, text]);
     }
   } else if (c.typed === "eval" && depth < MAX_DEPTH) {
     for (const seg of scanShell(c.args.join(" ")).segments) {
@@ -3289,10 +3294,11 @@ function unwrapShellStage(
     inner.elseDirs = [];
     scripts.push(foreach);
   }
-  const alias = ctx.aliases.get(c.typed);
-  if (alias !== undefined) {
-    // The shell does not expand an alias again inside its own text.
-    inner.aliases.delete(c.typed);
+  const aliasTexts = ctx.aliases.get(c.typed) ?? [];
+  // The shell does not expand an alias again inside its own text.
+  inner.aliases.delete(c.typed);
+  if (aliasTexts.length > MAX_ADDED_READINGS) pendingAsks.push(UNREAD_COMMAND_ASK);
+  for (const alias of aliasTexts.slice(0, MAX_ADDED_READINGS)) {
     // The script quotes each argument, which hides a flag from the rules that
     // read text (`alias r=rm`, then `r -rf ~`).
     checkSegmentText([alias, ...c.args].join(" "), seg.subs);
@@ -3380,7 +3386,11 @@ function analyzeSegment(
     }
     // Pipeline stages and background commands run in subshells, so only a
     // lone foreground command changes state.
-    if (stages.length === 1 && seg.joiner !== "&") trackState(typed, ctx, seg);
+    if (stages.length === 1 && seg.joiner !== "&") {
+      trackState(typed, ctx, seg);
+      // Another form may define an alias (`{alias,p=...}`, `=alias p=...`).
+      for (const c of forms) if (c !== typed) trackAliases(c, ctx, 0);
+    }
   });
   if (stages.length > 1) invalidateCheckoutBranches(ctx);
 }
