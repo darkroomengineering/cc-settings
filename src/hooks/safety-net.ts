@@ -1281,7 +1281,8 @@ function globSubcommandReadings(args: string[]): string[][] {
       const w = words[i] as string;
       // A list needs a `}` after its `{`; this skips an unclosed `{` run in
       // linear time instead of the quadratic scan in `braceList`.
-      if (!/\{[^]*\}/.test(w)) continue;
+      const open = w.indexOf("{");
+      if (open < 0 || w.lastIndexOf("}") < open) continue;
       braced = braceExpand(w);
       if (braced === null || braced.length > 1 || braced[0] !== w) {
         at = i;
