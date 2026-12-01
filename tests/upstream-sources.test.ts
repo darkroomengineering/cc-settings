@@ -1,0 +1,232 @@
+// upstream/sources.json and the pure parts of the outside-source scan. No
+// network: the GitHub responses are inline fixtures.
+
+import { describe, expect, test } from "bun:test";
+import { existsSync, readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import {
+  DETAIL_BODY_CHARS,
+  DETAIL_COMMITS,
+  DETAIL_RELEASE_BODIES,
+  formatSourceDetails,
+  formatSourceDrift,
+  hasSourceDrift,
+  SOURCE_PAGE_SIZE,
+  type Source,
+  SourcesFile,
+  summarizeSourceDrift,
+} from "../src/upstream/scan.ts";
+
+const REPO = resolve(import.meta.dir, "..");
+const raw: unknown = JSON.parse(readFileSync(resolve(REPO, "upstream", "sources.json"), "utf8"));
+
+describe("upstream/sources.json", () => {
+  const { sources } = SourcesFile.parse(raw);
+
+  test("parses against the schema and is not empty", () => {
+    expect(sources.length).toBeGreaterThan(0);
+  });
+
+  test("every where path exists in the repo", () => {
+    const missing = sources.flatMap((s) =>
+      s.where.filter((p) => !existsSync(resolve(REPO, p))).map((p) => `${s.repo}: ${p}`),
+    );
+    expect(missing).toEqual([]);
+  });
+
+  test("no repo is listed twice", () => {
+    const seen = sources.map((s) => s.repo.toLowerCase());
+    expect(seen.filter((r, i) => seen.indexOf(r) !== i)).toEqual([]);
+  });
+
+  test("the schema rejects a malformed entry", () => {
+    const bad = {
+      repo: "no-slash",
+      kind: "library",
+      took: "",
+      where: [],
+      lastReviewed: { date: "2026-13-01", commit: "abc" },
+    };
+    expect(SourcesFile.safeParse({ sources: [bad] }).success).toBe(false);
+  });
+});
+
+const REVIEW_DAY = { date: "2026-11-01" };
+
+const source: Source = {
+  repo: "owner/name",
+  kind: "idea",
+  took: "One idea.",
+  where: ["CHANGELOG.md"],
+  lastReviewed: REVIEW_DAY,
+};
+
+const sha = (n: number) => n.toString(16).padStart(40, "0");
+
+function commit(id: string, date: string, message: string) {
+  return { sha: id, commit: { message, committer: { date: `${date}T12:00:00Z` } } };
+}
+
+function release(tag: string, publishedAt: string | null, extra: Record<string, unknown> = {}) {
+  return {
+    tag_name: tag,
+    name: null,
+    body: null,
+    draft: false,
+    published_at: publishedAt,
+    ...extra,
+  };
+}
+
+describe("summarizeSourceDrift", () => {
+  test("without a review commit, the review day counts as new", () => {
+    const drift = summarizeSourceDrift(
+      REVIEW_DAY,
+      [
+        commit(sha(2), "2026-11-05", "feat: second\n\nbody text"),
+        commit(sha(1), "2026-11-01", "chore: later on the review day"),
+        commit(sha(0), "2026-10-31", "chore: before the review day"),
+      ],
+      [
+        release("v2.0.0", "2026-11-04T09:00:00Z", { name: " Two ", body: " notes \n" }),
+        release("v1.9.1", "2026-11-01T20:00:00Z"),
+        release("v1.9.0", "2026-10-30T09:00:00Z"),
+        release("v2.1.0-draft", null, { draft: true }),
+      ],
+    );
+    expect(drift.commits).toEqual([
+      { date: "2026-11-05", sha: sha(2), subject: "feat: second" },
+      { date: "2026-11-01", sha: sha(1), subject: "chore: later on the review day" },
+    ]);
+    expect(drift.releases).toEqual([
+      { date: "2026-11-01", tag: "v1.9.1", name: "v1.9.1", body: "" },
+      { date: "2026-11-04", tag: "v2.0.0", name: "Two", body: "notes" },
+    ]);
+    expect(drift.moreCommits).toBe(false);
+    expect(drift.moreReleases).toBe(false);
+    expect(hasSourceDrift(drift)).toBe(true);
+  });
+
+  test("when the review commit is mid-list, only the commits before it are new", () => {
+    const drift = summarizeSourceDrift(
+      { date: "2026-11-01", commit: sha(2) },
+      [
+        commit(sha(4), "2026-11-03", "after the review"),
+        commit(sha(3), "2026-11-01", "pushed later on the review day"),
+        commit(sha(2), "2026-11-01", "the reviewed head"),
+        commit(sha(1), "2026-11-01", "earlier on the review day"),
+      ],
+      [],
+    );
+    expect(drift.commits.map((c) => c.subject)).toEqual([
+      "after the review",
+      "pushed later on the review day",
+    ]);
+  });
+
+  test("a review commit absent from the list falls back to the date", () => {
+    const drift = summarizeSourceDrift(
+      { date: "2026-11-01", commit: sha(99) },
+      [commit(sha(1), "2026-11-01", "same day"), commit(sha(0), "2026-10-31", "old")],
+      [],
+    );
+    expect(drift.commits.map((c) => c.subject)).toEqual(["same day"]);
+  });
+
+  test("orders releases oldest first by full timestamp", () => {
+    const drift = summarizeSourceDrift(
+      REVIEW_DAY,
+      [],
+      [
+        release("pkg-b@1.0.1", "2026-11-03T18:00:00Z"),
+        release("pkg-a@1.0.1", "2026-11-03T08:00:00Z"),
+        release("pkg-a@1.0.0", "2026-11-02T08:00:00Z"),
+      ],
+    );
+    expect(drift.releases.map((r) => r.tag)).toEqual(["pkg-a@1.0.0", "pkg-a@1.0.1", "pkg-b@1.0.1"]);
+  });
+
+  test("nothing since the review is no drift", () => {
+    const drift = summarizeSourceDrift(
+      { date: "2026-11-01", commit: sha(1) },
+      [commit(sha(1), "2026-11-01", "the reviewed head")],
+      [release("v1.0.0", "2026-10-31T23:59:59Z")],
+    );
+    expect(hasSourceDrift(drift)).toBe(false);
+  });
+
+  test("a full page of new commits means there may be more", () => {
+    const page = Array.from({ length: SOURCE_PAGE_SIZE }, (_, i) =>
+      commit(sha(i), "2026-11-20", `commit ${i}`),
+    );
+    const drift = summarizeSourceDrift(REVIEW_DAY, page, []);
+    expect(drift.moreCommits).toBe(true);
+    expect(formatSourceDrift(source, drift)).toBe(
+      `owner/name: ${SOURCE_PAGE_SIZE}+ new commits since 2026-11-01`,
+    );
+  });
+
+  test("throws on a response that is not a list, such as a GitHub error body", () => {
+    expect(() => summarizeSourceDrift(REVIEW_DAY, { message: "Not Found" }, [])).toThrow();
+    expect(() => summarizeSourceDrift(REVIEW_DAY, [], { message: "rate limited" })).toThrow();
+  });
+});
+
+describe("formatSourceDrift", () => {
+  test("lists up to three release tags", () => {
+    const drift = summarizeSourceDrift(
+      REVIEW_DAY,
+      [commit(sha(1), "2026-11-02", "one")],
+      [release("v1.1.0", "2026-11-02T00:00:00Z"), release("v1.2.0", "2026-11-03T00:00:00Z")],
+    );
+    expect(formatSourceDrift(source, drift)).toBe(
+      "owner/name: 1 new commit, releases v1.1.0, v1.2.0 since 2026-11-01",
+    );
+  });
+
+  test("past three releases shows the count and the newest tag", () => {
+    const releases = ["v1", "v2", "v3", "v4"].map((tag, i) =>
+      release(tag, `2026-11-0${i + 2}T00:00:00Z`),
+    );
+    const drift = summarizeSourceDrift(REVIEW_DAY, [], releases);
+    expect(formatSourceDrift(source, drift)).toBe(
+      "owner/name: 4 releases (newest v4) since 2026-11-01",
+    );
+  });
+});
+
+describe("formatSourceDetails", () => {
+  const releaseCount = DETAIL_RELEASE_BODIES + 2;
+  const releases = Array.from({ length: releaseCount }, (_, i) =>
+    release(`v${i}`, `2026-11-${String(i + 2).padStart(2, "0")}T00:00:00Z`, {
+      body: i === releaseCount - 1 ? "x".repeat(DETAIL_BODY_CHARS + 10) : `notes ${i}`,
+    }),
+  );
+  const commits = Array.from({ length: DETAIL_COMMITS + 5 }, (_, i) =>
+    commit(sha(i), "2026-11-20", `commit ${i}`),
+  );
+  const text = formatSourceDetails(
+    source,
+    summarizeSourceDrift(REVIEW_DAY, commits, releases),
+  ).join("\n");
+
+  test("bodies only for the newest releases; older ones as tags on one line", () => {
+    expect(text).toContain("--- 2 older releases: v0, v1\n");
+    expect(text).not.toContain("notes 0");
+    expect(text).not.toContain("notes 1");
+    expect(text).toContain("notes 2");
+  });
+
+  test("truncates a long body and names the command for the rest", () => {
+    expect(text).toContain(
+      `${"x".repeat(DETAIL_BODY_CHARS)}… (truncated; gh release view v${releaseCount - 1} -R owner/name)`,
+    );
+    expect(text).not.toContain("x".repeat(DETAIL_BODY_CHARS + 1));
+  });
+
+  test("caps commit subjects and counts the rest", () => {
+    expect(text).toContain(`commit ${DETAIL_COMMITS - 1}\n`);
+    expect(text).not.toContain(`commit ${DETAIL_COMMITS}\n`);
+    expect(text).toContain("  (5 more)");
+  });
+});
