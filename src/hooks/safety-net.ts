@@ -2785,29 +2785,24 @@ function rawBraceWords(word: string, budget: { chars: number }): string[] | null
   return words;
 }
 
-const SHELL_WORDS = new Set(["bash", "sh", "zsh", "dash", "ksh"]);
 const MAX_BRACE_NESTING = 3;
 
 // The code bash runs from a command string: every simple command (substitution bodies
-// included, also inside double quotes), the heredoc or here-string a shell reads as its
-// script, and the strings `sh -c` and `eval` run. Other heredoc bodies are data, which
-// bash never brace-expands. Null past MAX_BRACE_NESTING.
+// included, also inside double quotes), the script a shell or `eval` stage runs (picked
+// as unwrapShellStage picks it), recursively. Other heredoc bodies are data, which bash
+// never brace-expands. Null past MAX_BRACE_NESTING.
 function codeTexts(text: string, depth = 0): string[] | null {
   if (depth > MAX_BRACE_NESTING) return null;
   const scan = scanShell(text);
   if (scan.unterminated) return [text];
   const texts: string[] = [];
+  let previous: Command | undefined;
   for (const seg of scan.segments) {
     texts.push(seg.clean);
     const c = parseCommand(seg.clean);
-    const inner: string[] = [];
-    if (SHELL_WORDS.has(c.word)) {
-      const flag = c.args.findIndex((a) => /^-[a-z]*c[a-z]*$/i.test(a));
-      if (flag >= 0) inner.push(c.args[flag + 1] ?? "");
-      else inner.push(...seg.heredocs.map((h) => h.body), ...c.hereStrings);
-    } else if (c.word === "eval") {
-      inner.push(c.args.join(" "));
-    }
+    const script = shellCommandString(c);
+    const inner = [...(script === undefined ? [] : [script]), ...scriptsRunBy(c, previous, seg)];
+    previous = seg.joiner === "|" ? c : undefined;
     for (const code of inner) {
       const more = codeTexts(code, depth + 1);
       if (more === null) return null;
@@ -3487,6 +3482,21 @@ function submoduleCommand(c: Command): string {
   return args.slice(at).join(" ");
 }
 
+// The script a shell's `-c` runs: the first operand after the options, as in
+// `bash -c -- '...'`, `bash -c -e '...'`, `bash -c -o pipefail '...'`.
+function shellCommandString(c: Command): string | undefined {
+  if (!SHELLS.has(c.word)) return undefined;
+  const at = c.args.findIndex((t) => /^-[a-zA-Z]*c[a-zA-Z]*$/.test(t));
+  if (at < 0) return undefined;
+  let j = at + 1;
+  while (j < c.args.length && /^[-+]/.test(c.args[j] as string)) {
+    const t = c.args[j] as string;
+    j += /^[-+][oO]$/.test(t) ? 2 : 1;
+    if (t === "--") break;
+  }
+  return c.args[j];
+}
+
 // `HUSKY=0 bash -c '...'`: the script runs with the assignments in front.
 function unwrapShellStage(
   c: Command,
@@ -3497,19 +3507,8 @@ function unwrapShellStage(
 ): void {
   const inner: ShellCtx = cloneCtx({ ...ctx, env: { ...ctx.env, ...c.env } });
   const scripts: string[] = [];
-  if (SHELLS.has(c.word)) {
-    const at = c.args.findIndex((t) => /^-[a-zA-Z]*c[a-zA-Z]*$/.test(t));
-    // The script is the first operand after the options: `bash -c -- '...'`,
-    // `bash -c -e '...'`, `bash -c -o pipefail '...'`.
-    let j = at + 1;
-    while (at >= 0 && j < c.args.length && /^[-+]/.test(c.args[j] as string)) {
-      const t = c.args[j] as string;
-      j += /^[-+][oO]$/.test(t) ? 2 : 1;
-      if (t === "--") break;
-    }
-    const script = at >= 0 ? c.args[j] : undefined;
-    if (script) scripts.push(script);
-  }
+  const script = shellCommandString(c);
+  if (script) scripts.push(script);
   scripts.push(...scriptsRunBy(c, previous, seg));
   const foreach = submoduleCommand(c);
   if (foreach) {

@@ -1038,6 +1038,11 @@ describe("TS safety-net — brace expansion stays bounded", () => {
     }
   });
 
+  test("a heredoc fed to a named script is that script's input, not shell code", async () => {
+    const big = `{${Array.from({ length: 20 }, (_, i) => `a${i}`).join(",")}}`.repeat(3);
+    expect((await decide(`bash deploy.sh <<'EOF'\ncat ${big}\nEOF`)).decision).toBe("allow");
+  });
+
   test("a brace-built .env inside a heredoc substitution still blocks", async () => {
     expect((await decide("cat <<EOF\n$(cat {x,.env})\nEOF")).decision).toBe("block");
   });
@@ -1055,6 +1060,10 @@ describe("TS safety-net — brace expansion stays bounded", () => {
     ["bash -c", "bash -c 'cat .{e,}nv'"],
     ["sh -c", 'sh -c "cat .{e,}nv"'],
     ["eval", "eval 'cat .{e,}nv'"],
+    ["bash -c with an option after -c", "bash -c -e 'cat .{e,}nv'"],
+    ["bash -c with -- after -c", "bash -c -- 'cat .{e,}nv'"],
+    ["bash -c after -o pipefail", "bash -o pipefail -c 'cat .{e,}nv'"],
+    ["a script piped into a shell", "echo 'cat .{e,}nv' | bash"],
     ["a substitution in double quotes", 'echo "$(cat .{e,}nv)"'],
     ["a backtick substitution in double quotes", 'echo "`cat .{e,}nv`"'],
     // `$$` is the pid, so the quote after it is a plain single quote.
