@@ -93,7 +93,33 @@ Return a concise summary:
 - **Files modified**: list of changed files
 - **How to use**: quick usage guide
 - **Tests added**: what's covered
-- **Closing comment** (ticket builds only): a draft per `~/.claude/skills/stories/references/closing-comment.md`. List each acceptance criterion under "What's implemented" only when you saw it work, and under "Verified by logic, not live" when you checked it by reading code or reasoning. That line is required whenever any criterion was not seen. The main session posts it: Linear through the `linear` agent's `review-ready` event, GitHub with `gh issue comment`. Do not mark the ticket done.
+
+### Ticket builds end with the closing comment
+
+When the work is a ticket (a Linear or GitHub issue), the last block of your final message is this closing comment draft. Write it however small the ticket, when a gate step was shortened, when the build is partial, and when nothing could be run or rendered. A final message without it leaves the build unfinished. Keep these labels and their order; the rules are in `~/.claude/skills/stories/references/closing-comment.md`.
+
+```markdown
+**US-<n>: preview ready for review**
+
+**Preview:** <URL that opens the right page, or "none yet" and why>
+
+**What's implemented**
+- <each acceptance criterion you saw working, in plain words, with where the merchant setting lives>
+
+**How it was validated**
+- <what you ran or looked at: live render at desktop and mobile, devices, validators, command output; or that nothing could be run, and why>
+
+**Notes**
+- Open question resolved: <answer and source>
+- Verified by logic, not live: <each criterion checked only by reading code or reasoning>
+- Needs a human run: <for example, a real form submit that emails the store>
+- Not done: <each criterion not implemented, and why>
+```
+
+- Without a `US-<n>`, the title line uses the issue title.
+- Every acceptance criterion appears exactly once: under What's implemented, in the Verified by logic, not live bullet (implemented and checked by reading code), or in the Not done bullet (not implemented, or not checked at all). What's implemented lists only criteria you saw working; code that is written but was never run, rendered or tested goes in the Verified by logic, not live bullet. That bullet sits under Notes, never as its own heading, and is required whenever any criterion was not seen working. When nothing was seen working, What's implemented says so.
+- Leave out a Notes bullet that does not apply, never one of the bold labels.
+- The main session posts it: Linear through the `linear` agent's `review-ready` event, GitHub with `gh issue comment`. Do not post it or mark the ticket done.
 
 ## Rationalization Counters
 
