@@ -32,6 +32,7 @@ const palette = {
 
 import { runGit as runGitLib, runProcessFull } from "../lib/git.ts";
 import { readHookInput, readState, readValidatedState, writeState } from "../lib/hook-runtime.ts";
+import { formatNeedsMeSegment, needsMeCounts } from "../lib/needs-me.ts";
 import { claudePath } from "../lib/platform.ts";
 import {
   computeBand,
@@ -149,20 +150,30 @@ async function runGit(args: string[], cwd: string): Promise<string> {
   return runGitLib(["--no-optional-locks", ...args], { cwd });
 }
 
-async function buildGitStatus(cwd: string): Promise<string | null> {
-  if (!existsSync(cwd)) return null;
+/** `segment` is null outside a repo and on a detached HEAD; `inRepo` still
+ *  tells those two apart. */
+async function buildGitStatus(cwd: string): Promise<{ segment: string | null; inRepo: boolean }> {
+  if (!existsSync(cwd)) return { segment: null, inRepo: false };
 
-  // No `rev-parse --git-dir` probe: `git branch --show-current` already
-  // returns "" outside a repo (runGit swallows errors), which short-circuits
-  // below. All four lookups are independent — one parallel wave instead of
-  // three sequential rounds.
+  // No `rev-parse --git-dir` probe: `symbolic-ref -q HEAD` exits 0 with the
+  // branch (an unborn one too), 1 on a detached HEAD, and 128 outside a repo.
+  // All four lookups are independent — one parallel wave instead of three
+  // sequential rounds.
   //
   // The two `diff --quiet` dirty checks go through runProcessFull (same
   // GIT_TIMEOUT_MS + SIGKILL bound as every other git spawn in the codebase)
   // instead of a raw Bun.spawn — a hung diff filter/textconv or a
   // network-mounted working tree must not block the whole statusline forever.
-  const [branch, dirtyUnstaged, dirtyStaged, counts] = await Promise.all([
-    runGit(["branch", "--show-current"], cwd),
+  const [head, dirtyUnstaged, dirtyStaged, counts] = await Promise.all([
+    runProcessFull("git", [
+      "-C",
+      cwd,
+      "--no-optional-locks",
+      "symbolic-ref",
+      "--short",
+      "-q",
+      "HEAD",
+    ]),
     runProcessFull("git", ["-C", cwd, "--no-optional-locks", "diff", "--quiet"]),
     runProcessFull("git", ["-C", cwd, "--no-optional-locks", "diff", "--cached", "--quiet"]),
     // Ahead/behind in ONE spawn: `--left-right --count @{upstream}...HEAD`
@@ -171,7 +182,9 @@ async function buildGitStatus(cwd: string): Promise<string | null> {
     // two-spawn version).
     runGit(["rev-list", "--left-right", "--count", "@{upstream}...HEAD"], cwd),
   ]);
-  if (!branch) return null;
+  const inRepo = head.exit === 0 || head.exit === 1;
+  const branch = head.exit === 0 ? head.stdout.trim() : "";
+  if (!branch) return { segment: null, inRepo };
 
   const dirty =
     dirtyUnstaged.exit !== 0 || dirtyStaged.exit !== 0 ? `${palette.yellow}✱${palette.reset}` : "";
@@ -183,7 +196,7 @@ async function buildGitStatus(cwd: string): Promise<string | null> {
     if (Number(behind) > 0) upstream += "↓";
   }
 
-  return `${palette.cyan}${branch}${palette.reset}${dirty}${upstream}`;
+  return { segment: `${palette.cyan}${branch}${palette.reset}${dirty}${upstream}`, inRepo };
 }
 
 const dimSep = `${palette.dim} | ${palette.reset}`;
@@ -209,7 +222,18 @@ async function main(): Promise<void> {
   const tokensAvailable = input.context_window?.context_window_size ?? 0;
   const tokensUsed = used !== undefined ? Math.round(tokensAvailable * (used / 100)) : 0;
 
-  const gitStatus = currentDir ? await buildGitStatus(currentDir) : null;
+  const git = currentDir ? await buildGitStatus(currentDir) : { segment: null, inRepo: false };
+  const gitStatus = git.segment;
+
+  // What needs the user (same sources as `bun run needs-me`), started here so
+  // its file reads overlap the segments below. PRs come from a 60 s cache
+  // refreshed in the background, so this never waits on `gh`.
+  const needsMeCountsPending = needsMeCounts({
+    sessionId,
+    cwd: currentDir,
+    inRepo: git.inRepo,
+    transcriptPath: input.transcript_path,
+  });
 
   // Per-session write: this hot path renders from EVERY concurrent workspace,
   // and each one only ever sees its OWN rate_limits reading in the payload.
@@ -358,6 +382,9 @@ async function main(): Promise<void> {
     const ageLabel = age > 0 ? ` (${formatAge(age)})` : "";
     parts.push(`${color}⚠ ${reviewQueue.awaiting} review${ageLabel}${palette.reset}`);
   }
+
+  const needsMe = formatNeedsMeSegment(await needsMeCountsPending);
+  if (needsMe) parts.push(`${palette.dim}${needsMe}${palette.reset}`);
 
   // cc-settings install staleness — surfaced only when the cached SessionStart
   // drift check found the repo's packaged version ahead of what's installed.

@@ -4,12 +4,13 @@
 
 import { writeSync } from "node:fs";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import type { z } from "zod";
 import { isPlainObject } from "./merge-keyed.ts";
 import { claudePath } from "./platform.ts";
 
 const TMP_DIR = claudePath("tmp");
+let tmpWrites = 0;
 
 export { isPlainObject };
 
@@ -106,12 +107,14 @@ export async function readValidatedState<T>(
   return parsed.success ? parsed.data : fallback;
 }
 
-/** Atomic write to ~/.claude/tmp/<name>.json. Creates the dir if missing.
+/** Atomic write to ~/.claude/tmp/<name> (`name` may include a subdirectory). Creates the dir if missing.
  *  Uses a tmp-file + rename so a crash never leaves a half-written target. */
 export async function writeState(name: string, data: unknown): Promise<void> {
-  await mkdir(TMP_DIR, { recursive: true });
   const target = join(TMP_DIR, name);
-  const tmp = join(TMP_DIR, `.${process.pid}-${Date.now()}.tmp`);
+  await mkdir(dirname(target), { recursive: true });
+  // pid + a per-process counter: two writes in one process can start in the
+  // same millisecond and must never share a temp file.
+  const tmp = join(dirname(target), `.${process.pid}-${++tmpWrites}.tmp`);
   await writeFile(tmp, JSON.stringify(data));
   await rename(tmp, target);
 }

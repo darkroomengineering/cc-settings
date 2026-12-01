@@ -7,6 +7,7 @@
 
 import { open } from "node:fs/promises";
 import { isPlainObject, readHookInput, runHook } from "../lib/hook-runtime.ts";
+import { endsWithProseQuestion } from "../lib/prose-question.ts";
 
 const TAIL_BYTES = 256 * 1024;
 
@@ -74,23 +75,6 @@ function finalTurn(jsonl: string): Turn {
     }
   }
   return turn;
-}
-
-/** True when the last non-empty line, outside code fences and quotes, ends in `?`. */
-export function endsWithProseQuestion(text: string): boolean {
-  let inFence = false;
-  const lines: string[] = [];
-  for (const raw of text.split("\n")) {
-    const line = raw.trim();
-    if (line.startsWith("```")) {
-      inFence = !inFence;
-      continue;
-    }
-    if (inFence || line.startsWith(">") || line === "") continue;
-    lines.push(line);
-  }
-  // Trailing Markdown emphasis or code marks (`**Which one?**`) still end a question.
-  return (lines.at(-1) ?? "").replace(/[*_`~)\]]+$/, "").endsWith("?");
 }
 
 async function main(): Promise<void> {

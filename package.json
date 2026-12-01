@@ -46,7 +46,8 @@
 		"whats-on": "bun src/scripts/whats-on.ts",
 		"tokens": "bun src/scripts/token-report.ts",
 		"hooks:report": "bun src/scripts/hook-report.ts",
-		"hooks:bench": "bun src/scripts/hook-bench.ts"
+		"hooks:bench": "bun src/scripts/hook-bench.ts",
+		"needs-me": "bun src/scripts/needs-me.ts"
 	},
 	"dependencies": {
 		"typescript": "6.0.3",

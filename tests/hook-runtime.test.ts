@@ -4,7 +4,9 @@
 // fallback-aware coercion readState applies (coerceState).
 
 import { describe, expect, test } from "bun:test";
-import { resolve } from "node:path";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 import { coerceState, isPlainObject } from "../src/lib/hook-runtime.ts";
 import { spawnCapture } from "./support/proc.ts";
 
@@ -104,5 +106,38 @@ describe("readToolInput", () => {
   test("no stdin and no env → {}", async () => {
     expect(await read("")).toEqual({});
     expect(await read("not json{{{", { TOOL_INPUT: "{{{ not json" })).toEqual({});
+  });
+});
+
+describe("writeState", () => {
+  test("concurrent writes in the same millisecond keep every target intact", async () => {
+    const home = await mkdtemp(join(tmpdir(), "cc-write-state-"));
+    try {
+      const runtime = resolve(import.meta.dir, "../src/lib/hook-runtime.ts");
+      const { stdout, exit } = await spawnCapture(
+        [
+          "bun",
+          "-e",
+          `Date.now = () => 1;
+           const { writeState } = await import(${JSON.stringify(runtime)});
+           const results = await Promise.allSettled([
+             writeState("a.json", { name: "a" }),
+             writeState("b.json", { name: "b" }),
+             writeState("sub/c.json", { name: "c" }),
+           ]);
+           console.log(results.map((r) => r.status).join(","));`,
+        ],
+        { env: { HOME: home, USERPROFILE: home, CC_SETTINGS_HOME: undefined } },
+      );
+      expect(exit).toBe(0);
+      expect(stdout.trim()).toBe("fulfilled,fulfilled,fulfilled");
+      const tmp = join(home, ".claude", "tmp");
+      const read = async (...p: string[]) => JSON.parse(await readFile(join(tmp, ...p), "utf8"));
+      expect(await read("a.json")).toEqual({ name: "a" });
+      expect(await read("b.json")).toEqual({ name: "b" });
+      expect(await read("sub", "c.json")).toEqual({ name: "c" });
+    } finally {
+      await rm(home, { recursive: true, force: true });
+    }
   });
 });
