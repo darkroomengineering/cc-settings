@@ -209,26 +209,31 @@ Two things make it visible instead:
   known `safetyNet.allow` IDs, and the `dropAsk` and `dropDeny` entries that
   remove a shipped rule, deduplicated and sorted. A drop that matches nothing
   shipped is not recorded, so it counts as a change on the install where a new
-  shipped rule starts to match it. When the set differs from that record, in
-  either direction, setup
-  lists each added and removed entry and asks on a terminal, defaulting to no.
-  A non-interactive run (an agent's Bash tool, CI, the scheduled auto-update)
-  stops before changing anything and names the entries and the flag.
+  shipped rule starts to match it. When the set adds an entry to that record,
+  setup lists each added and removed entry and asks on a terminal, defaulting
+  to no. A non-interactive run (an agent's Bash tool, CI, the scheduled
+  auto-update) stops before changing anything and names the entries and the
+  flag. A set that only removes entries applies without asking, since it only
+  restores protection; the scheduled auto-update keeps running when upstream
+  stops shipping a rule the user drops.
   `--accept-overrides` applies the new set without asking; it is meant for
   automation a person set up. A first install with overrides, a record written
   before this check existed, and `--fresh` all count as changed.
-  `--migrate-only` refuses a changed set even with the flag: it refreshes the
+  `--migrate-only` refuses a set that adds an entry, even with the flag: it refreshes the
   fingerprint without copying `src/`, so an older installed `verify-hooks.ts`
   could not show the new set. A declined or refused run leaves settings.json,
   the sentinel, the baseline and the fingerprint as they were.
 - At every session start, `verify-hooks.ts` names the lifted checks
-  (`ℹ cc-settings: safety-net checks lifted by personal overrides: <ids>`) in
-  a top-level `systemMessage`, the hook output field Claude Code's schema
-  describes as "Warning message shown to the user". It reads the IDs from the
-  argument the dispatcher (or a direct `safety-net.ts` hook) parses in the
-  installed settings.json, not from the overrides file. Its other warnings stay
-  model context. The schema text was checked in the Claude Code 2.1.333 binary;
-  how the message renders was not checked in a live session.
+  (`ℹ cc-settings: safety-net checks lifted by personal overrides: <ids>`) and
+  the dropped permission rules (`permission rules dropped by personal
+  overrides: ask "<rule>", deny "<rule>"`) in a top-level `systemMessage`, the
+  hook output field Claude Code's schema describes as "Warning message shown to
+  the user". The IDs come from every `--safety-net-allow=` word of every hook
+  command in the installed settings.json, however the command reaches the
+  script. A dropped rule leaves nothing in settings.json, so the rules come from
+  the applied set recorded in the baseline. Its other warnings stay model
+  context. The schema text was checked in the Claude Code 2.1.333 binary; how
+  the message renders was not checked in a live session.
 
 Residuals:
 
@@ -236,7 +241,9 @@ Residuals:
   `--accept-overrides`, edit the record, or answer the prompt through a pseudo
   terminal (`script`). The confirmation stops an agent that runs setup without
   knowing about the check; the session-start message is the signal left when
-  it does know.
+  it does know. It names lifted checks from the installed hook commands, which
+  the fingerprint covers, but it names dropped rules from the record, so an
+  agent that edits the record after setup can hide a drop from it.
 - `--rollback` restores an archived settings.json
   whose hook command carries the override set of that earlier install,
   without asking. The session-start message names that set afterwards only
@@ -528,10 +535,14 @@ safety-net uses. The permission prompt and the deny-list remain the boundary.
   `xargs`, or made by a `{a,b}` list (`cat {.en,}v`, `grep .{KEY,/.env}`,
   `grep KEY .{e,'}'x}nv`, `echo .env | xargs cat`, `f=.env; cat "$f"`). The
   scan reads lists the way bash does: quoted or escaped braces and commas are
-  text (`grep '{KEY,.env}' README.md`, `cat .{env\,sample,txt}`). A reader
-  beside a list it will not expand (more than 128 bare `{` in a word, more
-  than 1024 words from one word, or 256 KiB of expanded text) blocks; heredoc
-  bodies, which bash never brace-expands, do not count. The main-push rule
+  text (`grep '{KEY,.env}' README.md`, `cat .{env\,sample,txt}`). It reads
+  the code bash runs: every command and substitution (also inside double
+  quotes), the string `sh -c` or `eval` runs (three levels deep), and a heredoc
+  or here-string that a shell reads as its script (`bash <<'EOF'`). Other
+  heredoc bodies are data, which bash never brace-expands, so they are left out.
+  A word past a limit (more than 128 bare `{`, more than 1024 words from one
+  word, or 256 KiB of expanded text) is skipped while the words around it still
+  count, and a reader anywhere in the command then blocks. The main-push rule
   is the exception: a push whose command word, destination, branch or
   repository it cannot read asks instead of passing (see below).
 - A push of main from inside a script file, a git alias or a git hook, and

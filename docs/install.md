@@ -168,7 +168,7 @@ Without a terminal (CI, the auto-update job), it prints plain lines and uses the
 | `--uninstall` | Remove managed state for the selected target and keep backups. |
 | `--auto-update=on|off` | Enable or disable the macOS daily update job. |
 | `--interactive` | Prompt on supported Claude settings conflicts instead of using non-interactive merge defaults. `CC_INTERACTIVE=1` is equivalent. |
-| `--migrate-only` | Run only the Claude settings migration and sentinel path. Codex rejects it; `both` skips Codex. It stops when personal overrides changed since the last install; run a full setup for those. |
+| `--migrate-only` | Run only the Claude settings migration and sentinel path. Codex rejects it; `both` skips Codex. It stops when personal overrides add an entry since the last install; run a full setup for those. |
 | `--help`, `-h` | Show public wrapper usage and every supported flag. |
 
 ## Side effects and ownership
