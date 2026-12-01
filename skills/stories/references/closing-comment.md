@@ -8,7 +8,7 @@ Post this on the ticket when its work is ready for review. It fits any unit of w
 **Preview:** <URL that opens the right page>
 
 **What's implemented**
-- <each acceptance criterion, in plain words, with where the merchant setting lives>
+- <each acceptance criterion seen working, in plain words, with where the merchant setting lives>
 
 **How it was validated**
 - <live render at desktop and mobile, devices, validators, query output>
