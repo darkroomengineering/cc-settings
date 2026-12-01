@@ -11,6 +11,8 @@
 //      every production dependency vs the manifest written by setup.ts.
 //      A stdlib-only bootstrap runs this check before dependency-backed code.
 //
+// It also names the safety-net checks personal overrides lift, every session.
+//
 // Fail closed for runtime integrity: a missing, unreadable, or mismatched
 // manifest prevents dependency-backed checks from loading. We still never
 // block session start; the hook prints a warning and returns successfully.
@@ -26,6 +28,7 @@ const RULE = "━━━━━━━━━━━━━━━━━━━━━━
 interface TrustedModules {
   audit: typeof import("../lib/audit-hooks.ts");
   fingerprint: typeof import("../lib/hooks-fingerprint.ts");
+  hookCommand: typeof import("../lib/hook-command.ts");
 }
 
 interface BootstrapResult {
@@ -138,6 +141,18 @@ function printRuntimeMismatch(result: BootstrapResult): void {
   console.log("");
 }
 
+// Setup refreshes the fingerprint when it applies personal overrides, so a
+// lifted check never shows as a mismatch. Read from the wired hook commands,
+// which are what the safety net receives, not from personal-overrides.json.
+async function printLiftedSafetyNetChecks(modules: TrustedModules): Promise<void> {
+  const settings: unknown = JSON.parse(await readFile(join(claudeDir, "settings.json"), "utf8"));
+  const lifted = modules.hookCommand.liftedSafetyNetChecks(settings);
+  if (lifted.length === 0) return;
+  console.log(
+    `ℹ cc-settings: safety-net checks lifted by personal overrides: ${lifted.join(", ")}`,
+  );
+}
+
 async function checkHooksFingerprint(modules: TrustedModules): Promise<void> {
   const verify = await modules.fingerprint.verifyAgainstSettings();
   if (verify.status === "missing-settings") return;
@@ -248,13 +263,19 @@ async function main(): Promise<void> {
     return;
   }
 
-  const [audit, fingerprint] = await Promise.all([
+  const [audit, fingerprint, hookCommand] = await Promise.all([
     import("../lib/audit-hooks.ts"),
     import("../lib/hooks-fingerprint.ts"),
+    import("../lib/hook-command.ts"),
   ]);
-  const modules: TrustedModules = { audit, fingerprint };
+  const modules: TrustedModules = { audit, fingerprint, hookCommand };
   // Each check is independently fail-open: a crash in one must not silence
   // the others, and none may ever block session start.
+  try {
+    await printLiftedSafetyNetChecks(modules);
+  } catch {
+    // Fail open.
+  }
   try {
     await checkHooksFingerprint(modules);
   } catch {

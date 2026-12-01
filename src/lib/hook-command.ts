@@ -27,6 +27,19 @@ export function safetyNetAllow(value: string | undefined): string[] {
   return value.split(",").filter((id) => SAFETY_NET_ALLOW_IDS.has(id));
 }
 
+/** The ids every PreToolUse command in `settings` passes to the safety net, parsed
+ *  the way dispatch.ts and safety-net.ts parse their `--safety-net-allow=` argument. */
+export function liftedSafetyNetChecks(settings: unknown): string[] {
+  const ids = new Set<string>();
+  for (const { event, command } of iterCommandHooks(settings)) {
+    if (event !== "PreToolUse") continue;
+    for (const match of command.matchAll(/(?:^|\s)["']?--safety-net-allow=(\S*)/g)) {
+      for (const id of safetyNetAllow(match[1]?.replace(/["']/g, ""))) ids.add(id);
+    }
+  }
+  return [...ids].sort();
+}
+
 export function validSafetyNetSuffix(command: string): boolean {
   if (!command.includes("--safety-net-allow")) return true;
   if (/[\r\n\u2028\u2029]/.test(command)) return false;

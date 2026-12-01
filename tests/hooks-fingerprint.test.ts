@@ -657,6 +657,47 @@ describe("verify-hooks recovery command", () => {
     }
   });
 
+  test("every session names the safety-net checks personal overrides lift", async () => {
+    const home = await mkdtemp(join(tmpdir(), "cc-verify-lifted-"));
+    const claudeDir = join(home, ".claude");
+    const dispatch = `bun --no-env-file --config="$HOME/.claude/src/bunfig.toml" "$HOME/.claude/src/hooks/dispatch.ts" PreToolUse`;
+    const withSuffix = (suffix: string) => ({
+      hooks: {
+        PreToolUse: [
+          { matcher: "Bash", hooks: [{ type: "command", command: `${dispatch}${suffix}` }] },
+        ],
+      },
+    });
+    try {
+      await mkdir(claudeDir, { recursive: true });
+      await writeSrcManifest(join(claudeDir, "src"), claudeDir, []);
+      const run = async (settings: unknown, fingerprinted: unknown) => {
+        await writeFile(join(claudeDir, "settings.json"), JSON.stringify(settings));
+        await writeFingerprint(fingerprinted, claudeDir);
+        const result = await runVerifyHook(home);
+        expect(result.exitCode).toBe(0);
+        return result.stdout;
+      };
+      const lifted = withSuffix(" --safety-net-allow=git-push-main,git-stash-clear");
+      const line = "safety-net checks lifted by personal overrides: git-push-main, git-stash-clear";
+      expect(await run(lifted, lifted)).toContain(line);
+      // Also printed beside a fingerprint mismatch.
+      const mismatch = await run(lifted, withSuffix(""));
+      expect(mismatch).toContain(line);
+      expect(mismatch).toContain("settings fingerprint mismatch");
+      expect(await run(withSuffix(""), withSuffix(""))).not.toContain("lifted");
+      // Unknown ids lift nothing at runtime, so they are not listed.
+      expect(
+        await run(
+          withSuffix(" --safety-net-allow=made-up"),
+          withSuffix(" --safety-net-allow=made-up"),
+        ),
+      ).not.toContain("lifted");
+    } finally {
+      await rm(home, { recursive: true, force: true });
+    }
+  });
+
   test("hooks fingerprint warning points at the installed scanner", async () => {
     const home = await mkdtemp(join(tmpdir(), "cc-verify-hook-command-"));
     const claudeDir = join(home, ".claude");
