@@ -1270,24 +1270,38 @@ function globSubcommandReadings(args: string[]): string[][] {
   ];
   let words = args;
   let sub = readGitGlobals(words).sub;
+  // Words before `from` hold no list: they were searched in an earlier round,
+  // or a list made them. Searching each word once keeps a line of long
+  // unclosed `{` words linear in the number of rounds.
+  let from = 0;
   for (let round = 0; ; round++) {
-    const at = words.slice(0, sub + 1).findIndex((w) => {
-      const braced = braceExpand(w);
-      return braced === null || braced.length > 1 || braced[0] !== w;
-    });
+    let at = -1;
+    let braced: string[] | null = null;
+    for (let i = from; i <= sub && i < words.length; i++) {
+      const w = words[i] as string;
+      // A list needs a `}` after its `{`; this skips an unclosed `{` run in
+      // linear time instead of the quadratic scan in `braceList`.
+      if (!/\{[^]*\}/.test(w)) continue;
+      braced = braceExpand(w);
+      if (braced === null || braced.length > 1 || braced[0] !== w) {
+        at = i;
+        break;
+      }
+    }
     if (at < 0) break;
     if (round >= MAX_ADDED_READINGS) {
       pendingAsks.push(UNREAD_COMMAND_ASK);
       break;
     }
-    const braced = braceExpand(words[at] as string);
     if (braced === null) {
       if (at === sub) return GUARDED_GIT_SUBCOMMANDS.map((name) => put([name], words, at));
       pendingAsks.push(UNREAD_COMMAND_ASK);
       break;
     }
     // bash drops an empty word a list makes: `git {,push}` runs push.
-    words = put(braced.filter(Boolean), words, at);
+    const made = braced.filter(Boolean);
+    words = put(made, words, at);
+    from = at + made.length;
     sub = readGitGlobals(words).sub;
   }
   const subWord = words[sub] ?? "";

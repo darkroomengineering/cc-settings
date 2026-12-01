@@ -3104,6 +3104,17 @@ describe("TS safety-net — updates of main or master", () => {
       test(`ask: ${cmd}`, () => expectAsk(cmd, feature));
     }
     test("ask from a main checkout: git pu?h", () => expectAsk("git pu?h", onMain));
+    // Each option word is searched for a list once, not once per expansion.
+    test("many long option words and lists are read in time", async () => {
+      const words = Array.from({ length: 20 }, () => `-P${"{".repeat(1990)}`).join(" ");
+      const line = `git ${words} ${"-P{,} ".repeat(16)}stash clear`;
+      const t0 = performance.now();
+      await runSafetyNet("git status", feature);
+      const baseline = performance.now() - t0;
+      const t1 = performance.now();
+      await runSafetyNet(line, feature);
+      expect(performance.now() - t1 - baseline).toBeLessThan(500);
+    });
     // A reading keeps the directory `env -C` moves the command into.
     test("ask: a glob push through env -C into a main checkout", () =>
       expectAsk(`G='env -C ${onMain.replaceAll("\\", "/")} git'; $G pu?h`, feature));
