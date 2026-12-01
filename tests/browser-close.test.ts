@@ -1,11 +1,14 @@
 // browser-close quits the browser agent's Chrome before Claude Code stops the
 // chrome-devtools server (whose SIGINT path SIGKILLs Chrome). Chrome is never
-// launched here; process trees are faked through the injected `ps`.
+// launched here; process trees are faked as `ps` snapshots.
 //
 // Failure modes covered:
 //  - it signals a Chrome that is not this session's: another session's run, the
 //    sign-in helper's window (reparented to init), or an outer session that
 //    launched this one
+//  - it signals a Chrome that another run in the same session may own (a second
+//    chrome-devtools server under the same Claude Code)
+//  - `ps` output with spaces in the process name is misparsed
 //  - it signals when no live Chrome holds the profile (free, stale, unreadable lock)
 //  - it climbs past a missing process or loops forever on a bad tree
 //  - the wait is unbounded, or reports a live Chrome as gone
@@ -21,7 +24,8 @@ import {
   decide,
   hookOwner,
   type ProcInfo,
-  type Ps,
+  type ProcTable,
+  parsePs,
   WAIT_MS,
   waitForExit,
 } from "../src/hooks/browser-close.ts";
@@ -50,10 +54,8 @@ const TREE: Record<number, ProcInfo> = {
   [HOOK_SH]: { ppid: CLAUDE, comm: "sh" },
   [HOOK_BUN]: { ppid: HOOK_SH, comm: "bun" },
 };
-const psOf =
-  (tree: Record<number, ProcInfo>): Ps =>
-  (pid) =>
-    tree[pid];
+const psOf = (tree: Record<number, ProcInfo>): ProcTable =>
+  new Map(Object.entries(tree).map(([pid, info]) => [Number(pid), info]));
 const ps = psOf(TREE);
 const held = (pid: number): LockState => ({
   state: "in-use",
@@ -120,6 +122,23 @@ describe("decide", () => {
     expect(decide(held(921), CLAUDE, psOf(outer)).action).toBe("skip");
   });
 
+  test("skips when this session runs a second chrome-devtools server that may own the Chrome", () => {
+    const twoRuns = { ...TREE, 930: { ppid: CLAUDE, comm: "chrome-devtools-mcp" } };
+    expect(decide(held(CHROME), CLAUDE, psOf(twoRuns)).action).toBe("skip");
+    // Linux cuts the process name to 15 characters.
+    const truncated = { ...TREE, 931: { ppid: CLAUDE, comm: "chrome-devtools" } };
+    expect(decide(held(CHROME), CLAUDE, psOf(truncated)).action).toBe("skip");
+  });
+
+  test("other children of Claude Code do not count as servers", () => {
+    const busy = {
+      ...TREE,
+      940: { ppid: CLAUDE, comm: "/opt/homebrew/bin/node" },
+      941: { ppid: CLAUDE, comm: "bunx" },
+    };
+    expect(decide(held(CHROME), CLAUDE, psOf(busy))).toEqual({ action: "close", pid: CHROME });
+  });
+
   test.each<[string, LockState]>([
     ["free", { state: "free" }],
     ["stale", { state: "stale", pid: CHROME }],
@@ -133,6 +152,24 @@ describe("decide", () => {
     expect(decide(held(999), CLAUDE, ps).action).toBe("skip");
     const orphanServer = { ...TREE, [CHROME]: { ppid: 12345, comm: "Google Chrome" } };
     expect(decide(held(CHROME), CLAUDE, psOf(orphanServer)).action).toBe("skip");
+  });
+});
+
+describe("parsePs", () => {
+  test("reads pid, ppid and a process name with spaces; skips blank and malformed lines", () => {
+    const procs = parsePs(
+      [
+        "    1     0 /sbin/launchd",
+        "  700   600 /Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+        "",
+        "garbage line",
+      ].join("\n"),
+    );
+    expect(procs.size).toBe(2);
+    expect(procs.get(700)).toEqual({
+      ppid: 600,
+      comm: "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+    });
   });
 });
 
