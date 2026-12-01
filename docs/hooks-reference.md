@@ -469,7 +469,7 @@ Every handler still runs as its own script (`bun src/hooks/<name>.ts < payload.j
 
 | Script | Purpose | Async |
 |--------|---------|-------|
-| `verify-hooks.ts` | Validates the hooks-block fingerprint on session start; warns on tampering | No |
+| `verify-hooks.ts` | Validates the hooks-block fingerprint on session start; warns on tampering. Names the safety-net checks personal overrides lift in a `systemMessage` shown to the user; the tampering warnings stay model context | No |
 | `session-start.ts` | Surfaces auto-memory pointer, auto-warms TLDR index, and prints one `Git push:` line for a GitHub origin: SSH when an agent has a key loaded, the gh login (git over HTTPS with gh's token) otherwise, or a request to log in. It reads exit codes of `ssh-add -l` and `gh auth token` only, never a credential, and mentions 1Password only on macOS when its agent socket exists. `bun ~/.claude/src/scripts/git-transport.ts` prints the same line for the current directory. | No |
 | `codex-verify.ts` | Cheap Codex CLI availability check (`codex login status`) for the statusline badge; persists the verdict to `~/.claude/tmp/codex-verdict.json`. Silent on success and error, fail-open | Yes |
 

@@ -696,6 +696,13 @@ describe("verify-hooks recovery command", () => {
       expect(mismatch.hookSpecificOutput?.additionalContext).toContain(
         "settings fingerprint mismatch",
       );
+      // A direct safety-net.ts hook reads the flag as its first argument.
+      const direct = bash(
+        'bun "$HOME/.claude/src/hooks/safety-net.ts" --safety-net-allow=git-push-main',
+      );
+      expect((JSON.parse(await run(direct, direct)) as Output).systemMessage).toContain(
+        "lifted by personal overrides: git-push-main",
+      );
       for (const settings of [
         withSuffix(""),
         // Unknown ids lift nothing at runtime.

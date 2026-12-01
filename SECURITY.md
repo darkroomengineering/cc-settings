@@ -239,7 +239,9 @@ Residuals:
   it does know.
 - `--rollback` restores an archived settings.json
   whose hook command carries the override set of that earlier install,
-  without asking. The session-start message names that set afterwards.
+  without asking. The session-start message names that set afterwards only
+  when the restored backup has this check; a backup from an earlier release
+  restores a `verify-hooks.ts` that does not print it.
 
 ## The auto-update launchd job — a persistence surface outside the four layers
 
@@ -527,8 +529,9 @@ safety-net uses. The permission prompt and the deny-list remain the boundary.
   `grep KEY .{e,'}'x}nv`, `echo .env | xargs cat`, `f=.env; cat "$f"`). The
   scan reads lists the way bash does: quoted or escaped braces and commas are
   text (`grep '{KEY,.env}' README.md`, `cat .{env\,sample,txt}`). A reader
-  beside a list it will not expand (more than 128 `{` in a word, more than 64
-  words from one word, or 64 KiB of expanded text) blocks. The main-push rule
+  beside a list it will not expand (more than 128 bare `{` in a word, more
+  than 1024 words from one word, or 256 KiB of expanded text) blocks; heredoc
+  bodies, which bash never brace-expands, do not count. The main-push rule
   is the exception: a push whose command word, destination, branch or
   repository it cannot read asks instead of passing (see below).
 - A push of main from inside a script file, a git alias or a git hook, and
@@ -768,8 +771,8 @@ a nameref or sources a file (either can set `IFS`), a command word
   removed the quotes by then, so quoted braces and quoted variables are
   expanded too. That can add an ask and removes none, because the arguments
   as typed are checked as well. A word longer than 2000 characters that holds
-  a `{`, a list that makes more than 64 words, and a `{a..b}` sequence are
-  not expanded: the push asks.
+  a `{`, a word with more than 64 `{`, a list that makes more than 64 words,
+  and a `{a..b}` sequence are not expanded: the push asks.
 - **Caps.** Each cap above (16 added readings, eight `git` words behind
   another command, 2000 characters or 64 words of a brace list) ends in an
   ask. A forced push to main that sits past a cap therefore asks; it does not

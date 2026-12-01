@@ -47,9 +47,9 @@ function say(line = ""): void {
   lines.push(line);
 }
 
-// `systemMessage` is "Warning message shown to the user" in Claude Code's hook
-// output schema (checked in the 2.1.333 binary; https://code.claude.com/docs/en/hooks).
-// Once stdout is that JSON object, the warning lines ride along as SessionStart
+// Claude Code's hook output schema declares `systemMessage` as "Warning message
+// shown to the user" (read from the schema bundled in the 2.1.333 binary; hook
+// reference: https://code.claude.com/docs/en/hooks). Once stdout is that JSON object, the warning lines ride along as SessionStart
 // additionalContext, which reaches the model as plain stdout did.
 function flush(notice: string | null): void {
   const text = lines.join("\n");
@@ -278,7 +278,6 @@ async function main(): Promise<void> {
   );
   if (bootstrap.status === "mismatch") {
     printRuntimeMismatch(bootstrap);
-    flush(null);
     return;
   }
 
@@ -290,7 +289,6 @@ async function main(): Promise<void> {
   const modules: TrustedModules = { audit, fingerprint, hookCommand };
   // Each check is independently fail-open: a crash in one must not silence
   // the others, and none may ever block session start.
-  let notice: string | null = null;
   try {
     notice = await liftedChecksNotice(modules);
   } catch {
@@ -306,7 +304,11 @@ async function main(): Promise<void> {
   } catch {
     // Fail open.
   }
-  flush(notice);
 }
 
-await main();
+let notice: string | null = null;
+try {
+  await main();
+} finally {
+  flush(notice);
+}
