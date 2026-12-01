@@ -1065,6 +1065,7 @@ describe("TS safety-net — brace expansion stays bounded", () => {
     ["bash -c after -o pipefail", "bash -o pipefail -c 'cat .{e,}nv'"],
     ["a script piped into a shell", "echo 'cat .{e,}nv' | bash"],
     ["a heredoc piped into a shell", "cat <<'EOF' | bash\ncat .{e,}nv\nEOF"],
+    ...["csh", "tcsh", "fish"].map((shell) => [`${shell} -c`, `${shell} -c 'cat .{e,}nv'`]),
     ["a substitution in double quotes", 'echo "$(cat .{e,}nv)"'],
     ["a backtick substitution in double quotes", 'echo "`cat .{e,}nv`"'],
     // `$$` is the pid, so the quote after it is a plain single quote.

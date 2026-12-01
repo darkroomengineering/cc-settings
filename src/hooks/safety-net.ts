@@ -3419,7 +3419,7 @@ function analyzeFullString(cmd: string): void {
   checkInterpreterOneliners(cmd, 0);
 }
 
-const SHELLS = new Set(["bash", "sh", "zsh", "dash", "ksh"]);
+const SHELLS = new Set(["bash", "sh", "zsh", "dash", "ksh", "csh", "tcsh", "fish"]);
 
 // What a command writes to stdout when that is plain text we can read:
 // `echo '...'`, `printf '...'`, `cat <<'EOF'`, `cat <<< '...'`.
