@@ -1,14 +1,18 @@
 import { chmodSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { delimiter, join } from "node:path";
 
-/** Writes a fake `claude` into `dir` that records the environment it was started
- *  with in `<dir>/env.txt` and prints an empty-skill init event, so a caller that
- *  stops on "skill not loaded" spawns it once. POSIX only (a `sh` script). */
+/** The only variables the stub records; dumping the whole env would write API keys to disk. */
+const RECORDED = ["PROGRAMA_CLAUDE_HOOKS_DISABLED", "CC_STUB_MARKER", "CLAUDECODE"];
+
+/** Writes a fake `claude` into `dir` that records the RECORDED variables it was
+ *  started with in `<dir>/env.txt` and prints an empty-skill init event, so a caller
+ *  that stops on "skill not loaded" spawns it once. POSIX only (a `sh` script). */
 export function stubClaude(dir: string): { path: string; dump: string } {
   const dump = join(dir, "env.txt");
+  const record = RECORDED.map((v) => `[ -n "\${${v}+x}" ] && echo "${v}=$${v}"`).join("\n");
   writeFileSync(
     join(dir, "claude"),
-    `#!/bin/sh\nenv > '${dump}'\necho '{"type":"system","subtype":"init","skills":[]}'\n`,
+    `#!/bin/sh\n{\n${record}\n} > "$(dirname "$0")/env.txt"\necho '{"type":"system","subtype":"init","skills":[]}'\n`,
   );
   chmodSync(join(dir, "claude"), 0o755);
   return { path: `${dir}${delimiter}${process.env.PATH ?? ""}`, dump };
