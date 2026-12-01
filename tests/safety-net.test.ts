@@ -1057,6 +1057,8 @@ describe("TS safety-net — brace expansion stays bounded", () => {
     ["eval", "eval 'cat .{e,}nv'"],
     ["a substitution in double quotes", 'echo "$(cat .{e,}nv)"'],
     ["a backtick substitution in double quotes", 'echo "`cat .{e,}nv`"'],
+    // `$$` is the pid, so the quote after it is a plain single quote.
+    ["a pid before a quote", "cat $$'/\\'/.{e,}nv"],
   ] as const) {
     test(`blocks ${name}`, async () => {
       expect((await decide(cmd)).decision).toBe("block");

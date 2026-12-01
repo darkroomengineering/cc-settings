@@ -2742,7 +2742,8 @@ function rawBraceList(word: string): BraceList | null {
       i = end < 0 ? word.length : end;
     } else if (ch === '"') {
       for (i++; i < word.length && word[i] !== '"'; i += word[i] === "\\" ? 2 : 1);
-    } else if (ch === "$") dollar = i;
+    } else if (ch === "$" && word[i + 1] === "$") i++;
+    else if (ch === "$") dollar = i;
     else if (ch === "{") open.push({ at: i, commas: [], param: dollar === i - 1 });
     else if (ch === ",") open.at(-1)?.commas.push(i);
     else if (ch === "}") {
