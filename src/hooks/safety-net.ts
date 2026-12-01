@@ -2714,25 +2714,87 @@ function maskInlineReaderOperands(cmd: string): string {
 
 const RAW_WORD_RE =
   /(?:\$'(?:\\[\s\S]|[^'\\])*'|\\[\s\S]|"(?:\\[\s\S]|[^"\\])*"|'[^']*'|[^\s;&|()<>"'\\])+/g;
-const QUOTED_RE = /\\[\s\S]|"(?:\\[\s\S]|[^"\\])*"|'[^']*'/g;
 
-// Each word with an unquoted `{a,b}` list becomes the words bash makes of it, so
-// `grep .{KEY,/.env}` shows `./.env`. Quoted lists are a pattern's own text. A word
-// braceExpand does not follow (a `{a..b}` sequence, past its caps) is split at its
-// braces and commas instead, so a whole `.env` element still shows.
-function expandBraceWords(text: string): string {
-  return text.replace(RAW_WORD_RE, (word) =>
-    word.replace(QUOTED_RE, "").includes("{")
-      ? (braceExpand(word)?.join(" ") ?? word.replace(/[{},]/g, " "))
-      : word,
-  );
+// The scan's own brace reader, separate from braceExpand: it reads raw words, where
+// quotes and backslashes decide what is structure. Every limit ends in a block.
+const MAX_SCAN_BRACES = 128; // `{` in one word
+const MAX_SCAN_BRACE_CHARS = 64 * 1024; // characters expanded across the command
+
+// The leftmost `{a,b}` list of a raw word, the one bash expands first, in one pass.
+// Quoted text and escaped characters are literal, and `${...}` is a parameter.
+function rawBraceList(word: string): BraceList | null {
+  const open: { at: number; commas: number[]; param: boolean }[] = [];
+  let found: { at: number; end: number; commas: number[] } | null = null;
+  let dollar = -2;
+  for (let i = 0; i < word.length; i++) {
+    const ch = word[i];
+    if (ch === "\\") i++;
+    else if (ch === "'" && dollar === i - 1) {
+      for (i++; i < word.length && word[i] !== "'"; i += word[i] === "\\" ? 2 : 1);
+    } else if (ch === "'") {
+      const end = word.indexOf("'", i + 1);
+      i = end < 0 ? word.length : end;
+    } else if (ch === '"') {
+      for (i++; i < word.length && word[i] !== '"'; i += word[i] === "\\" ? 2 : 1);
+    } else if (ch === "$") dollar = i;
+    else if (ch === "{") open.push({ at: i, commas: [], param: dollar === i - 1 });
+    else if (ch === ",") open.at(-1)?.commas.push(i);
+    else if (ch === "}") {
+      const list = open.pop();
+      if (list && !list.param && list.commas.length > 0 && (!found || list.at < found.at)) {
+        found = { at: list.at, end: i + 1, commas: list.commas };
+      }
+    }
+  }
+  if (!found) return null;
+  const cuts = [found.at, ...found.commas, found.end - 1];
+  const parts = cuts.slice(1).map((cut, k) => word.slice((cuts[k] as number) + 1, cut));
+  return { at: found.at, end: found.end, parts };
+}
+
+// The words bash makes of one raw word; null past a limit. Each word is read once.
+function rawBraceWords(word: string, budget: { chars: number }): string[] | null {
+  if ((word.match(/\{/g)?.length ?? 0) > MAX_SCAN_BRACES) return null;
+  const words: string[] = [];
+  const queue = [word];
+  for (let next = queue.pop(); next !== undefined; next = queue.pop()) {
+    budget.chars += next.length;
+    if (budget.chars > MAX_SCAN_BRACE_CHARS) return null;
+    const list = rawBraceList(next);
+    if (!list) {
+      words.push(next);
+      continue;
+    }
+    if (words.length + queue.length + list.parts.length > MAX_BRACE_WORDS) return null;
+    const head = next.slice(0, list.at);
+    const tail = next.slice(list.end);
+    for (const part of list.parts) queue.push(`${head}${part}${tail}`);
+  }
+  return words;
+}
+
+// The command's words after brace expansion, decoded, so `grep .{KEY,/.env}` shows
+// `./.env`; null when a list is past a limit. Quoted lists stay a pattern's own text,
+// and commas do not break words here (`cat .{env\\,sample,txt}` names `.env,sample`).
+function braceExpandedWords(text: string): string[] | null {
+  const budget = { chars: 0 };
+  const words: string[] = [];
+  for (const [word] of text.matchAll(RAW_WORD_RE)) {
+    const expanded = word.includes("{") ? rawBraceWords(word, budget) : [word];
+    if (expanded === null) return null;
+    words.push(...expanded);
+  }
+  return words
+    .flatMap((w) => shellWords(w))
+    .flatMap((w) => w.split(/[\s;|&()<>`=]+/))
+    .filter(Boolean);
 }
 
 // Four views of the string: quotes and backslashes as word breaks (so quoted strings are
 // split again); quotes removed (so `dot"env"x` and `g$'et'` are one word); the shell's
-// own word decoding; and that decoding after brace expansion. Every `\_` becomes a space
+// own word decoding; and the words after brace expansion. Every `\_` becomes a space
 // (`env -S 'cat\_.env'`), and a backslash before a newline joins the word. Operators,
-// parentheses, backticks, `=` and `,` always break words.
+// parentheses, backticks, `=` and `,` break words in the first three.
 function flatWordLists(text: string): string[][] {
   // A backslash followed by a newline is a continuation, so it joins the word.
   const spaced = text.replace(/\\\r?\n/g, "").replace(/\\_/g, " ");
@@ -2749,9 +2811,7 @@ function flatWordLists(text: string): string[][] {
     shellWords(spaced)
       .flatMap((w) => w.split(breaks))
       .filter(Boolean),
-    shellWords(expandBraceWords(spaced))
-      .flatMap((w) => w.split(breaks))
-      .filter(Boolean),
+    braceExpandedWords(spaced) ?? [],
   ];
 }
 
@@ -2783,12 +2843,15 @@ function checkFlatWords(cmd: string): void {
       }
     }
   }
-  for (const words of flatWordLists(
-    maskInlineReaderOperands(cmd).replace(OUTPUT_REDIRECT_RE, " "),
-  )) {
+  const masked = maskInlineReaderOperands(cmd).replace(OUTPUT_REDIRECT_RE, " ");
+  const unreadBraces = braceExpandedWords(masked.replace(/\\\r?\n/g, "")) === null;
+  for (const words of flatWordLists(masked)) {
     const reader = words.find((w) => SECRET_READERS.has(basename(w).toLowerCase()));
     const file = words.find(isSecretEnvWord);
     if (reader && file) block(`${basename(reader)} would expose the contents of ${file}`, cmd);
+    if (reader && unreadBraces) {
+      block(`${basename(reader)} beside a brace list too large to read may open a secret`, cmd);
+    }
   }
 }
 

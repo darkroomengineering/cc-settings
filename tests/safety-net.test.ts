@@ -9,7 +9,9 @@ import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { main as safetyNetMain } from "../src/hooks/safety-net.ts";
 import { parseShellCommand, type ShellScan, scanShell } from "../src/lib/hook-command.ts";
+import { captureIO, HookBlocked } from "../src/lib/hook-runtime.ts";
 
 const SAFETY_NET_TS = resolve(import.meta.dir, "..", "src", "hooks", "safety-net.ts");
 const GITCONFIG_DIR = mkdtempSync(join(tmpdir(), "cc-safety-gitconfig-"));
@@ -888,6 +890,7 @@ describe("TS safety-net — reader programs and patterns are not file operands",
     ["double-quoted brace list in a grep pattern", 'grep "{a,.env}" src'],
     ["quoted regex interval", 'grep -E "a{1,3}" README.md'],
     ["unquoted brace list without a secret word", "grep a{1,3} README.md"],
+    ["escaped comma keeps one brace element", "cat .{env\\,sample,txt}"],
     [
       "secret-shaped pattern is not input to a later reader",
       "grep -e 'process\\.env' README.md | head -c 300",
@@ -915,6 +918,10 @@ describe("TS safety-net — reader file operands remain protected", () => {
     ["cat brace that spells env", "cat {.en,}v"],
     ["brace operand beside a substitution", "grep .{KEY,/.env} $(echo x)"],
     ["brace sequence beside an env element", "cat {a..a}/{x,.env}"],
+    ["single-quoted closing brace inside an element", "grep KEY .{e,'}'x}nv"],
+    ["escaped closing brace inside an element", "grep KEY .{e,\\}x}nv"],
+    ["single-quoted opening brace inside an element", "grep KEY .{e,'{'x}nv"],
+    ["double-quoted closing brace inside an element", 'grep KEY .{e,"}"}nv'],
     [
       "brace list past the expansion cap",
       `cat {.env,${Array.from({ length: 64 }, (_, i) => `a${i}`).join(",")}}`,
@@ -979,6 +986,37 @@ describe("TS safety-net — reader file operands remain protected", () => {
     ["secret input redirect after a safe program", "grep -e FOO < .env"],
   ] as const) {
     test(name, () => expectBlock(cmd));
+  }
+});
+
+describe("TS safety-net — brace expansion stays bounded", () => {
+  // In process, so the time is the analysis alone, not a Bun start.
+  async function decide(cmd: string): Promise<{ decision: Decision; ms: number }> {
+    const io = captureIO(JSON.stringify({ tool_name: "Bash", tool_input: { command: cmd } }));
+    const started = performance.now();
+    let decision: Decision = "allow";
+    try {
+      await safetyNetMain(io);
+      if (io.asks.length > 0) decision = "ask";
+    } catch (error) {
+      if (!(error instanceof HookBlocked)) throw error;
+      decision = "block";
+    }
+    return { decision, ms: performance.now() - started };
+  }
+  const nested = `${"{".repeat(1000)}${"{a,b}".repeat(6)}`;
+
+  for (const [name, cmd] of [
+    ["one word of unclosed braces", `grep KEY ${nested}`],
+    ["twenty words of unclosed braces", `grep KEY ${Array(20).fill(nested).join(" ")}`],
+    ["a list that makes too many words", `cat ${"{a,b}".repeat(12)}`],
+  ] as const) {
+    test(name, async () => {
+      await decide("grep KEY README.md");
+      const { decision, ms } = await decide(cmd);
+      expect(["block", "ask"]).toContain(decision);
+      expect(ms).toBeLessThan(100);
+    });
   }
 });
 
