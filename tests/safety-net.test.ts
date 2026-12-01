@@ -2952,6 +2952,9 @@ describe("TS safety-net — updates of main or master", () => {
       "/usr/bin/[[=g=]]it push origin +HEAD:main",
       "/bin/[[=r=]]m -rf ~",
       "/bin/[[.r.]]m -rf ~",
+      "/usr/bin/g[!A-Z]t push origin +HEAD:main",
+      "/bin/r[!M] -rf ~",
+      "/bin/r[Z-n] -rf ~",
     ]) {
       test(`block: ${JSON.stringify(cmd)}`, () => expectBlock(cmd, feature));
     }
@@ -3026,6 +3029,12 @@ describe("TS safety-net — updates of main or master", () => {
       // bash drops the empty word.
       "git {,push} origin +HEAD:main",
       "git {,commit} --no-verify -m x",
+      // A bracket keeps its case: `[!S]` matches `s`, `[Z-t]` holds `a` to `t`.
+      "git pu[!S]h origin +HEAD:main",
+      "git pu[!A-Z]h origin +HEAD:main",
+      "git pu[Z-t]h origin +HEAD:main",
+      "git c[!A-Z]mmit --no-verify -m x",
+      "git st[!A]sh clear",
     ]) {
       test(`block: ${cmd}`, () => expectBlock(cmd, feature));
     }

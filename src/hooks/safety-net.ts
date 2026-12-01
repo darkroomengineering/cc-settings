@@ -1145,7 +1145,7 @@ const MAX_ADDED_READINGS = 16;
 
 // Commands a glob in a command word may name (`/usr/bin/g?t`, `/bin/r[m]`).
 const GLOB_COMMANDS = ["git", "rm"];
-const GLOB_BRACKET_RE = /^\[[!^]?\]?(?:\[:[a-z]+:\]|\[=[^\]]+=\]|\[\.[^\]]+\.\]|[^\]])*\]/;
+const GLOB_BRACKET_RE = /^\[[!^]?\]?(?:\[:[A-Za-z]+:\]|\[=[^\]]+=\]|\[\.[^\]]+\.\]|[^\]])*\]/;
 const MAX_GLOB_WORD = 256;
 
 // The names in `names` a glob in `word` matches, in any letter case.
@@ -1153,11 +1153,13 @@ function globNames(word: string, names: readonly string[]): string[] {
   if (!/[?*[]/.test(word)) return [];
   // A longer word is not matched: it may name any of them.
   if (word.length > MAX_GLOB_WORD) return [...names];
-  const glob = word.toLowerCase();
-  return names.filter((name) => globMatches(glob, name));
+  return names.filter((name) => globMatches(word, name));
 }
 
-// Whether a shell glob matches all of `name`. A `[` without its `]` is a
+// Whether a shell glob matches all of `name` in any letter case, since the
+// file it matches may be spelled in either (`PUSH` on a case-insensitive
+// disk). The glob keeps its own case: lowering it would turn `[!S]` into
+// `[!s]` and `[Z-t]` into an empty range. A `[` without its `]` is a
 // literal character, so the test command `[` matches nothing here. The match
 // walks the glob once against every prefix of the name, so a word of many
 // `*` and `?` takes time in proportion to its length, not exponential time.
@@ -1173,7 +1175,12 @@ function globMatches(glob: string, name: string): boolean {
       if (token === "*") next[j] = (reach[j] as boolean) || (j > 0 && (next[j - 1] as boolean));
       else if (j > 0 && reach[j - 1]) {
         const ch = name[j - 1] as string;
-        next[j] = token === "?" || (token.length > 1 ? inBracket(token, ch) : token === ch);
+        const cases = [ch.toLowerCase(), ch.toUpperCase()];
+        next[j] =
+          token === "?" ||
+          (token.length > 1
+            ? cases.some((c) => inBracket(token, c))
+            : token.toLowerCase() === cases[0]);
       }
     }
     reach = next;
