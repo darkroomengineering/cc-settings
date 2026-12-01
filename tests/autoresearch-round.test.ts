@@ -1055,6 +1055,9 @@ describe("runRound against a real git repo", () => {
     const { root, dir } = await withBaseline();
     writeFileSync(join(root, "skills", "demo-skill", "SKILL.md"), SKILL_V1);
     run(root, "init", "-q", "-b", "main");
+    // Git for Windows defaults to core.autocrlf=true, so `git reset --hard`
+    // would check SKILL.md out with CRLF and the byte comparisons would fail.
+    run(root, "config", "core.autocrlf", "false");
     run(root, "add", "-A");
     run(root, "commit", "-q", "-m", "init");
     writeFileSync(join(root, "skills", "demo-skill", "SKILL.md"), after);
