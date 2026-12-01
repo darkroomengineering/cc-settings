@@ -537,13 +537,17 @@ function checkAiAttribution(cmd: string): void {
 // must strip the whole quoted path, or the leftover fragment hides the verb
 // from the destructive-op matcher.
 // The double-quoted atom tolerates backslash-escaped quotes inside the value
-// ("/repo \" x") so an embedded escape can't split the strip mid-path.
+// ("/repo \" x") so an embedded escape can't split the strip mid-path. A value
+// may be quoted pieces written next to each other (`'a'"'"'b'`, as `textWord`
+// spells a word holding both quotes); a word with an unclosed quote is read up
+// to the next whitespace.
+const GIT_OPT_VALUE = String.raw`(?:(?:"(?:[^"\\]|\\.)*"|'[^']*'|[^\s"'])+(?=\s|$)|\S+)`;
 const GIT_GLOBAL_OPT_PATTERNS = [
-  /^-[Cc]\s+("(?:[^"\\]|\\.)*"|'[^']*'|\S+)\s*/, // -C <path>
-  /^--(git-dir|work-tree)=("(?:[^"\\]|\\.)*"|'[^']*'|\S+)\s*/, // --git-dir=<path> / --work-tree=<path>
-  /^--(git-dir|work-tree)\s+("(?:[^"\\]|\\.)*"|'[^']*'|\S+)\s*/, // --git-dir <path> / --work-tree <path>
-  /^--(namespace|super-prefix|attr-source)\s+("(?:[^"\\]|\\.)*"|'[^']*'|\S+)\s*/, // options with a separate value
-  /^--?[A-Za-z][\w-]*(?:=\S*)?\s*/, // any other global option: --bare, -P, --no-optional-locks, ...
+  new RegExp(String.raw`^-[Cc]\s+(${GIT_OPT_VALUE})\s*`), // -C <path>
+  new RegExp(String.raw`^--(git-dir|work-tree)=(${GIT_OPT_VALUE})\s*`), // --git-dir=<path> / --work-tree=<path>
+  new RegExp(String.raw`^--(git-dir|work-tree)\s+(${GIT_OPT_VALUE})\s*`), // --git-dir <path> / --work-tree <path>
+  new RegExp(String.raw`^--(namespace|super-prefix|attr-source)\s+(${GIT_OPT_VALUE})\s*`), // options with a separate value
+  new RegExp(String.raw`^--?[A-Za-z][\w-]*(?:=${GIT_OPT_VALUE}?)?\s*`), // any other global option: --bare, -P, --no-optional-locks, ...
 ];
 
 function stripGitGlobalOpts(rest: string): string {
@@ -3424,6 +3428,10 @@ function checkSegmentText(
 // backslash escapes, so a word holding both kinds of quote is spelled as
 // adjacent quoted pieces (`'a'"'"'b'`), which it and the shell read back alike.
 function textWord(word: string): string {
+  // `--exec-path="/x y"`: the option name stays bare so the git option
+  // stripper still sees a word that starts with a dash.
+  const option = /^--?[A-Za-z][\w-]*=/.exec(word)?.[0];
+  if (option) return option + textWord(word.slice(option.length));
   if (!/[\s'"\\]/.test(word)) return word;
   if (!/["\\]/.test(word)) return `"${word}"`;
   return word
