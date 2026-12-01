@@ -466,6 +466,81 @@ describe("Continuation — SessionStart(source:compact) surfaces the artifact tr
     }
   });
 
+  test("compact start finds originless slash commands and shell input past a 4 MiB tail, keeping long questions whole", async () => {
+    const home = await mkdtemp(join(tmpdir(), "cc-cont-home-"));
+    const repo = await makeRepo("cont-prompts-far");
+    try {
+      const user = (uuid: string, content: string, extra: Record<string, unknown> = {}) =>
+        JSON.stringify({ type: "user", uuid, message: { role: "user", content }, ...extra });
+      const longAsk = `${"context ".repeat(150)}so what is the actual question at the end?`;
+      const filler = JSON.stringify({ type: "assistant", message: { content: "x".repeat(1024) } });
+      const records = [
+        // Claude Code writes slash commands and `!` input with no origin.
+        user(
+          "g1",
+          "<command-name>/goal</command-name>\n<command-message>goal</command-message>\n<command-args>clear the board</command-args>",
+        ),
+        user("b1", "<bash-input>git status</bash-input>"),
+        user("h1", longAsk, { origin: { kind: "human" } }),
+        // Not typed by the user.
+        user("o1", "<bash-stdout>clean</bash-stdout>"),
+        user("o2", "<local-command-stdout>Goal set</local-command-stdout>"),
+        user(
+          "tm",
+          'Another Claude session sent a message: <teammate-message teammate_id="x">hi</teammate-message>',
+        ),
+        user("p1", "Reply with exactly: pong"),
+        // Push all of the above more than 4 MiB from the end of the file.
+        ...Array.from({ length: 5 * 1024 }, () => filler),
+        user("h2", "do not decode <command-name>/x</command-name> inside a sentence", {
+          origin: { kind: "human" },
+        }),
+      ];
+      const transcript = join(home, "transcript.jsonl");
+      await writeFile(transcript, `${records.join("\n")}\n`);
+
+      const { stdout, exit } = await runScript(
+        SESSION_START,
+        [],
+        repo,
+        home,
+        JSON.stringify({
+          session_id: "sess-cont-far",
+          source: "compact",
+          transcript_path: transcript,
+        }),
+      );
+      expect(exit).toBe(0);
+      const quoted = stdout.split("\n").filter((l) => l.startsWith("  > "));
+      expect(quoted).toHaveLength(3);
+      expect(quoted[0]).toBe("  > ! git status");
+      expect(quoted[1]).toStartWith("  > context context");
+      expect(quoted[1]).toContain(" … ");
+      expect(quoted[1]).toEndWith("so what is the actual question at the end?");
+      expect(quoted[2]).toBe("  > do not decode <command-name>/x</command-name> inside a sentence");
+
+      // With the newer messages removed, the originless slash command surfaces.
+      await writeFile(transcript, `${records.slice(0, 1).join("\n")}\n${filler}\n`);
+      const again = await runScript(
+        SESSION_START,
+        [],
+        repo,
+        home,
+        JSON.stringify({
+          session_id: "sess-cont-far2",
+          source: "compact",
+          transcript_path: transcript,
+        }),
+      );
+      expect(again.stdout.split("\n").filter((l) => l.startsWith("  > "))).toEqual([
+        "  > /goal clear the board",
+      ]);
+    } finally {
+      await rm(home, { recursive: true, force: true });
+      await rm(repo, { recursive: true, force: true });
+    }
+  });
+
   test("a missing transcript leaves the compact block without a messages section", async () => {
     const home = await mkdtemp(join(tmpdir(), "cc-cont-home-"));
     const repo = await makeRepo("cont-no-transcript");
