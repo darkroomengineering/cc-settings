@@ -5,6 +5,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
+  Budget,
   baselineDescription,
   type ClaudeRequest,
   type CommandDeps,
@@ -445,7 +446,24 @@ describe("claude -p plumbing", () => {
       }),
     );
     expect(reply).toMatchObject({ text: null, costUsd: 0.5, budgetHit: true });
-    expect(parseClaudeOutput("not json").text).toBeNull();
+    expect(parseClaudeOutput("not json")).toMatchObject({ text: null, costUsd: null });
+  });
+
+  test("Budget keeps spend plus reservations under the ceiling", () => {
+    const budget = new Budget(3, 3);
+    const caps = [budget.reserve(), budget.reserve(), budget.reserve()];
+    expect(caps).toEqual([1, 1, 1]);
+    expect(budget.reserve()).toBeNull();
+  });
+
+  test("Budget charges a call with unknown cost its whole cap", () => {
+    const budget = new Budget(5, 2);
+    const cap = budget.reserve() as number;
+    budget.record(cap, { text: null, costUsd: null, budgetHit: false });
+    expect(budget.spent).toBe(2.5);
+    const next = budget.reserve() as number;
+    budget.record(next, { text: "ok", costUsd: 0.1, budgetHit: false });
+    expect(budget.spent).toBeCloseTo(2.6);
   });
 
   test("claudeArgs isolates the run and appends the skill only for samples", () => {
@@ -515,8 +533,7 @@ function fakeClaude(opts: FakeOptions) {
       return { text: opts.judgeText, costUsd: 0.01, budgetHit: false };
     const held = req.prompt.includes("HELDOUT-SECRET-OUTPUT");
     const yes = held ? (opts.heldYes ?? [true, true]) : opts.trainYes(trainJudgeCalls++);
-    const omit =
-      opts.blocker === "omit" || (opts.blocker === "omit-even" && judgeCalls % 2 === 0);
+    const omit = opts.blocker === "omit" || (opts.blocker === "omit-even" && judgeCalls % 2 === 0);
     judgeCalls++;
     const text = [
       ...yes.map((y, i) => `${i + 1}. ${y ? "YES" : "NO"}`),
@@ -872,6 +889,25 @@ describe("runRound", () => {
     });
     expect(result.lines[0]).toStartWith("Round 1: crash");
     expect(git.resets).toBe(1);
+  });
+
+  test("killed calls with no reported cost still exhaust the budget", async () => {
+    const { root, dir } = await withBaseline();
+    const git = fakeGit(SKILL_V1, SKILL_V2);
+    let calls = 0;
+    const killed = async () => {
+      calls++;
+      return { text: null, costUsd: null, budgetHit: false, error: "timed out" };
+    };
+    const result = await runRound(deps(root, dir, killed, git), {
+      ...opts,
+      concurrency: 1,
+      type: "a",
+      description: "x",
+    });
+    expect(calls).toBe(1);
+    expect(result.exitCode).toBe(1);
+    expect(result.lines[0]).toContain("budget of $5.00 ran out");
   });
 
   test("running out of budget stops with crash and exit 1", async () => {

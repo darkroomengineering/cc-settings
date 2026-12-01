@@ -264,7 +264,8 @@ export interface ClaudeRequest {
 export interface ClaudeReply {
   /** The final text, or null when the run failed or returned nothing. */
   text: string | null;
-  costUsd: number;
+  /** Null when the run reported no cost (killed, crashed, no result event). */
+  costUsd: number | null;
   budgetHit: boolean;
   error?: string;
 }
@@ -289,7 +290,7 @@ export function parseClaudeOutput(stdout: string): ClaudeReply {
       continue;
     }
     if (event.type !== "result") continue;
-    const costUsd = typeof event.total_cost_usd === "number" ? event.total_cost_usd : 0;
+    const costUsd = typeof event.total_cost_usd === "number" ? event.total_cost_usd : null;
     const subtype = typeof event.subtype === "string" ? event.subtype : "";
     const budgetHit = /budget/i.test(subtype);
     const text = typeof event.result === "string" ? event.result.trim() : "";
@@ -298,31 +299,40 @@ export function parseClaudeOutput(stdout: string): ClaudeReply {
     }
     return { text, costUsd, budgetHit };
   }
-  return { text: null, costUsd: 0, budgetHit: false, error: "no result event in claude output" };
+  return { text: null, costUsd: null, budgetHit: false, error: "no result event in claude output" };
 }
 
+// Below this a call cannot do useful work, so the budget counts as spent.
+const MIN_CALL_USD = 0.01;
+
+/** Keeps spend plus in-flight reservations under the ceiling. Each call gets a
+ *  cap passed to `claude --max-budget-usd`; a call that reports no cost is
+ *  charged its whole cap, the most it could have spent. */
 export class Budget {
   spent = 0;
+  private reserved = 0;
   exhausted = false;
   constructor(
     readonly max: number,
     private readonly concurrency: number,
   ) {}
 
-  /** The per-call cap, or null when the budget is spent. In-flight calls share
-   *  what is left, so the overrun is bounded by the calls already running. */
+  /** The cap for one more call, or null when no call fits under the ceiling. */
   reserve(): number | null {
-    const left = this.max - this.spent;
-    if (this.exhausted || left <= 0) {
+    const free = this.max - this.spent - this.reserved;
+    const cap = Math.min(free, (this.max - this.spent) / this.concurrency);
+    if (this.exhausted || cap < MIN_CALL_USD) {
       this.exhausted = true;
       return null;
     }
-    return left / this.concurrency;
+    this.reserved += cap;
+    return cap;
   }
 
-  record(reply: ClaudeReply): void {
-    this.spent += reply.costUsd;
-    if (reply.budgetHit || this.spent >= this.max) this.exhausted = true;
+  record(cap: number, reply: ClaudeReply): void {
+    this.reserved -= cap;
+    this.spent += reply.costUsd ?? cap;
+    if (reply.budgetHit || this.max - this.spent < MIN_CALL_USD) this.exhausted = true;
   }
 }
 
@@ -378,7 +388,7 @@ async function judge(ctx: EvalContext, input: ResearchInput, output: string) {
       model: ctx.model,
       maxBudgetUsd: cap,
     });
-    ctx.budget.record(reply);
+    ctx.budget.record(cap, reply);
     const verdict = reply.text === null ? null : parseJudgeReply(reply.text, ctx.checklist.length);
     if (verdict) best = verdict;
     if (verdict && verdict.missing.length === 0) break;
@@ -404,7 +414,7 @@ async function runSample(
     model: ctx.model,
     maxBudgetUsd: cap,
   });
-  ctx.budget.record(reply);
+  ctx.budget.record(cap, reply);
   if (reply.text === null) {
     return { status: "crashed", input, reason: reply.error ?? "no output" };
   }

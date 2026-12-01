@@ -128,7 +128,7 @@ function claudeRunner(cwd: string) {
       killProcessTree(proc);
       await settlesWithin(finished, KILL_DRAIN_GRACE_MS);
       stdout.cancel();
-      return { text: null, costUsd: 0, budgetHit: false, error: "timed out" };
+      return { text: null, costUsd: null, budgetHit: false, error: "timed out" };
     }
     return parseClaudeOutput(stdout.text());
   };
