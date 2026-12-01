@@ -215,10 +215,13 @@ LOOP FOREVER (round = 1, 2, 3, ...):
   5. EVALUATE + DECIDE — one call; never score samples by hand
      bun ~/.claude/src/scripts/autoresearch-round.ts round <name> --type <a-g> --description "<hypothesis line>"
      - It refuses (exit 2, nothing run) unless HEAD changes only this SKILL.md
-       with the frontmatter untouched, and the tracked tree is clean
+       with the frontmatter untouched, HEAD~1 is the accepted commit, HEAD is
+       not already logged, and the tracked tree is clean
      - It runs N training and N held-out samples, scores them, applies DECIDE,
-       runs git reset --hard HEAD~1 unless the status is kept or simplified,
-       logs the row and rewrites dashboard.md
+       rolls back to HEAD~1 with git reset --keep unless the status is kept or
+       simplified, logs the row and rewrites dashboard.md
+     - Leave git alone while it runs: if the branch, HEAD or a tracked file
+       changes, it exits 4 without logging or touching git
      - Its summary (status, training score, held-out score, guardrails,
        per-item training pass rates for the last 3 rounds, training output
        paths) is the input to the next ANALYZE
@@ -324,7 +327,18 @@ If `autoresearch/<skill-name>` branch already exists, check it out, read
 at ANALYZE. The runner rebuilds the state on every call: `best_score` and
 `best_heldout` come from the last "kept" row after the latest "baseline" or
 "rebaseline" row (or that row itself), and the noise floor, bar, guardrail floors
-and sample count from that baseline row.
+and sample count from that baseline row. The accepted commit is the last "kept"
+or "simplified" row since that baseline, else the commit the baseline measured.
+
+Before the next mutation, reconcile HEAD with the accepted commit:
+
+- HEAD is the accepted commit: continue at ANALYZE.
+- HEAD is one unlogged mutation on top of it (a round was interrupted, and
+  `pending.json` in the results directory names it): rerun `round` on it.
+- Anything else: `git reset --keep <accepted commit>`, then mutate. The runner
+  refuses a mutation whose parent is not the accepted commit, and refuses to
+  re-run a commit that is already logged, so a retried kept round cannot
+  revert the winner.
 
 If results.tsv has no data rows (missing or header only: branch exists but no tracking), run `baseline` from the current branch state and start fresh tracking.
 

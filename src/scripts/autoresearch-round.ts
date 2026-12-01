@@ -4,10 +4,13 @@
 // logic lives in src/lib/autoresearch.ts; this file wires it to git and `claude -p`.
 //
 // Exit 0: the call logged a row (any status, including crash from crashed samples).
-// Exit 1: the cost ceiling ran out, or every baseline sample crashed.
-// Exit 2: refused before spending (bad arguments, HEAD not a mutation commit,
-//         dirty tree, missing baseline, model swap).
+// Exit 1: the cost ceiling ran out, a baseline arm had unusable samples, or a
+//         logged round could not be rolled back.
+// Exit 2: refused before spending (bad arguments, HEAD not a fresh mutation on
+//         the accepted commit, dirty tree, missing baseline, model swap).
 // Exit 3: baseline has no headroom (training score >= 0.95); nothing logged.
+// Exit 4: the branch, HEAD, HEAD~1 or the tree changed while samples ran; nothing
+//         logged and git left alone.
 
 import { mkdtempSync, rmSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
@@ -46,9 +49,11 @@ and round-<N>/train-<i>.md there. Held-out outputs are judged in memory only.
              floor, checks the judge, and logs row 0. --rebaseline logs a
              rebaseline row after a stall review changed RESEARCH.md.
   round      Evaluates the mutation committed at HEAD (it must change only
-             skills/<skill>/SKILL.md, frontmatter untouched), applies DECIDE,
-             runs git reset --hard HEAD~1 unless the status is kept or
-             simplified, and logs the row.
+             skills/<skill>/SKILL.md, frontmatter untouched, on top of the
+             accepted commit, and not already logged), applies DECIDE, rolls
+             back to HEAD~1 with git reset --keep unless the status is kept or
+             simplified, and logs the row. It changes nothing in git when the
+             branch, HEAD or the tree moved while samples ran.
 
 Options:
   --type <a-g>          mutation type from the skill's HYPOTHESIZE list (round only)
@@ -67,9 +72,16 @@ function git(cwd: string, args: string[]): { ok: boolean; out: string } {
 
 export function gitOps(root: string): GitOps {
   return {
-    head: () => git(root, ["rev-parse", "--short", "HEAD"]).out.trim(),
-    changedFiles: () =>
-      git(root, ["diff", "--name-only", "HEAD~1", "HEAD"]).out.split("\n").filter(Boolean),
+    branch: () => {
+      const r = git(root, ["symbolic-ref", "--quiet", "--short", "HEAD"]);
+      return r.ok ? r.out.trim() : null;
+    },
+    revParse: (rev) => {
+      const r = git(root, ["rev-parse", "--verify", "--quiet", `${rev}^{commit}`]);
+      return r.ok ? r.out.trim() : null;
+    },
+    changedFiles: (from, to) =>
+      git(root, ["diff", "--name-only", from, to]).out.split("\n").filter(Boolean),
     show: (rev, path) => {
       const r = git(root, ["show", `${rev}:${path}`]);
       return r.ok ? r.out : null;
@@ -78,11 +90,7 @@ export function gitOps(root: string): GitOps {
       const r = git(root, ["status", "--porcelain", "--untracked-files=no"]);
       return r.ok && r.out.trim() === "";
     },
-    resetHardToParent: () => {
-      if (!git(root, ["reset", "--hard", "HEAD~1"]).ok) {
-        throw new Error("git reset --hard HEAD~1 failed; revert the mutation by hand");
-      }
-    },
+    resetKeep: (to) => git(root, ["reset", "--keep", to]).ok,
   };
 }
 

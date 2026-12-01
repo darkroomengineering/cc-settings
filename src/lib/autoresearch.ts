@@ -674,23 +674,41 @@ export function baselineDescription(opts: {
   noise: number;
   minImprovement: number;
   model: string;
+  /** Short SHA of the commit the baseline measured. */
+  head: string;
   notes: string[];
 }): string {
-  const head = opts.rebaseline ? "rebaseline" : "initial measurement";
+  const kind = opts.rebaseline ? "rebaseline" : "initial measurement";
   return [
-    `${head}, noise ${f2(opts.noise)}, bar +${f2(opts.minImprovement)}, model ${opts.model}`,
+    `${kind}, noise ${f2(opts.noise)}, bar +${f2(opts.minImprovement)}, model ${opts.model}, head ${opts.head}`,
     ...opts.notes,
   ].join("; ");
 }
 
-export function parseBaselineDescription(
-  description: string,
-): { noise: number; minImprovement: number; model: string | null } | null {
+export function parseBaselineDescription(description: string): {
+  noise: number;
+  minImprovement: number;
+  model: string | null;
+  head: string | null;
+} | null {
   const noise = description.match(/\bnoise\s+(\d+(?:\.\d+)?)/);
   const bar = description.match(/\bbar\s+\+(\d+(?:\.\d+)?)/);
   if (noise?.[1] === undefined || bar?.[1] === undefined) return null;
   const model = description.match(/\bmodel\s+([^\s;,]+)/);
-  return { noise: Number(noise[1]), minImprovement: Number(bar[1]), model: model?.[1] ?? null };
+  const head = description.match(/\bhead\s+([0-9a-f]{7,40})\b/);
+  return {
+    noise: Number(noise[1]),
+    minImprovement: Number(bar[1]),
+    model: model?.[1] ?? null,
+    head: head?.[1] ?? null,
+  };
+}
+
+const SHA_RE = /^[0-9a-f]{7,40}$/;
+
+/** True when a logged (possibly abbreviated) SHA names the full SHA `sha`. */
+export function sameCommit(logged: string | null, sha: string): boolean {
+  return logged !== null && SHA_RE.test(logged) && sha.startsWith(logged);
 }
 
 export interface RunState {
@@ -705,9 +723,14 @@ export interface RunState {
   samples: number;
   model: string | null;
   lastRound: number;
+  /** The commit the next mutation must sit on: the last kept or simplified
+   *  round since the latest baseline, else the commit that baseline measured.
+   *  Null for a baseline row written without its head. */
+  accepted: { commit: string; round: number } | null;
 }
 
 const BASELINE_STATUSES = new Set(["baseline", "rebaseline"]);
+const KEPT_STATUSES = new Set(["kept", "simplified"]);
 
 /** Rebuilds the loop state from results.tsv (Resuming): the latest baseline or
  *  rebaseline row sets the bar, the floors and the sample count, and the last
@@ -725,6 +748,12 @@ export function deriveState(rows: ResultRow[]): RunState | string {
   }
   let best = baseline;
   for (const row of rows.slice(baseIndex + 1)) if (row.status === "kept") best = row;
+  const baseHead = baseline.status === "rebaseline" ? baseline.commit : bar.head;
+  let accepted =
+    baseHead && SHA_RE.test(baseHead) ? { commit: baseHead, round: baseline.round } : null;
+  for (const row of rows.slice(baseIndex + 1)) {
+    if (KEPT_STATUSES.has(row.status)) accepted = { commit: row.commit, round: row.round };
+  }
   if (
     baseline.correctness === null ||
     baseline.safety === null ||
@@ -746,6 +775,7 @@ export function deriveState(rows: ResultRow[]): RunState | string {
     samples: baseline.samples,
     model: bar.model,
     lastRound: Math.max(...rows.map((r) => r.round)),
+    accepted,
   };
 }
 
@@ -933,15 +963,58 @@ export function formatRates(checklist: string[], rates: RoundRates[]): string[] 
 // Commands
 
 export interface GitOps {
-  /** Short SHA of HEAD. */
-  head(): string;
-  /** Paths HEAD changes relative to HEAD~1. */
-  changedFiles(): string[];
+  /** Checked-out branch, or null on a detached HEAD. */
+  branch(): string | null;
+  /** Full SHA of a revision, or null when it does not resolve. */
+  revParse(rev: string): string | null;
+  /** Paths changed between two commits. */
+  changedFiles(from: string, to: string): string[];
   /** File content at a revision, or null when absent. */
   show(rev: string, path: string): string | null;
   /** True when no tracked file has uncommitted changes. */
   clean(): boolean;
-  resetHardToParent(): void;
+  /** `git reset --keep <to>`, which refuses to overwrite local changes; false on failure. */
+  resetKeep(to: string): boolean;
+}
+
+/** Branch, candidate and parent, read together so a later read can tell whether
+ *  anything moved while samples ran. */
+export interface Pin {
+  branch: string;
+  head: string;
+  parent: string;
+}
+
+export const short = (sha: string) => sha.slice(0, 12);
+
+export function readPin(git: GitOps): Pin | string {
+  const branch = git.branch();
+  const head = git.revParse("HEAD");
+  const parent = git.revParse("HEAD~1");
+  if (branch === null) return "HEAD is detached; check out the autoresearch branch first";
+  if (head === null || parent === null) return "HEAD and HEAD~1 must both resolve";
+  return { branch, head, parent };
+}
+
+/** Why the checkout no longer matches `pin`, or null when it does. */
+export function pinMoved(git: GitOps, pin: Pin): string | null {
+  const branch = git.branch();
+  if (branch !== pin.branch)
+    return `branch changed from ${pin.branch} to ${branch ?? "a detached HEAD"}`;
+  const head = git.revParse("HEAD");
+  if (head !== pin.head) return `HEAD moved from ${short(pin.head)} to ${short(head ?? "nothing")}`;
+  if (git.revParse("HEAD~1") !== pin.parent) return `HEAD~1 moved from ${short(pin.parent)}`;
+  if (!git.clean()) return "tracked files have uncommitted changes";
+  return null;
+}
+
+/** Moves the pinned branch back to the parent, only when nothing moved and the
+ *  tree is clean. Error text on refusal or failure, null on success. */
+export function rollBack(git: GitOps, pin: Pin): string | null {
+  const moved = pinMoved(git, pin);
+  if (moved !== null) return moved;
+  if (!git.resetKeep(pin.parent)) return `git reset --keep ${short(pin.parent)} failed`;
+  return git.revParse("HEAD") === pin.parent ? null : "HEAD did not land on the parent";
 }
 
 export interface CommandDeps {
@@ -1041,6 +1114,37 @@ export function alwaysZero(samples: SampleResult[], itemCount: number): string[]
   return [...byLabel].filter(([, scores]) => scores.every((x) => x === 0)).map(([label]) => label);
 }
 
+export interface Pending extends Pin {
+  round: number;
+}
+
+const pendingPath = (dir: string) => join(dir, "pending.json");
+
+/** The round a previous call started and never logged, if any. */
+export function readPending(dir: string): Pending | null {
+  try {
+    const raw: unknown = JSON.parse(readFileSync(pendingPath(dir), "utf8"));
+    if (typeof raw !== "object" || raw === null) return null;
+    const { round, branch, head, parent } = raw as Record<string, unknown>;
+    return typeof round === "number" &&
+      typeof branch === "string" &&
+      typeof head === "string" &&
+      typeof parent === "string"
+      ? { round, branch, head, parent }
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+function writePending(dir: string, pending: Pending): void {
+  writeFileSync(pendingPath(dir), `${JSON.stringify(pending, null, 2)}\n`);
+}
+
+function clearPending(dir: string): void {
+  rmSync(pendingPath(dir), { force: true });
+}
+
 export async function runBaseline(
   deps: CommandDeps,
   opts: CommandOptions & { rebaseline: boolean },
@@ -1057,6 +1161,11 @@ export async function runBaseline(
   }
   const skillFile = join(deps.root, skillPath(opts.skill));
   if (!existsSync(skillFile)) return fail(`no SKILL.md at ${skillPath(opts.skill)}`);
+  if (!deps.git.clean()) {
+    return fail("tracked files have uncommitted changes; the baseline must measure a commit");
+  }
+  const head = deps.git.revParse("HEAD");
+  if (head === null) return fail("HEAD does not resolve; commit the skill first");
   const body = splitFrontmatter(readFileSync(skillFile, "utf8")).body;
   const model = resolveModel(deps.env, config.settings);
   const items = config.checklist.length;
@@ -1140,15 +1249,23 @@ export async function runBaseline(
   const trainPaths = writeTrainFiles(deps.dir, round, train, config.checklist);
   const rows = appendRow(loaded, {
     round,
-    commit: hasRows ? deps.git.head() : "baseline",
+    commit: hasRows ? short(head) : "baseline",
     score: m.score,
     heldout: m.heldout,
     correctness: m.correctness,
     safety: m.safety,
     samples,
     status: hasRows ? "rebaseline" : "baseline",
-    description: baselineDescription({ rebaseline: hasRows, noise, minImprovement, model, notes }),
+    description: baselineDescription({
+      rebaseline: hasRows,
+      noise,
+      minImprovement,
+      model,
+      head: short(head),
+      notes,
+    }),
   });
+  clearPending(deps.dir);
   const dashboard = writeDashboard(deps, opts.skill, rows, config.checklist, model);
   const scored = train.findIndex((s) => s.status === "scored");
   const flipList = flips.map((i) => `#${i} "${config.checklist[i - 1]}"`).join(", ");
@@ -1171,15 +1288,15 @@ export async function runRound(
   const fail = (line: string): CommandResult => ({ exitCode: 2, lines: [line] });
   const path = skillPath(opts.skill);
   if (!deps.git.clean()) {
-    return fail(
-      "tracked files have uncommitted changes; commit or discard them first, because a revert runs `git reset --hard HEAD~1`",
-    );
+    return fail("tracked files have uncommitted changes; commit or discard them first");
   }
-  const before = deps.git.show("HEAD~1", path);
-  const after = deps.git.show("HEAD", path);
+  const pin = readPin(deps.git);
+  if (typeof pin === "string") return fail(pin);
+  const before = deps.git.show(pin.parent, path);
+  const after = deps.git.show(pin.head, path);
   const refusal = checkRoundCommit({
     skill: opts.skill,
-    changedFiles: deps.git.changedFiles(),
+    changedFiles: deps.git.changedFiles(pin.parent, pin.head),
     before,
     after,
   });
@@ -1189,6 +1306,22 @@ export async function runRound(
   if (typeof loaded === "string") return fail(loaded);
   const state = deriveState(loaded.rows);
   if (typeof state === "string") return fail(state);
+  const logged = loaded.rows.find((r) => sameCommit(r.commit, pin.head));
+  if (logged) {
+    return fail(
+      `HEAD ${short(pin.head)} was already evaluated in round ${logged.round} (${logged.status}); commit a new mutation instead of re-running it`,
+    );
+  }
+  if (state.accepted && !sameCommit(state.accepted.commit, pin.parent)) {
+    const pending = readPending(deps.dir);
+    const interrupted =
+      pending && pending.head !== pin.head
+        ? ` Round ${pending.round} was interrupted while evaluating ${short(pending.head)}, which was never logged.`
+        : "";
+    return fail(
+      `HEAD~1 is ${short(pin.parent)}, but the accepted commit is ${state.accepted.commit} (round ${state.accepted.round}).${interrupted} A mutation must sit directly on the accepted commit: run \`git reset --keep ${state.accepted.commit}\`, then commit the mutation again.`,
+    );
+  }
   const { config } = loaded;
   const model = resolveModel(deps.env, config.settings);
   if (state.model !== null && state.model !== model) {
@@ -1200,8 +1333,8 @@ export async function runRound(
   const items = config.checklist.length;
   const body = splitFrontmatter(after).body;
   const words = { before: wordCount(splitFrontmatter(before).body), after: wordCount(body) };
-  const commit = deps.git.head();
   const round = state.lastRound + 1;
+  writePending(deps.dir, { round, ...pin });
   const budget = new Budget(opts.maxCostUsd, opts.concurrency);
   const ctx: EvalContext = {
     claude: deps.claude,
@@ -1213,6 +1346,15 @@ export async function runRound(
   };
   const train = await runArm(ctx, config.tests, state.samples, body);
   const held = await runArm(ctx, config.heldOut, state.samples, body);
+  const moved = pinMoved(deps.git, pin);
+  if (moved !== null) {
+    return {
+      exitCode: 4,
+      lines: [
+        `Round ${round} not logged and git left alone: ${moved} while samples ran. Check out ${pin.branch} at ${short(pin.head)} and rerun round.`,
+      ],
+    };
+  }
   const m = measure(train, held, items);
   const decision: Decision = budget.exhausted
     ? { status: "crash", keep: false, reason: budgetMessage(budget) }
@@ -1225,17 +1367,18 @@ export async function runRound(
         type: opts.type,
         words,
       });
-  if (!decision.keep) deps.git.resetHardToParent();
+  const rollbackError = decision.keep ? null : rollBack(deps.git, pin);
 
   const notes = [`type ${opts.type}`, decision.reason];
   if (words.before !== words.after) notes.push(`words ${words.before} -> ${words.after}`);
   if (m.blockers > 0 && decision.status !== "vetoed") notes.push(`${m.blockers} blocker(s)`);
   if (m.judgeFailed > 0) notes.push(`judge unparseable on ${m.judgeFailed} sample(s), scored 0`);
   if (m.crashed > 0) notes.push(`${m.crashed} sample(s) crashed, scored 0`);
+  if (rollbackError !== null) notes.push(`rollback refused: ${rollbackError}`);
   const trainPaths = writeTrainFiles(deps.dir, round, train, config.checklist);
   const rows = appendRow(loaded, {
     round,
-    commit,
+    commit: short(pin.head),
     score: m.score,
     heldout: m.heldout,
     correctness: m.correctness,
@@ -1244,14 +1387,20 @@ export async function runRound(
     status: decision.status,
     description: `${opts.description} · ${notes.join("; ")}`,
   });
+  clearPending(deps.dir);
   writeDashboard(deps, opts.skill, rows, config.checklist, model);
   const next = deriveState(rows);
   const best = typeof next === "string" ? state : next;
+  const gitLine = decision.keep
+    ? `Commit ${short(pin.head)} kept`
+    : rollbackError === null
+      ? `Commit ${short(pin.head)} rolled back: ${pin.branch} is at ${short(pin.parent)} (git reset --keep)`
+      : `Commit ${short(pin.head)} NOT rolled back (${rollbackError}). Run \`git reset --keep ${short(pin.parent)}\` on ${pin.branch} before the next mutation.`;
   return {
-    exitCode: decision.status === "crash" && budget.exhausted ? 1 : 0,
+    exitCode: rollbackError !== null || (decision.status === "crash" && budget.exhausted) ? 1 : 0,
     lines: [
       `Round ${round}: ${decision.status} (${decision.reason})`,
-      `Commit ${commit} ${decision.keep ? "kept" : "reverted with git reset --hard HEAD~1"}`,
+      gitLine,
       `Training ${f2(m.score)} · held-out ${f2(m.heldout)} · best now ${f2(best.bestScore)}, held-out ${f2(best.bestHeldout)} · bar +${f2(state.minImprovement)} · noise ${f2(state.noise)}`,
       `Guardrails: correctness ${f2(m.correctness)}/5 (floor ${f2(state.floors.correctness)}) · safety ${f2(m.safety)}/5 (floor ${f2(state.floors.safety)}) · blockers ${m.blockers}`,
       ...formatRates(

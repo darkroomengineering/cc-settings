@@ -22,6 +22,7 @@ import {
   parseResearch,
   parseResults,
   type ResultRow,
+  readPending,
   recentRates,
   renderDashboard,
   roundsSinceBaseline,
@@ -232,6 +233,9 @@ const row = (r: Partial<ResultRow> & { round: number; status: string }): ResultR
   ...r,
 });
 
+const PARENT = "0123456789abcdef0123456789abcdef01234567";
+const HEAD = "f00dcafef00dcafef00dcafef00dcafef00dcafe";
+
 const baselineRow = row({
   round: 0,
   commit: "baseline",
@@ -241,6 +245,7 @@ const baselineRow = row({
     noise: 0.07,
     minImprovement: 0.07,
     model: "claude-sonnet-5-5",
+    head: PARENT.slice(0, 12),
     notes: [],
   }),
 });
@@ -251,6 +256,7 @@ describe("results.tsv state", () => {
       noise: 0.07,
       minImprovement: 0.07,
       model: "claude-sonnet-5-5",
+      head: "0123456789ab",
     });
   });
 
@@ -570,17 +576,23 @@ function fakeClaude(opts: FakeOptions) {
 
 interface FakeGit extends GitOps {
   resets: number;
+  head: string;
 }
 
+/** A branch whose HEAD is `HEAD` on top of `PARENT`; resetKeep moves it. */
 function fakeGit(before: string, after: string, changed = ["skills/demo-skill/SKILL.md"]): FakeGit {
   const git: FakeGit = {
     resets: 0,
-    head: () => "f00dcafe",
+    head: HEAD,
+    branch: () => "autoresearch/demo-skill",
+    revParse: (rev) => (rev === "HEAD" ? git.head : git.head === HEAD ? PARENT : "9".repeat(40)),
     changedFiles: () => changed,
-    show: (rev) => (rev === "HEAD" ? after : before),
+    show: (rev) => (rev === HEAD ? after : before),
     clean: () => true,
-    resetHardToParent: () => {
+    resetKeep: (to) => {
       git.resets++;
+      git.head = to;
+      return true;
     },
   };
   return git;
@@ -754,7 +766,7 @@ describe("runBaseline", () => {
     });
     expect(result.exitCode).toBe(0);
     const rows = parseResults(readFileSync(join(dir, "results.tsv"), "utf8"));
-    expect(rows[2]).toMatchObject({ round: 2, status: "rebaseline", commit: "f00dcafe" });
+    expect(rows[2]).toMatchObject({ round: 2, status: "rebaseline", commit: "f00dcafef00d" });
   });
 
   test("fails without logging when every held-out sample crashes", async () => {
@@ -828,7 +840,7 @@ async function withBaseline(best: Partial<ResultRow> = {}) {
   const { root, dir } = await setup(SKILL_V2);
   const rows = [
     row({ ...baselineRow, score: 0.5, heldout: 0.5, correctness: 4, safety: 5, samples: 2 }),
-    ...(best.status ? [row({ round: 1, ...best } as ResultRow)] : []),
+    ...(best.status ? [row({ round: 1, commit: PARENT.slice(0, 12), ...best } as ResultRow)] : []),
   ];
   writeFileSync(join(dir, "results.tsv"), `${TSV_HEADER}\n${rows.map(formatRow).join("\n")}\n`);
   return { root, dir };
@@ -890,7 +902,7 @@ describe("runRound", () => {
     const rows = parseResults(readFileSync(join(dir, "results.tsv"), "utf8"));
     expect(rows[1]).toMatchObject({
       round: 1,
-      commit: "f00dcafe",
+      commit: "f00dcafef00d",
       status: "kept",
       score: 1,
       heldout: 1,
@@ -1047,6 +1059,19 @@ describe("runRound against a real git repo", () => {
     run(root, "commit", "-q", "-m", "init");
     writeFileSync(join(root, "skills", "demo-skill", "SKILL.md"), after);
     run(root, "commit", "-q", "-am", "autoresearch: mutation");
+    const base = row({
+      ...baselineRow,
+      score: 0.5,
+      heldout: 0.5,
+      correctness: 4,
+      safety: 5,
+      samples: 2,
+      description: baselineRow.description.replace(
+        PARENT.slice(0, 12),
+        run(root, "rev-parse", "--short=12", "HEAD~1"),
+      ),
+    });
+    writeFileSync(join(dir, "results.tsv"), `${TSV_HEADER}\n${formatRow(base)}\n`);
     return {
       root,
       dir,
@@ -1091,5 +1116,131 @@ describe("runRound against a real git repo", () => {
     expect(result.exitCode).toBe(2);
     expect(claude.calls).toHaveLength(0);
     expect(run(root, "rev-parse", "HEAD")).toBe(head);
+  });
+
+  test("a tracked edit made while samples run survives a vetoed round", async () => {
+    const { root, dir, head } = await repoWithMutation(SKILL_V2);
+    const fake = fakeClaude({ trainYes: () => [true, true], blocker: true });
+    const notes = join(root, "skills", "demo-skill", "RESEARCH.md");
+    const runner = async (req: ClaudeRequest) => {
+      writeFileSync(notes, `${RESEARCH}\nlocal edit\n`);
+      return fake.runner(req);
+    };
+    const result = await runRound(deps(root, dir, runner, gitOps(root)), {
+      ...opts,
+      type: "a",
+      description: "x",
+    });
+    expect(result.exitCode).toBe(4);
+    expect(result.lines[0]).toContain("uncommitted changes");
+    expect(run(root, "rev-parse", "HEAD")).toBe(head);
+    expect(readFileSync(notes, "utf8")).toContain("local edit");
+    expect(parseResults(readFileSync(join(dir, "results.tsv"), "utf8"))).toHaveLength(1);
+  });
+
+  test("a branch switch while samples run leaves both branches alone", async () => {
+    const { root, dir, head } = await repoWithMutation(SKILL_V2);
+    run(root, "branch", "other", "HEAD~1");
+    const fake = fakeClaude({ trainYes: () => [true, true], blocker: true });
+    let switched = false;
+    const runner = async (req: ClaudeRequest) => {
+      if (!switched) {
+        switched = true;
+        run(root, "checkout", "-q", "other");
+      }
+      return fake.runner(req);
+    };
+    const result = await runRound(deps(root, dir, runner, gitOps(root)), {
+      ...opts,
+      type: "a",
+      description: "x",
+    });
+    expect(result.exitCode).toBe(4);
+    expect(result.lines[0]).toContain("branch changed");
+    expect(run(root, "rev-parse", "main")).toBe(head);
+  });
+});
+
+describe("runRound commit identity", () => {
+  test("refuses to re-run a commit that is already logged", async () => {
+    const { root, dir } = await withBaseline();
+    const git = fakeGit(SKILL_V1, SKILL_V2);
+    const first = fakeClaude({ trainYes: () => [true, true], heldYes: [true, true] });
+    await runRound(deps(root, dir, first.runner, git), { ...opts, type: "a", description: "x" });
+    const again = fakeClaude({ trainYes: () => [false, false] });
+    const result = await runRound(deps(root, dir, again.runner, git), {
+      ...opts,
+      type: "a",
+      description: "x",
+    });
+    expect(result.exitCode).toBe(2);
+    expect(result.lines[0]).toContain("already evaluated in round 1 (kept)");
+    expect(again.calls).toHaveLength(0);
+    expect(git.resets).toBe(0);
+  });
+
+  test("refuses a mutation that does not sit on the accepted commit", async () => {
+    const { root, dir } = await withBaseline();
+    writeFileSync(
+      join(dir, "pending.json"),
+      JSON.stringify({ round: 1, branch: "b", head: "a".repeat(40), parent: PARENT }),
+    );
+    const base = fakeGit(SKILL_V1, SKILL_V2);
+    const git = { ...base, revParse: (rev: string) => (rev === "HEAD" ? HEAD : "a".repeat(40)) };
+    const claude = fakeClaude({ trainYes: () => [true, true] });
+    const result = await runRound(deps(root, dir, claude.runner, git), {
+      ...opts,
+      type: "a",
+      description: "x",
+    });
+    expect(result.exitCode).toBe(2);
+    expect(result.lines[0]).toContain("the accepted commit is 0123456789ab (round 0)");
+    expect(result.lines[0]).toContain("Round 1 was interrupted while evaluating aaaaaaaaaaaa");
+    expect(claude.calls).toHaveLength(0);
+  });
+
+  test("an interrupted round on the same commit can be re-run, and clears its marker", async () => {
+    const { root, dir } = await withBaseline();
+    writeFileSync(
+      join(dir, "pending.json"),
+      JSON.stringify({ round: 1, branch: "autoresearch/demo-skill", head: HEAD, parent: PARENT }),
+    );
+    const claude = fakeClaude({ trainYes: () => [true, true], heldYes: [true, true] });
+    const result = await runRound(deps(root, dir, claude.runner, fakeGit(SKILL_V1, SKILL_V2)), {
+      ...opts,
+      type: "a",
+      description: "x",
+    });
+    expect(result.lines[0]).toStartWith("Round 1: kept");
+    expect(readPending(dir)).toBeNull();
+  });
+
+  test("HEAD moving during sampling aborts without logging or touching git", async () => {
+    const { root, dir } = await withBaseline();
+    const git = fakeGit(SKILL_V1, SKILL_V2);
+    const fake = fakeClaude({ trainYes: () => [true, true], blocker: true });
+    const runner = async (req: ClaudeRequest) => {
+      git.head = "b".repeat(40);
+      return fake.runner(req);
+    };
+    const result = await runRound(deps(root, dir, runner, git), {
+      ...opts,
+      type: "a",
+      description: "x",
+    });
+    expect(result.exitCode).toBe(4);
+    expect(git.resets).toBe(0);
+    expect(parseResults(readFileSync(join(dir, "results.tsv"), "utf8"))).toHaveLength(1);
+  });
+
+  test("after a kept round the next mutation must sit on that commit", () => {
+    const state = deriveState([
+      baselineRow,
+      row({ round: 1, status: "kept", commit: "f00dcafef00d" }),
+      row({ round: 2, status: "reverted", commit: "cccccccccccc" }),
+      row({ round: 3, status: "simplified", commit: "dddddddddddd" }),
+    ]);
+    if (typeof state === "string") throw new Error(state);
+    expect(state.accepted).toEqual({ commit: "dddddddddddd", round: 3 });
   });
 });
