@@ -263,17 +263,22 @@ function chainedRepoRmPath(
   if (!path.startsWith(prefix)) return null;
   let componentPath = repo.top;
   const dotGit = join(repo.top, ".git");
-  // Git writes a linked gitdir as a long path; the cwd can carry a Windows
-  // 8.3 short name (`RUNNER~1`). Compare both in their native long form.
+  // Git writes a linked gitdir as a long path; the cwd or the target can carry
+  // a Windows 8.3 short name (`RUNNER~1`, `GIT~1`). Compare in native long
+  // form. Only a confirmed-missing path falls back to its spelling; any other
+  // resolution failure throws into the catch below, which blocks.
   const longForm = (p: string): string => {
     try {
       return realpathSync.native(p).toLowerCase();
-    } catch {
-      return p.toLowerCase();
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === "ENOENT" || code === "ENOTDIR") return p.toLowerCase();
+      throw error;
     }
   };
-  const gitDir = longForm(repo.gitDir);
   try {
+    const gitDir = longForm(repo.gitDir);
+    const dotGitLong = longForm(dotGit);
     for (const component of path.slice(prefix.length).split(sep)) {
       if (!component || component === ".") continue;
       if (component === "..") {
@@ -282,23 +287,27 @@ function chainedRepoRmPath(
         continue;
       }
       componentPath = join(componentPath, component);
+      // Before resolving: realpath follows links, and one to an unreachable
+      // share would stall the hook.
+      if (lstatSync(componentPath, { throwIfNoEntry: false })?.isSymbolicLink()) return null;
+      const long = longForm(componentPath);
       if (
         componentPath.toLowerCase() === dotGit.toLowerCase() ||
         componentPath.toLowerCase() === repo.gitDir.toLowerCase() ||
-        longForm(componentPath) === gitDir
+        long === gitDir ||
+        long === dotGitLong
       )
         return null;
-      if (lstatSync(componentPath, { throwIfNoEntry: false })?.isSymbolicLink()) return null;
     }
+    if (
+      componentPath === repo.top ||
+      repo.gitDir.toLowerCase().startsWith(`${componentPath.toLowerCase()}${sep}`) ||
+      gitDir.startsWith(`${longForm(componentPath)}${sep}`)
+    )
+      return null;
   } catch {
     return null;
   }
-  if (
-    componentPath === repo.top ||
-    repo.gitDir.toLowerCase().startsWith(`${componentPath.toLowerCase()}${sep}`) ||
-    gitDir.startsWith(`${longForm(componentPath)}${sep}`)
-  )
-    return null;
   return componentPath;
 }
 
