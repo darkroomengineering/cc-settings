@@ -1449,7 +1449,9 @@ function trackAliases(c: Command, ctx: ShellCtx, depth: number): void {
       ctx.aliases.set(name, next.length > MAX_ADDED_READINGS ? null : next);
     }
   } else if (c.typed === "eval" && depth < MAX_DEPTH) {
-    for (const seg of scanShell(c.args.join(" ")).segments) {
+    // bash and zsh take `eval -- script`.
+    const script = (c.args[0] === "--" ? c.args.slice(1) : c.args).join(" ");
+    for (const seg of scanShell(script).segments) {
       for (const stage of splitPipes(seg.clean)) trackAliases(parseCommand(stage), ctx, depth + 1);
     }
   }

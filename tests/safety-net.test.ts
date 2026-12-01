@@ -3111,6 +3111,7 @@ describe("TS safety-net — updates of main or master", () => {
       `eval 'alias r=rm'\nr -rf ~`,
       `eval "true; alias p='git push origin +HEAD:main'"\np`,
       `eval "eval \\"alias p='git push origin +HEAD:main'\\""\np`,
+      `eval -- "alias p='git push origin +HEAD:main'"; p`,
       "A=alias; $A p='git push origin +HEAD:main'\np",
       "$A p='git push origin +HEAD:main'\np",
       "A=$(echo alias); $A p='git push origin +HEAD:main'\np",
