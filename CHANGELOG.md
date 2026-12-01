@@ -6,6 +6,14 @@ All notable changes to cc-settings are documented here.
 
 ## [Unreleased]
 
+## [16.8.0] — 2026-12-01
+
+Agents can read X, Reddit, Hacker News, YouTube, LinkedIn and App Store pages through the new `research-sources` skill, and cc-settings is synced with Claude Code v2.1.333 (OSS-261, OSS-271).
+
+- The env var reference covers `CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS`, which sets how long `claude -p` waits for idle background work before stopping it (10 minutes by default, `"0"` for no limit), and notes that SDK sessions now end background work once the host is gone (v2.1.333). It stays unset.
+- The env var reference notes that `CLAUDE_CODE_STOP_HOOK_BLOCK_CAP` also caps repeated wakes from an `asyncRewake` hook (v2.1.333).
+- The skill guide notes that native `/code-review` follows a repo's root `REVIEW.md` (v2.1.333).
+- Codex v0.172.0 and the Codex app changelog through 2026-11-25 needed no changes.
 - `bun run process-lease` starts managed background commands on macOS and Linux. Parallel sessions can claim a shared command independently. The pilot reports when a command can be stopped, with automatic termination available per launch through `--apply` (OSS-267).
 - Session start clears Rust build caches from idle git-cow spare checkouts when the home volume falls below 80 GiB of free space. It clears incremental caches first and leaves active worktrees alone (OSS-265).
 - Agents can read X posts, threads and timelines, Reddit threads, Hacker News, YouTube details and transcripts, public LinkedIn posts and App Store reviews through the new `research-sources` skill, adapted from [research-sources](https://github.com/SamuelZ12/research-sources) by Samuel Zhang (MIT). On macOS and Linux an interactive full install offers `uv tool install` of its `rsrc` CLI at a reviewed commit when uv is present, and remembers a no; otherwise it prints the command. `CC_RSRC=0` silences the offer. The skill never sets up X or Reddit sign-in for you (OSS-261).
