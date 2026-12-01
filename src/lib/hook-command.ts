@@ -34,16 +34,33 @@ export function safetyNetAllow(value: string | undefined): string[] {
 
 /** The known ids on every `--safety-net-allow=` word of every hook command. A hook
  *  can reach dispatch.ts or safety-net.ts by more paths than one pattern lists
- *  (`hooks/./dispatch.ts`, `cd` first), so every such word is named. */
+ *  (`hooks/./dispatch.ts`, `cd` first), so every such word is named. A word whose
+ *  value is not a plain id list (`$X`), or a flag name built at run time
+ *  (`--safety-net-al$Y=`), is named as `unreadable "<word>"`: it may lift anything. */
 export function liftedSafetyNetChecks(settings: unknown): string[] {
   const ids = new Set<string>();
+  const unreadable = new Set<string>();
   for (const { command } of iterCommandHooks(settings)) {
-    for (const word of shellWords(command)) {
-      if (!word.startsWith("--safety-net-allow=")) continue;
-      for (const id of safetyNetAllow(word.slice("--safety-net-allow=".length))) ids.add(id);
+    // Split at operators first, so `--safety-net-allow=x; next` ends at the `;`.
+    const scan = scanShell(command);
+    const stages = scan.unterminated ? [command] : scan.segments.map((s) => s.clean);
+    for (const word of stages.flatMap((stage) => shellWords(stage))) {
+      if (word.startsWith("--safety-net-allow=")) {
+        const value = word.slice("--safety-net-allow=".length);
+        if (/^[a-z-]+(?:,[a-z-]+)*$/.test(value)) {
+          for (const id of safetyNetAllow(value)) ids.add(id);
+        } else {
+          unreadable.add(word);
+        }
+      } else if (word.startsWith("--safety-net") && /[$`]/.test(word)) {
+        unreadable.add(word);
+      }
     }
   }
-  return [...ids].sort();
+  return [
+    ...[...ids].sort(),
+    ...[...unreadable].sort().map((word) => `unreadable ${JSON.stringify(word)}`),
+  ];
 }
 
 export function validSafetyNetSuffix(command: string): boolean {

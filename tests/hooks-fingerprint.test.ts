@@ -713,9 +713,22 @@ describe("verify-hooks recovery command", () => {
         ),
         withSuffix(" Bash --safety-net-allow=git-push-main"),
         bash(dispatch, "echo --safety-net-allow=git-push-main"),
+        // An operator right after the flag ends the word.
+        withSuffix(" --safety-net-allow=git-push-main; echo done"),
       ]) {
         expect((JSON.parse(await run(settings, settings)) as Output).systemMessage).toContain(
           "lifted by personal overrides: git-push-main",
+        );
+      }
+      // A flag whose value the hook cannot read is named as unreadable, not dropped.
+      for (const suffix of [
+        ' --safety-net-al""low=$X',
+        " --safety-net-allow=git-push-main,$X",
+        " --safety-net-al$Y=git-push-main",
+      ]) {
+        const settings = withSuffix(suffix);
+        expect((JSON.parse(await run(settings, settings)) as Output).systemMessage).toContain(
+          "lifted by personal overrides: unreadable",
         );
       }
       for (const settings of [
