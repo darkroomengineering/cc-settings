@@ -605,14 +605,32 @@ rules it holds for; one that names none holds for the push rule:
   the command word is also read expanded, an outer list before the lists
   inside it: `{git,push} origin main` asks, and `{rm,-rf} ~`,
   `{{git,push},origin,+HEAD:main}` and `{git,push,--force,origin,fix/x}`
-  block. `alias NAME=TEXT` is recorded wherever it sits on the
-  line, and a later command word `NAME` also runs TEXT followed by its
-  arguments, read as a script: `alias p='git push origin +HEAD:main'`
-  followed by `p` blocks, and so does `alias r=rm` followed by `r -rf ~`.
-  Every rule reads these added commands. After a
-  command word with a matching glob, a brace list or an alias, the hook
-  trusts no directory, branch or variable for the rest of the command, so a
-  later push that relies on the current branch asks.
+  block. A command word that starts with `=` is also read without it,
+  because zsh runs `=git` as the full path of git: `=git push origin
+  +HEAD:main` and `=rm -rf ~` block. `alias NAME=TEXT` is recorded wherever
+  it sits on the line, and a later command word `NAME` also runs TEXT
+  followed by its arguments, read as a script: `alias p='git push origin
+  +HEAD:main'` followed by `p` blocks, and so does `alias r=rm` followed by
+  `r -rf ~`. An alias an `eval` script defines is recorded the same way,
+  since `eval` runs in the same shell (`eval "alias p='...'"`), and so is
+  each `NAME=TEXT` argument of a command word the hook cannot read, which
+  may be `alias` (`A=alias; $A p='...'`). Every rule reads these added
+  commands. After a command word with a matching glob, a brace list, a `=`
+  or an alias, the hook trusts no directory, branch or variable for the
+  rest of the command, so a later push that relies on the current branch
+  asks.
+- **Globs and brace lists in a git subcommand.** The shell matches a glob
+  against file names, so `git pu?h` runs push beside a file named `push`.
+  When the word after `git` and its options holds `?`, `*`, a closed `[...]`
+  or a `{a,b}` list, every rule also reads the command once for each
+  subcommand a rule checks (`checkout`, `commit`, `config`, `merge`, `push`,
+  `reset`, `restore`, `send-pack`, `stash`, `submodule`, `subtree`) that the
+  glob matches in any letter case, or that the list puts first:
+  `git pu?h origin +HEAD:main`, `git st?sh clear` and
+  `git co{mmit,} --no-verify -m x` block, and `git s*` asks because it may
+  be `send-pack`. A list the hook does not expand is read as each of them.
+  A command word the hook cannot read is read as git here too
+  (`$G pu?h origin +HEAD:main` blocks).
 - **Git subcommands that are not literal text.** When the word after `git`
   and its options holds a variable or a substitution, the push rule and the
   git hook rule read the command more than once. A variable the hook trusts
@@ -754,14 +772,17 @@ Known limits, open for a follow-up:
   `g? pr create ...`, `c?t ~/.ssh/id_rsa` and `b?sh -c '...'` are not read
   as gh, cat or a shell. A glob or a brace list is not read in a `git` word
   behind a wrapper outside the parser's list
-  (`script -q /dev/null g?t push ...`), and a glob is not read in a git
-  subcommand (`git pu?h origin +HEAD:main`).
-- zsh's `=cmd` expansion of a command word (`=git push ...`, `=rm -rf ~`) is
-  not read.
+  (`script -q /dev/null g?t push ...`), and neither is a glob in the git
+  subcommand or a `=` in front of git there
+  (`script -q /dev/null =git pu?h ...`).
+- A glob in a git subcommand is read as the subcommand alone. When it
+  matches several files, the shell passes the other file names as more
+  arguments, which the hook does not see.
 - A zsh global alias (`alias -g`), which expands outside command position, is
   read as an ordinary alias. An alias defined in a shell startup file is not
-  seen, nor is one defined by a command the hook does not read as `alias`
-  (`eval "alias p='...'"`, `A=alias; $A p='...'`).
+  seen, nor is one defined by text the hook cannot read: an `eval` of a
+  substitution or a variable (`eval "$(cat aliases.sh)"`), or a sourced
+  file.
 - A line that nests shells and holds several possible directories is read
   once per reading at each level, so a crafted line can run past the hook's
   timeout. A timeout blocks the command.
