@@ -252,6 +252,13 @@ Residuals:
   without asking. The session-start message names that set afterwards only
   when the restored backup has this check; a backup from an earlier release
   restores a `verify-hooks.ts` that does not print it.
+- Known gaps, left open on purpose. The brace scan does not read fish's
+  `--command=` or `-C` scripts. The lifted-check notice misses a flag inside a
+  hook wrapped in `bash -c '...'` or a flag name built from a variable; both
+  need a direct settings.json edit, which the deny list and the hooks
+  fingerprint catch. An interactive setup where you decline the hook group that
+  carries the flag asks again on every run, because nothing was applied or
+  recorded; that is the safe direction.
 
 ## The auto-update launchd job — a persistence surface outside the four layers
 
@@ -542,10 +549,13 @@ safety-net uses. The permission prompt and the deny-list remain the boundary.
   the code bash runs: every command and substitution (also inside double
   quotes), and the script a shell (bash, sh, zsh, dash, ksh, csh, tcsh, fish)
   or `eval` runs, three levels deep: its `-c` string after any options, a
-  heredoc or here-string it reads as its script (`bash <<'EOF'`), or the text
-  the stage piped into it prints (`cat <<'EOF' | bash`). Other heredoc bodies,
-  including one fed to a named script (`bash deploy.sh <<'EOF'`), are data,
-  which bash never brace-expands, so they are left out.
+  heredoc or here-string it reads as its script (`bash <<'EOF'`,
+  `bash /dev/stdin <<'EOF'`), and any heredoc, here-string or literal output
+  of the earlier stages of its pipeline (`cat <<'EOF' | cat | bash`,
+  `{ cat <<'EOF'; } | bash`). `source` and `.` count as shells for their first
+  operand (`source /dev/stdin <<'EOF'`, `source <(echo '...')`). Other heredoc
+  bodies, including one fed to a named script (`bash deploy.sh <<'EOF'`), are
+  data, which bash never brace-expands, so they are left out.
   A word past a limit (more than 128 bare `{`, more than 1024 words from one
   word, or 256 KiB of expanded text) is skipped while the words around it still
   count, and a reader anywhere in the command then blocks. The main-push rule
