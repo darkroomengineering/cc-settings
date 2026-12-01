@@ -82,7 +82,7 @@ export const SKILL_DESCRIPTION_BYTE_BUDGET = 7424;
 
 // Claude Code re-attaches only the first 5,000 tokens of an invoked skill after
 // compaction, and Anthropic's skill docs ask for SKILL.md bodies under 500 lines
-// (https://code.claude.com/docs/en/skills). Skills that run over the limit
+// (https://code.claude.com/docs/en/skills). Three skills run over the limit and
 // are held to their recorded line count (`wc -l`): they may shrink, never grow.
 // When one shrinks, lower its number; once it is at or under the limit, delete
 // its entry.
