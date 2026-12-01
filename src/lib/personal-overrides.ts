@@ -1,7 +1,7 @@
 import { lstatSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { type PersonalOverrides, PersonalOverridesSchema } from "../schemas/personal-overrides.ts";
-import { knownSafetyNetIds } from "./hook-command.ts";
+import { knownSafetyNetIds, liftedSafetyNetChecks } from "./hook-command.ts";
 import { claudePath } from "./platform.ts";
 import { effectiveDrops } from "./settings-merge.ts";
 
@@ -44,6 +44,27 @@ export function appliedOverrides(
   return {
     safetyNet: { allow: knownSafetyNetIds(overrides.safetyNet?.allow) },
     permissions: { dropAsk: sortedUnique(drops.dropAsk), dropDeny: sortedUnique(drops.dropDeny) },
+  };
+}
+
+/** The part of `applied` the merged settings carry. An interactive merge can
+ *  decline the hook group that holds the allow flag, or a team ask rule, so the
+ *  record follows what landed in settings.json, not what was requested. */
+export function appliedByMerge(applied: AppliedOverrides, merged: unknown): AppliedOverrides {
+  const wired = new Set(liftedSafetyNetChecks(merged));
+  const permissions = (merged as { permissions?: Record<string, unknown> } | null)?.permissions;
+  const present = (key: string): string[] => {
+    const rules = permissions?.[key];
+    return Array.isArray(rules) ? rules.filter((r): r is string => typeof r === "string") : [];
+  };
+  const ask = new Set(present("ask"));
+  const deny = new Set(present("deny"));
+  return {
+    safetyNet: { allow: applied.safetyNet.allow.filter((id) => wired.has(id)) },
+    permissions: {
+      dropAsk: applied.permissions.dropAsk.filter((rule) => !ask.has(rule)),
+      dropDeny: applied.permissions.dropDeny.filter((rule) => !deny.has(rule)),
+    },
   };
 }
 

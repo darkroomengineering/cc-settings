@@ -1,4 +1,8 @@
 import { describe, expect, test } from "bun:test";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { liftedSafetyNetChecks } from "../src/lib/hook-command.ts";
 import {
   appliedOverrides,
   decideOverrideChange,
@@ -183,6 +187,70 @@ describe("confirming changed overrides", () => {
           ? { kind: "accepted", by: "prompt", changes: ["+ safety-net allow git-push-main"] }
           : { kind: "refused", reason: "declined", changes: ["+ safety-net allow git-push-main"] },
       );
+    }
+  });
+});
+
+describe("the recorded set is what the merge applied", () => {
+  const REPO = resolve(import.meta.dir, "..");
+  const lib = (name: string) => JSON.stringify(join(REPO, "src/lib", name));
+
+  test("a declined hook group records no lifted check", async () => {
+    const home = await mkdtemp(join(tmpdir(), "cc-overrides-declined-"));
+    try {
+      await mkdir(join(home, ".claude"));
+      const script = join(home, "install.ts");
+      // An interactive merge whose answers come from DECLINE.
+      await writeFile(
+        script,
+        `import { mock } from "bun:test";
+import * as prompts from ${lib("prompts.ts")};
+mock.module(${lib("prompts.ts")}, () => ({
+  ...prompts,
+  promptYn: async () => process.env.DECLINE !== "1",
+}));
+const { installSettings } = await import(${lib("claude-install-settings.ts")});
+const { getEngine } = await import(${lib("code-intel-engine.ts")});
+const { CLAUDE_DIR } = await import(${lib("platform.ts")});
+await installSettings(${JSON.stringify(REPO)}, "0.0.0-test", true, "full",
+  getEngine("native-ts", CLAUDE_DIR), null, null, JSON.parse(process.env.OVERRIDES ?? "{}"));
+`,
+      );
+      const run = async (decline: boolean, overrides: unknown) => {
+        const proc = Bun.spawn([process.execPath, script], {
+          env: {
+            ...process.env,
+            HOME: home,
+            USERPROFILE: home,
+            NODE_ENV: "test",
+            CC_SKIP_DEPS: "1",
+            CC_SETTINGS_SKIP_PLUGIN_INSTALL: "1",
+            NO_COLOR: "1",
+            DECLINE: decline ? "1" : "0",
+            OVERRIDES: JSON.stringify(overrides),
+          },
+          stdout: "pipe",
+          stderr: "pipe",
+        });
+        const [out, err, code] = await Promise.all([
+          new Response(proc.stdout).text(),
+          new Response(proc.stderr).text(),
+          proc.exited,
+        ]);
+        expect(code, `${out}\n${err}`).toBe(0);
+      };
+      await run(false, {});
+      await run(true, { safetyNet: { allow: ["git-push-main"] } });
+      const claude = join(home, ".claude");
+      const settings = JSON.parse(await readFile(join(claude, "settings.json"), "utf8"));
+      const baseline = JSON.parse(
+        await readFile(join(claude, ".cc-settings-baseline.json"), "utf8"),
+      ) as { personal_overrides?: { safetyNet?: { allow?: string[] } } };
+      expect(baseline.personal_overrides?.safetyNet?.allow).toEqual(
+        liftedSafetyNetChecks(settings),
+      );
+    } finally {
+      await rm(home, { recursive: true, force: true });
     }
   });
 });

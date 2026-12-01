@@ -20,7 +20,7 @@ import {
   removeManagedMcpServers,
 } from "./mcp.ts";
 import { ensureSystemPackage, getInstallHint } from "./packages.ts";
-import { appliedOverrides, readPersonalOverrides } from "./personal-overrides.ts";
+import { appliedByMerge, appliedOverrides, readPersonalOverrides } from "./personal-overrides.ts";
 import { ensurePinnedTool, TLDR_CODE_TOOL } from "./pinned-tools.ts";
 import { CLAUDE_DIR, hasCommand } from "./platform.ts";
 import { isInteractive, promptSecret } from "./prompts.ts";
@@ -162,12 +162,6 @@ export async function installSettings(
     { interactive, sourceDir: source, baselineSettings, personalOverrides },
   );
   if (accounting) printMergeAccounting(accounting, { interactive, personalOverrides });
-  // Named on every install so a planted personal-overrides.json cannot take effect unseen.
-  const applied = appliedOverrides(personalOverrides, settingsForMerge);
-  const lifted = applied.safetyNet.allow;
-  if (lifted.length > 0) {
-    warn(`personal-overrides.json lifts these safety-net checks: ${lifted.join(", ")}`);
-  }
   if (prunedInertMcp.length > 0) {
     progressArrow(
       `Removed ${prunedInertMcp.length} inert mcpServers entr${prunedInertMcp.length === 1 ? "y" : "ies"} from settings.json (Claude Code reads ~/.claude.json)`,
@@ -186,6 +180,15 @@ export async function installSettings(
     throw new Error("Merged Claude settings disappeared before ownership metadata was written");
   }
   await fingerprintSettingsHooks(mergedReadBack);
+  const applied = appliedByMerge(
+    appliedOverrides(personalOverrides, settingsForMerge),
+    mergedReadBack,
+  );
+  // Named on every install so a planted personal-overrides.json cannot take effect unseen.
+  const lifted = applied.safetyNet.allow;
+  if (lifted.length > 0) {
+    warn(`personal-overrides.json lifts these safety-net checks: ${lifted.join(", ")}`);
+  }
   // Keep the merged restoration snapshot separate from the team's contribution
   // used by the next merge. A failed ownership write must fail the install.
   await writeSettingsBaseline(
