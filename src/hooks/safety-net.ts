@@ -1250,12 +1250,16 @@ function subcommandWords(word: string): string[][] {
   return names.map((name) => [name, ...more]);
 }
 
-// Every command a stage may run: each form of its command word, and each git
-// command again with a subcommand written as a glob or a brace list read as
-// each guarded subcommand it may be (`git pu?h`). A command word the hook
-// cannot read may be git (`$G pu?h`).
+// Every command a stage may run: each form of its command word, each again
+// with a leading `=` removed, since zsh runs `=git` as the path of git, and
+// each git command again with a subcommand written as a glob or a brace list
+// read as each guarded subcommand it may be (`git pu?h`). A command word the
+// hook cannot read may be git (`$G pu?h`).
 function stageForms(c: Command, ctx: ShellCtx, seg: ShellSegment): Command[] {
   const forms = commandForms(c, ctx, seg);
+  for (const form of [...forms]) {
+    if (/^=./.test(form.typed)) forms.push(reparse([form.typed.slice(1), ...form.args], c));
+  }
   for (const form of [...forms]) {
     if (form.word !== "git" && !/[$`]/.test(form.typed)) continue;
     const at = readGitGlobals(form.args).sub;

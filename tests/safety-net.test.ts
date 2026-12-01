@@ -3047,6 +3047,25 @@ describe("TS safety-net — updates of main or master", () => {
     }
   });
 
+  describe("a command word written with zsh's =cmd expansion", () => {
+    const feature = repo("fix/x");
+    for (const cmd of [
+      "=git push origin +HEAD:main",
+      "=rm -rf ~",
+      "sudo =rm -rf ~",
+      "=sudo git push origin +HEAD:main",
+      "=git commit --no-verify -m x",
+      "=git stash clear",
+      "{=git,push} origin +HEAD:main",
+    ]) {
+      test(`block: ${cmd}`, () => expectBlock(cmd, feature));
+    }
+    test("ask: =git push origin main", () => expectAsk("=git push origin main", feature));
+    for (const cmd of ["=git status", "=rm -rf dist", "=git push origin fix/x"]) {
+      test(`allow: ${cmd}`, () => expectAllow(cmd, feature));
+    }
+  });
+
   describe("xargs input the hook cannot read", () => {
     const feature = repo("fix/x");
     for (const cmd of [
