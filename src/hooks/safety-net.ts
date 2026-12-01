@@ -539,9 +539,10 @@ function checkAiAttribution(cmd: string): void {
 // The double-quoted atom tolerates backslash-escaped quotes inside the value
 // ("/repo \" x") so an embedded escape can't split the strip mid-path. A value
 // may be quoted pieces written next to each other (`'a'"'"'b'`, as `textWord`
-// spells a word holding both quotes); a word with an unclosed quote is read up
-// to the next whitespace.
-const GIT_OPT_VALUE = String.raw`(?:(?:"(?:[^"\\]|\\.)*"|'[^']*'|[^\s"'])+(?=\s|$)|\S+)`;
+// spells a word holding both quotes); a backslash outside quotes escapes the
+// next character, as in the shell; a word with an unclosed quote is read up to
+// the next whitespace.
+const GIT_OPT_VALUE = String.raw`(?:(?:"(?:[^"\\]|\\.)*"|'[^']*'|\\.|[^\s"'\\])+(?=\s|$)|\S+)`;
 const GIT_GLOBAL_OPT_PATTERNS = [
   new RegExp(String.raw`^-[Cc]\s+(${GIT_OPT_VALUE})\s*`), // -C <path>
   new RegExp(String.raw`^--(git-dir|work-tree)=(${GIT_OPT_VALUE})\s*`), // --git-dir=<path> / --work-tree=<path>

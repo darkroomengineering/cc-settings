@@ -3097,6 +3097,11 @@ describe("TS safety-net — updates of main or master", () => {
       'git --namespace="x y" -P{,} stash clear',
       'git -c "a.b=x\'\\" y" -P{,} stash clear',
       'git --exec-path="/x y" stash clear',
+      // A backslash-escaped quote in an option value does not open a quote.
+      'git -c a=\\" stash clear >" x"',
+      'git -C \\" reset --merge >" x"',
+      "git -c a=\\' stash clear >' x'",
+      "git -C \\' stash clear >' x'",
       'git -P{,} checkout "src/my file.ts"',
       'git {checkout,} "src/my file.ts"',
       "git {checkout,} src/my\\ file.ts",
