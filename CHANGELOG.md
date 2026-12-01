@@ -7,6 +7,7 @@ All notable changes to cc-settings are documented here.
 ## [Unreleased]
 
 - `/autoresearch` keeps a simplification that holds the score. Once a run has nothing fair left to fix, it switches to shortening the skill, but those changes could never win because every keep needed a score gain. A shorter skill whose score stays within the noise floor and whose held-out score does not drop is now kept (OSS-272).
+- `/autoresearch` rounds take fewer model turns and keep cleaner logs. One script call now runs and scores the samples, decides whether to keep or revert the change, and writes results.tsv and the dashboard, so no row is typed by hand and held-out outputs never reach the model. The skill itself only analyzes, picks the next change, edits and commits (OSS-273).
 
 ## [16.8.0] — 2026-12-01
 

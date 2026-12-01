@@ -66,6 +66,11 @@ export const CLAUDE_MANIFEST_RECORDS: readonly ClaudeManifestRecord[] = [
     },
     light: { added: ["src/lib/rsrc.ts"], removed: [] },
   },
+  {
+    version: 58,
+    full: { added: ["src/lib/autoresearch.ts", "src/scripts/autoresearch-round.ts"], removed: [] },
+    light: { added: ["src/lib/autoresearch.ts", "src/scripts/autoresearch-round.ts"], removed: [] },
+  },
 ];
 
 export const CODEX_RUNTIME_MANIFEST_RECORDS: readonly RuntimeManifestRecord[] = [
@@ -98,6 +103,11 @@ export const CODEX_RUNTIME_MANIFEST_RECORDS: readonly RuntimeManifestRecord[] = 
       "skills/research-sources/references/youtube.md",
       "src/lib/rsrc.ts",
     ],
+    removed: [],
+  },
+  {
+    version: 45,
+    added: ["src/lib/autoresearch.ts", "src/scripts/autoresearch-round.ts"],
     removed: [],
   },
 ];
