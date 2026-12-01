@@ -1402,10 +1402,23 @@ function trackState(c: Command, ctx: ShellCtx, seg: ShellSegment): void {
     // rest of its chain does.
     if (ctx.after === "||") ctx.elseDirs = otherDirs([...ctx.elseDirs, ...before]);
     else if (ctx.after === "&&") ctx.chainDirs.push(...before);
-  } else if (c.typed === "alias") {
+  } else trackAliases(c, ctx, 0);
+}
+
+// Records the aliases a command may define: `alias NAME=TEXT`; each one an
+// `eval` script defines, since eval runs in this shell; and each `NAME=TEXT`
+// argument of a command word the hook cannot read, which may be `alias`
+// (`A=alias; $A p='...'`). A recorded alias only adds a reading of a later
+// command word.
+function trackAliases(c: Command, ctx: ShellCtx, depth: number): void {
+  if (c.typed === "alias" || /[$`]/.test(c.typed)) {
     for (const t of c.args) {
       const m = t.match(/^([^=\s]+)=(.*)$/s);
       if (m) ctx.aliases.set(m[1] as string, m[2] as string);
+    }
+  } else if (c.typed === "eval" && depth < MAX_DEPTH) {
+    for (const seg of scanShell(c.args.join(" ")).segments) {
+      for (const stage of splitPipes(seg.clean)) trackAliases(parseCommand(stage), ctx, depth + 1);
     }
   }
 }

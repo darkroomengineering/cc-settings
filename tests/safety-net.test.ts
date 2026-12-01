@@ -3066,6 +3066,37 @@ describe("TS safety-net — updates of main or master", () => {
     }
   });
 
+  describe("an alias defined through eval or a command word held in a variable", () => {
+    const feature = repo("fix/x");
+    for (const cmd of [
+      `eval "alias p='git push origin +HEAD:main'"\np`,
+      `eval "alias p='git push origin +HEAD:main'"; p`,
+      `eval 'alias r=rm'\nr -rf ~`,
+      `eval "true; alias p='git push origin +HEAD:main'"\np`,
+      `eval "eval \\"alias p='git push origin +HEAD:main'\\""\np`,
+      "A=alias; $A p='git push origin +HEAD:main'\np",
+      "$A p='git push origin +HEAD:main'\np",
+      "A=$(echo alias); $A p='git push origin +HEAD:main'\np",
+      "$A r=rm\nr -rf ~",
+    ]) {
+      test(`block: ${JSON.stringify(cmd)}`, () => expectBlock(cmd, feature));
+    }
+    for (const cmd of [
+      `eval "alias p='git push origin main'"\np`,
+      "A=alias; $A p='git push origin main'\np",
+    ]) {
+      test(`ask: ${JSON.stringify(cmd)}`, () => expectAsk(cmd, feature));
+    }
+    for (const cmd of [
+      `eval "alias ll='ls -la'"\nll`,
+      "A=alias; $A ll='ls -la'\nll",
+      "$RUNNER FOO=bar build",
+      `eval "alias p='git push origin fix/x'"\np`,
+    ]) {
+      test(`allow: ${JSON.stringify(cmd)}`, () => expectAllow(cmd, feature));
+    }
+  });
+
   describe("xargs input the hook cannot read", () => {
     const feature = repo("fix/x");
     for (const cmd of [
