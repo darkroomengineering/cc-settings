@@ -399,4 +399,39 @@ describe("formatSourceDetails", () => {
     expect(text).not.toContain(`commit ${DETAIL_COMMITS}\n`);
     expect(text).toContain("  (5 more)");
   });
+
+  test("prints the scanned head and links every truncated range", () => {
+    expect(text).toContain(`head: ${sha(0)}\n`);
+    expect(text).toContain("all releases: https://github.com/owner/name/releases\n");
+    // No reviewed commit, so the commits page stands in for a compare range.
+    expect(text).toContain("  (5 more) full range: https://github.com/owner/name/commits");
+  });
+
+  test("with a reviewed commit, the full range is a compare link to the scanned head", () => {
+    const reviewed = { date: "2026-11-01", commit: sha(500) };
+    const page = Array.from({ length: 3 }, (_, i) => commit(sha(i + 1), "2026-11-02", `old ${i}`));
+    const newest = [commit(sha(999), "2026-11-30", "newest")];
+    const drift = {
+      ...commitDriftFromCompare(
+        {
+          status: "ahead",
+          ahead_by: DETAIL_COMMITS + 10,
+          commits: page,
+          merge_base_commit: { sha: sha(500) },
+        },
+        newest,
+      ),
+      ...releaseDrift("owner/name", reviewed, []),
+    };
+    const out = formatSourceDetails({ ...source, lastReviewed: reviewed }, drift).join("\n");
+    expect(out).toContain(`head: ${sha(999)}\n`);
+    expect(out).toContain(
+      `(${DETAIL_COMMITS + 9} more) full range: https://github.com/owner/name/compare/${sha(500)}...${sha(999)}`,
+    );
+  });
+
+  test("a head the responses do not name prints as unknown", () => {
+    const drift = summarize(REVIEW_DAY, [], [release("v1", "2026-11-02T00:00:00Z")]);
+    expect(formatSourceDetails(source, drift)).toContain("head: unknown");
+  });
 });

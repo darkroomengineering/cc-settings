@@ -91,6 +91,8 @@ const CodexManifest = z.looseObject({
 
 type CodexManifest = z.infer<typeof CodexManifest>;
 
+const SHA_RE = /^[0-9a-f]{40}$/;
+
 // An outside GitHub project cc-settings installs or calls ("tool") or adapted
 // content from ("idea"). `where` lists the repo paths that cite or use it.
 export const Source = z.looseObject({
@@ -100,10 +102,7 @@ export const Source = z.looseObject({
   where: z.array(z.string().min(1)).min(1),
   lastReviewed: z.object({
     date: z.iso.date(),
-    commit: z
-      .string()
-      .regex(/^[0-9a-f]{40}$/)
-      .optional(),
+    commit: z.string().regex(SHA_RE).optional(),
     // published_at of the newest release reviewed; later releases count as new.
     releasedAt: z.iso.datetime({ offset: true }).optional(),
   }),
@@ -566,6 +565,10 @@ export function formatSourceDetails(source: Source, drift: SourceDrift): string[
     `took: ${source.took}`,
     `where: ${source.where.join(", ")}`,
   ];
+  // The checkpoint /cc sync records: the head this scan saw, not whatever the
+  // branch points at when the entry is written, so nothing lands unseen.
+  const head = drift.head && SHA_RE.test(drift.head) ? drift.head : null;
+  lines.push(`head: ${head ?? "unknown"}`);
   const newestRelease = drift.releases.at(-1);
   if (newestRelease) lines.push(`releasedAt: ${newestRelease.publishedAt}`);
   const older = drift.releases.slice(0, -DETAIL_RELEASE_BODIES);
@@ -573,6 +576,9 @@ export function formatSourceDetails(source: Source, drift: SourceDrift): string[
     lines.push(
       `--- ${countOf(older.length, drift.moreReleases, "older release")}: ${older.map((r) => r.tag).join(", ")}`,
     );
+  }
+  if (older.length || drift.moreReleases) {
+    lines.push(`all releases: https://github.com/${source.repo}/releases`);
   }
   for (const r of drift.releases.slice(-DETAIL_RELEASE_BODIES)) {
     lines.push(`--- release ${r.tag} (${r.date})${r.name === r.tag ? "" : ` ${r.name}`}`);
@@ -592,7 +598,15 @@ export function formatSourceDetails(source: Source, drift: SourceDrift): string[
       ...shown.map((c) => `  ${c.date} ${c.sha.slice(0, 7)} ${c.subject}`),
     );
     const rest = drift.commitCount - shown.length;
-    if (rest > 0) lines.push(`  (${rest}${drift.moreCommits ? "+" : ""} more)`);
+    if (rest > 0 || drift.moreCommits) {
+      lines.push(
+        `  (${Math.max(rest, 0)}${drift.moreCommits ? "+" : ""} more) full range: ${
+          commit && head
+            ? `https://github.com/${source.repo}/compare/${commit}...${head}`
+            : `https://github.com/${source.repo}/commits`
+        }`,
+      );
+    }
   }
   return lines;
 }

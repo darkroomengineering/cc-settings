@@ -101,9 +101,9 @@ A ChatGPT-only entry is a SKIP.
 
 #### Outside sources
 
-If Phase 1 lists changed outside sources, `bun src/upstream/scan.ts --sources`
-(or `--sources owner/name ...`) prints their newest release notes and commit
-subjects. Triage them like CLI notes; an ADOPT names the `where` paths it touches.
+If Phase 1 lists changed outside sources, `bun src/upstream/scan.ts --sources [owner/name ...]`
+prints their newest release notes and commit subjects; triage them like CLI notes (an ADOPT names
+the `where` paths it touches). Open any `full range:` or `all releases:` link before moving a date.
 
 ### Phase 3 — Cross-reference cc-settings
 
@@ -212,7 +212,7 @@ upstream/codex-manifest.json
   - appChangelogLastScan: <today YYYY-MM-DD>
   - notes: append one entry; add any new surface to knownConfigSurfaces
 upstream/sources.json, each source you reviewed
-  - lastReviewed: { date: <today>, commit: <its default-branch head SHA>, releasedAt: <its --sources `releasedAt:` line, if any> }
+  - lastReviewed: { date: <today>, commit: <its --sources `head:` line, not today's head>, releasedAt: <its --sources `releasedAt:` line, if any> }
 package.json, .claude-plugin/plugin.json, plugin.json (Codex), src/setup.ts (VERSION)
   - bump all three together (minor for new features, patch for fixes-only)
 CHANGELOG.md
