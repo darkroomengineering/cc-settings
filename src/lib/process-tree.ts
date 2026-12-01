@@ -1,6 +1,15 @@
 // Bounding a spawned CLI by its timeout: kill the process tree, then stop reading
 // its pipes. Shared by the two model bridges (src/lib/codex.ts, src/lib/claude-bridge.ts).
 
+/** The environment for a measurement `claude` run (samples, judges, evals).
+ *  Programa's `claude` wrapper injects its hooks, MCP server and system prompt into
+ *  nested runs; with this var set it execs the real binary unchanged. */
+export function measurementEnv(
+  base: Record<string, string | undefined> = process.env,
+): Record<string, string | undefined> {
+  return { ...base, PROGRAMA_CLAUDE_HOOKS_DISABLED: "1" };
+}
+
 // After the timeout kill, how long a caller waits for the process to exit and its
 // pipes to drain. A process the CLI started can outlive the kill and hold the pipes
 // open, so the reads are cancelled when this runs out.

@@ -30,6 +30,7 @@ import {
   collectText,
   KILL_DRAIN_GRACE_MS,
   killProcessTree,
+  measurementEnv,
   settlesWithin,
 } from "../lib/process-tree.ts";
 
@@ -124,8 +125,8 @@ export function claudeArgs(req: ClaudeRequest): string[] {
 
 /** Each call runs in its own empty directory under `sandbox`, removed afterwards,
  *  so no sample sees another's files or anything in the repo. */
-function claudeRunner(sandbox: string) {
-  const env = { ...process.env };
+export function claudeRunner(sandbox: string) {
+  const env = measurementEnv();
   // Claude Code refuses to start inside another session while this is set.
   delete env.CLAUDECODE;
   return async (req: ClaudeRequest): Promise<ClaudeReply> => {
