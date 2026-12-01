@@ -189,26 +189,27 @@ describe("personal permission overrides", () => {
       },
     };
     const team = { permissions: shipped.permissions };
-    const first = await mergeSettings(path, team, path, { personalOverrides });
-    expect(first?.permissionsDropped).toBe(2);
     const summary = spyOn(console, "log").mockImplementation(() => {});
+    let second: Awaited<ReturnType<typeof mergeSettings>>;
     try {
+      const first = await mergeSettings(path, team, path, { personalOverrides });
+      expect(first?.permissionsDropped).toBe(2);
       if (first) printMergeAccounting(first, { personalOverrides });
       expect(
         summary.mock.calls.some(([line]) =>
           String(line).includes("Personal overrides dropped 2 permission rule(s)"),
         ),
       ).toBe(true);
+      const merged = JSON.parse(await readFile(path, "utf8"));
+      expect(merged.permissions.ask).not.toContain("Bash(brew install:*)");
+      expect(merged.permissions.deny).not.toContain("Bash(sudo:*)");
+      merged.permissions.ask.push("Bash(user ask:*)");
+      merged.permissions.deny.push("Bash(user deny:*)");
+      await writeFile(path, JSON.stringify(merged));
+      second = await mergeSettings(path, team, path, { personalOverrides });
     } finally {
       summary.mockRestore();
     }
-    const merged = JSON.parse(await readFile(path, "utf8"));
-    expect(merged.permissions.ask).not.toContain("Bash(brew install:*)");
-    expect(merged.permissions.deny).not.toContain("Bash(sudo:*)");
-    merged.permissions.ask.push("Bash(user ask:*)");
-    merged.permissions.deny.push("Bash(user deny:*)");
-    await writeFile(path, JSON.stringify(merged));
-    const second = await mergeSettings(path, team, path, { personalOverrides });
     const again = JSON.parse(await readFile(path, "utf8"));
     expect(second?.permissionsDropped).toBe(2);
     expect(again.permissions.ask).not.toContain("Bash(brew install:*)");
@@ -225,9 +226,14 @@ describe("personal permission overrides", () => {
       path,
       JSON.stringify({ permissions: { ask: [rule, `${rule} `], deny: [rule] } }),
     );
-    await mergeSettings(path, { permissions: { ask: [rule], deny: [] } }, path, {
-      personalOverrides: { permissions: { dropAsk: [rule] } },
-    });
+    const notice = spyOn(console, "log").mockImplementation(() => {});
+    try {
+      await mergeSettings(path, { permissions: { ask: [rule], deny: [] } }, path, {
+        personalOverrides: { permissions: { dropAsk: [rule] } },
+      });
+    } finally {
+      notice.mockRestore();
+    }
     const merged = JSON.parse(await readFile(path, "utf8"));
     expect(merged.permissions.ask).toEqual([`${rule} `]);
     expect(merged.permissions.deny).toEqual([rule]);
