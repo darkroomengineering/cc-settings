@@ -975,8 +975,12 @@ mock.module("node:fs/promises", () => ({ ...original,
           }),
         );
         await refused(home, '+ dropAsk "Bash(brew install:*)"');
+        // Removing every override only restores protection, so it applies unattended.
         await rm(overridesPath);
-        await refused(home, "- safety-net allow git-push-main");
+        const restored = await runInstall(home);
+        expect(restored.exitCode, restored.stderr).toBe(0);
+        const settings = await readFile(join(claude, "settings.json"), "utf8");
+        expect(settings).not.toContain("--safety-net-allow");
       } finally {
         await rm(home, { recursive: true, force: true });
       }

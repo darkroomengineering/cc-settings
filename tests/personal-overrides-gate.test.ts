@@ -97,6 +97,38 @@ describe("confirming changed overrides", () => {
     throw new Error("must not prompt");
   };
 
+  test("removals alone apply without a prompt, since they only restore protection", async () => {
+    const prior = applied({ ...allow("git-push-main"), permissions: { dropDeny: ["Bash(c)"] } });
+    for (const interactive of [false, true]) {
+      expect(
+        await decideOverrideChange(prior, applied({}), {
+          accept: false,
+          interactive,
+          confirm: never,
+        }),
+      ).toEqual({
+        kind: "accepted",
+        by: "removal",
+        changes: ["- safety-net allow git-push-main", '- dropDeny "Bash(c)"'],
+      });
+    }
+  });
+
+  test("a removal beside an addition still needs confirmation", async () => {
+    const prior = applied(allow("git-push-main"));
+    expect(
+      await decideOverrideChange(prior, applied(allow("git-stash-clear")), {
+        accept: false,
+        interactive: false,
+        confirm: never,
+      }),
+    ).toEqual({
+      kind: "refused",
+      reason: "non-interactive",
+      changes: ["+ safety-net allow git-stash-clear", "- safety-net allow git-push-main"],
+    });
+  });
+
   test("unchanged overrides never prompt", async () => {
     const prior = applied(allow("git-push-main"));
     expect(

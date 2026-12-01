@@ -526,7 +526,7 @@ async function main(): Promise<number> {
     // --migrate-only refreshes the fingerprint without copying src/, so an older
     // installed verify-hooks would never show the user the new set.
     const changes = overrideChanges(recorded, applied);
-    if (args.migrateOnly && changes.length > 0) {
+    if (args.migrateOnly && changes.some((line) => line.startsWith("+ "))) {
       error(
         `personal-overrides.json differs from what the last install applied: ${changes.join("; ")}`,
       );
@@ -561,6 +561,9 @@ async function main(): Promise<number> {
     }
     if (decision.kind === "accepted" && decision.by === "flag") {
       warn(`--accept-overrides applies: ${decision.changes.join("; ")}`);
+    }
+    if (decision.kind === "accepted" && decision.by === "removal") {
+      info(`Personal overrides no longer apply: ${decision.changes.join("; ")}`);
     }
   }
   const skillsDir = join(CLAUDE_DIR, "skills");

@@ -73,12 +73,14 @@ export function overrideChanges(
 
 export type OverrideDecision =
   | { kind: "unchanged" }
-  | { kind: "accepted"; by: "flag" | "prompt"; changes: string[] }
+  | { kind: "accepted"; by: "flag" | "prompt" | "removal"; changes: string[] }
   | { kind: "refused"; reason: "declined" | "non-interactive"; changes: string[] };
 
 /** An agent can write personal-overrides.json and run setup itself, and setup
- *  then refreshes the hooks fingerprint. So a changed set applies only after a
- *  person confirms on a terminal or passes --accept-overrides. */
+ *  then refreshes the hooks fingerprint. So a set that lifts or drops anything new
+ *  applies only after a person confirms on a terminal or passes --accept-overrides.
+ *  Removals alone apply unattended: they only restore protection, and the
+ *  scheduled auto-update must not stop when upstream stops shipping a dropped rule. */
 export async function decideOverrideChange(
   recorded: PersonalOverrides | undefined,
   current: AppliedOverrides,
@@ -90,6 +92,9 @@ export async function decideOverrideChange(
 ): Promise<OverrideDecision> {
   const changes = overrideChanges(recorded, current);
   if (changes.length === 0) return { kind: "unchanged" };
+  if (changes.every((line) => line.startsWith("- "))) {
+    return { kind: "accepted", by: "removal", changes };
+  }
   if (opts.accept) return { kind: "accepted", by: "flag", changes };
   if (!opts.interactive) return { kind: "refused", reason: "non-interactive", changes };
   return (await opts.confirm(changes))
