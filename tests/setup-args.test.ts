@@ -112,6 +112,7 @@ describe("parseArgs", () => {
       "--dry-run",
       "--light",
       "--fresh",
+      "--accept-overrides",
       "--status",
       "--auto-update",
       "--interactive",
@@ -199,6 +200,13 @@ describe("parseArgs", () => {
 
   test("--fresh produces no entry in errors", () => {
     expect(parseArgs(["--fresh"]).errors).toEqual([]);
+  });
+
+  test("--accept-overrides is off by default and set by the flag", () => {
+    expect(parseArgs([]).acceptOverrides).toBe(false);
+    const a = parseArgs(["--accept-overrides"]);
+    expect(a.acceptOverrides).toBe(true);
+    expect(a.errors).toEqual([]);
   });
 
   test("--fresh composes with other flags", () => {

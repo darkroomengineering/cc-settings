@@ -898,70 +898,85 @@ mock.module("node:fs/promises", () => ({ ...original,
     }
   });
 
-  test("changed personal overrides need a confirmation or --accept-overrides", async () => {
-    const home = await mkdtemp(join(tmpdir(), "cc-e2e-overrides-gate-"));
-    try {
+  describe("personal overrides gate", () => {
+    const state = [
+      "settings.json",
+      ".cc-settings-version",
+      ".cc-settings-baseline.json",
+      ".cc-settings-hooks-fingerprint",
+    ];
+    const snapshot = (claude: string) =>
+      Promise.all(state.map((name) => readFile(join(claude, name), "utf8")));
+    const refused = async (home: string, expected: string) => {
       const claude = join(home, ".claude");
-      const overridesPath = join(claude, "personal-overrides.json");
-      const state = [
-        "settings.json",
-        ".cc-settings-version",
-        ".cc-settings-baseline.json",
-        ".cc-settings-hooks-fingerprint",
-      ];
-      const snapshot = () => Promise.all(state.map((name) => readFile(join(claude, name), "utf8")));
-      const bashDispatch = async () => {
+      const before = await snapshot(claude);
+      const result = await runInstall(home);
+      const output = `${result.stdout}\n${result.stderr}`;
+      expect(result.exitCode).not.toBe(0);
+      expect(output).toContain(expected);
+      expect(output).toContain("--accept-overrides");
+      expect(await snapshot(claude)).toEqual(before);
+    };
+
+    test("new overrides stop a non-interactive install until --accept-overrides", async () => {
+      const home = await mkdtemp(join(tmpdir(), "cc-e2e-overrides-new-"));
+      try {
+        const claude = join(home, ".claude");
+        expect((await runInstall(home)).exitCode).toBe(0);
+        await writeFile(
+          join(claude, "personal-overrides.json"),
+          JSON.stringify({ safetyNet: { allow: ["git-push-main"] } }),
+        );
+        await refused(home, "+ safety-net allow git-push-main");
+
+        const accepted = await runInstall(home, ["--accept-overrides"]);
+        expect(accepted.exitCode, accepted.stderr).toBe(0);
         const settings = JSON.parse(await readFile(join(claude, "settings.json"), "utf8")) as {
           hooks: { PreToolUse: { matcher: string; hooks: { command: string }[] }[] };
         };
-        return settings.hooks.PreToolUse.filter((g) => g.matcher === "Bash")
+        const dispatch = settings.hooks.PreToolUse.filter((g) => g.matcher === "Bash")
           .flatMap((g) => g.hooks.map((h) => h.command))
           .filter((c) => c.includes("dispatch.ts"));
-      };
-      const refused = async (expected: string) => {
-        const before = await snapshot();
-        const result = await runInstall(home);
-        const output = `${result.stdout}\n${result.stderr}`;
-        expect(result.exitCode).not.toBe(0);
-        expect(output).toContain(expected);
-        expect(output).toContain("--accept-overrides");
-        expect(await snapshot()).toEqual(before);
-      };
-
-      expect((await runInstall(home)).exitCode).toBe(0);
-      await writeFile(overridesPath, JSON.stringify({ safetyNet: { allow: ["git-push-main"] } }));
-      await refused("+ safety-net allow git-push-main");
-
-      const accepted = await runInstall(home, ["--accept-overrides"]);
-      expect(accepted.exitCode, accepted.stderr).toBe(0);
-      const dispatch = await bashDispatch();
-      expect(dispatch).not.toEqual([]);
-      expect(dispatch.every((c) => c.endsWith(" --safety-net-allow=git-push-main"))).toBe(true);
-      const baseline = JSON.parse(
-        await readFile(join(claude, ".cc-settings-baseline.json"), "utf8"),
-      ) as { personal_overrides?: unknown };
-      expect(baseline.personal_overrides).toEqual({
-        safetyNet: { allow: ["git-push-main"] },
-        permissions: { dropAsk: [], dropDeny: [] },
-      });
-
-      const unchanged = await runInstall(home);
-      expect(unchanged.exitCode, unchanged.stderr).toBe(0);
-
-      await writeFile(
-        overridesPath,
-        JSON.stringify({
+        expect(dispatch).not.toEqual([]);
+        expect(dispatch.every((c) => c.endsWith(" --safety-net-allow=git-push-main"))).toBe(true);
+        const baseline = JSON.parse(
+          await readFile(join(claude, ".cc-settings-baseline.json"), "utf8"),
+        ) as { personal_overrides?: unknown };
+        expect(baseline.personal_overrides).toEqual({
           safetyNet: { allow: ["git-push-main"] },
-          permissions: { dropAsk: ["Bash(git push:*)"] },
-        }),
-      );
-      await refused('+ dropAsk "Bash(git push:*)"');
+          permissions: { dropAsk: [], dropDeny: [] },
+        });
+      } finally {
+        await rm(home, { recursive: true, force: true });
+      }
+    });
 
-      await rm(overridesPath);
-      await refused("- safety-net allow git-push-main");
-    } finally {
-      await rm(home, { recursive: true, force: true });
-    }
+    test("unchanged overrides install unattended; edits and removal stop it again", async () => {
+      const home = await mkdtemp(join(tmpdir(), "cc-e2e-overrides-changed-"));
+      try {
+        const claude = join(home, ".claude");
+        const overridesPath = join(claude, "personal-overrides.json");
+        await mkdir(claude);
+        await writeFile(overridesPath, JSON.stringify({ safetyNet: { allow: ["git-push-main"] } }));
+        const first = await runInstall(home, ["--accept-overrides"]);
+        expect(first.exitCode, first.stderr).toBe(0);
+        const unchanged = await runInstall(home);
+        expect(unchanged.exitCode, unchanged.stderr).toBe(0);
+
+        await writeFile(
+          overridesPath,
+          JSON.stringify({
+            safetyNet: { allow: ["git-push-main"] },
+            permissions: { dropAsk: ["Bash(git push:*)"] },
+          }),
+        );
+        await refused(home, '+ dropAsk "Bash(git push:*)"');
+        await rm(overridesPath);
+        await refused(home, "- safety-net allow git-push-main");
+      } finally {
+        await rm(home, { recursive: true, force: true });
+      }
+    });
   });
 
   test("legacy merged snapshots do not establish ownership of personal settings", async () => {
