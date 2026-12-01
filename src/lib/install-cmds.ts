@@ -59,6 +59,10 @@ Flags:
                      (.claude/settings.local.json), then installs the full
                      baseline. Login, history, and memory untouched. Recover
                      via --rollback.
+  --accept-overrides Apply ~/.claude/personal-overrides.json when its safety-net
+                     allow list or dropped rules differ from the last install,
+                     without asking. Without it a terminal asks first and a
+                     non-interactive run stops.
   --status           Report install health for the selected target(s).
   --auto-update=on|off  Enable/disable the daily 10am auto-update job
                      (macOS only). Asked once on first interactive install

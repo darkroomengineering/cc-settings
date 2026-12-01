@@ -22,6 +22,10 @@
 //                      prior-install state, and the repo's local approvals,
 //                      then installs the full baseline. Login, history, and
 //                      memory untouched. Recover with --rollback.
+//   --accept-overrides
+//                      Apply personal-overrides.json when it differs from what
+//                      the last install applied, without asking. Without it a
+//                      terminal asks and a non-interactive run refuses.
 //   --typesafe-key=<key>
 //                      TypeSafe API key for verbatim Jev compaction, stored in
 //                      the plugin's secure storage. Interactive installs prompt
@@ -98,6 +102,7 @@ import { type InstallArgs, type InstallTarget, includesTarget } from "./lib/inst
 import { JsonParseError, readJsonOrNull } from "./lib/json-io.ts";
 import { retireSkills, scanRetiredSkills } from "./lib/managed-skills.ts";
 import { CLAUDE_JSON_PATH, type McpServers, removeManagedMcpServers } from "./lib/mcp.ts";
+import { decideOverrideChange, readPersonalOverrides } from "./lib/personal-overrides.ts";
 import { CLAUDE_DIR, getTimestamp, installPaths, isWindows } from "./lib/platform.ts";
 import { isInteractive, promptYn } from "./lib/prompts.ts";
 import { askRsrcUpfront, installRsrc } from "./lib/rsrc.ts";
@@ -118,6 +123,8 @@ import {
   SentinelSchema,
   sentinelOwnership,
 } from "./lib/version-delta.ts";
+
+import type { PersonalOverrides } from "./schemas/personal-overrides.ts";
 
 export type { InstallTarget } from "./lib/install-types.ts";
 
@@ -140,6 +147,7 @@ export function parseArgs(argv: string[]): InstallArgs {
     target: "auto",
     fresh: false,
     typesafeKey: null,
+    acceptOverrides: false,
     errors: [],
   };
   for (const a of argv) {
@@ -154,6 +162,7 @@ export function parseArgs(argv: string[]): InstallArgs {
     else if (a.startsWith("--source=")) args.sourceDir = resolve(a.slice("--source=".length));
     else if (a === "--light") args.profile = "light";
     else if (a === "--fresh") args.fresh = true;
+    else if (a === "--accept-overrides") args.acceptOverrides = true;
     else if (a.startsWith("--typesafe-key=")) {
       const value = a.slice("--typesafe-key=".length).trim();
       if (value) args.typesafeKey = value;
@@ -500,6 +509,42 @@ async function main(): Promise<number> {
   // Every question is asked here, before the lock and before any file changes,
   // so the install itself runs unattended. The Codex question already ran in
   // resolveInstallTarget. Non-interactive runs get the same defaults as before.
+  // Personal overrides apply on the full profile only. --fresh discards the
+  // record of the last install, so every override counts as new.
+  let personalOverrides: PersonalOverrides | undefined;
+  if (args.profile === "full") {
+    personalOverrides = readPersonalOverrides(CLAUDE_DIR);
+    const recorded = args.fresh
+      ? undefined
+      : (await readSettingsBaseline(CLAUDE_DIR))?.personal_overrides;
+    const decision = await decideOverrideChange(recorded, personalOverrides, {
+      accept: args.acceptOverrides,
+      interactive: isInteractive(),
+      confirm: async (changes) => {
+        warn("personal-overrides.json differs from what the last install applied:");
+        for (const line of changes) console.log(`    ${line}`);
+        return promptYn("Apply these personal overrides?", false);
+      },
+    });
+    if (decision.kind === "refused") {
+      if (decision.reason === "non-interactive") {
+        error(
+          `personal-overrides.json differs from what the last install applied: ${decision.changes.join("; ")}`,
+        );
+        error(
+          "Setup stopped before changing anything. Run it on a terminal to confirm, or pass --accept-overrides to apply the overrides unattended.",
+        );
+      } else {
+        error(
+          "Setup stopped before changing anything. Edit ~/.claude/personal-overrides.json, or run setup again and confirm.",
+        );
+      }
+      return 1;
+    }
+    if (decision.kind === "accepted" && decision.by === "flag") {
+      warn(`--accept-overrides applies: ${decision.changes.join("; ")}`);
+    }
+  }
   const skillsDir = join(CLAUDE_DIR, "skills");
   const typesafeKey = await askTypesafeKeyUpfront(args.profile, args.typesafeKey, args.fresh);
   const autoUpdateAnswer = await askAutoUpdateUpfront(args, args.fresh ? null : priorAutoUpdate);
@@ -685,6 +730,7 @@ async function main(): Promise<number> {
             engine,
             priorMcpWritten,
             priorSettingsBaseline,
+            personalOverrides,
           ));
         } catch (err) {
           // JsonParseError is the one we want to surface loudly — see lib/json-io.ts.

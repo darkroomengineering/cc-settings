@@ -24,7 +24,6 @@ import {
   iterCommandHooks,
   MANAGED_BUN_PREFIX,
   parseHookCommand,
-  SAFETY_NET_ALLOW_IDS,
 } from "./hook-command.ts";
 import { atomicWriteJson, readJsonOrNull } from "./json-io.ts";
 import {
@@ -37,6 +36,7 @@ import {
   unionByKey,
   uniqueByKey,
 } from "./merge-keyed.ts";
+import { appliedOverrides } from "./personal-overrides.ts";
 import { promptYn } from "./prompts.ts";
 
 type StringArray = string[] | undefined;
@@ -1039,13 +1039,7 @@ export async function mergeSettings(
   opts: MergeOptions = {},
 ): Promise<MergeAccounting | null> {
   teamSettings = structuredClone(teamSettings);
-  const allow = [
-    ...new Set(
-      (opts.personalOverrides?.safetyNet?.allow ?? []).filter((id) => SAFETY_NET_ALLOW_IDS.has(id)),
-    ),
-  ]
-    .sort()
-    .join(",");
+  const allow = appliedOverrides(opts.personalOverrides ?? {}).safetyNet.allow.join(",");
   for (const entry of iterCommandHooks(teamSettings)) {
     if (entry.event !== "PreToolUse" || !/\/hooks\/dispatch\.ts"? PreToolUse$/.test(entry.command))
       continue;

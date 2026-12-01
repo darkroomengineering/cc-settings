@@ -3,6 +3,7 @@ import { chmod } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join, resolve, sep } from "node:path";
 import type { McpStdioServer } from "../schemas/mcp.ts";
+import type { PersonalOverrides } from "../schemas/personal-overrides.ts";
 import { Settings } from "../schemas/settings.ts";
 import { type EngineDescriptor, ensureEngineInstalled } from "./code-intel-engine.ts";
 import { debug, info, progressArrow, progressOk, warn, withProgress } from "./colors.ts";
@@ -20,7 +21,7 @@ import {
   removeManagedMcpServers,
 } from "./mcp.ts";
 import { ensureSystemPackage, getInstallHint } from "./packages.ts";
-import { readPersonalOverrides } from "./personal-overrides.ts";
+import { appliedOverrides, readPersonalOverrides } from "./personal-overrides.ts";
 import { ensurePinnedTool, TLDR_CODE_TOOL } from "./pinned-tools.ts";
 import { CLAUDE_DIR, hasCommand } from "./platform.ts";
 import { isInteractive, promptSecret } from "./prompts.ts";
@@ -62,6 +63,8 @@ export async function installSettings(
   // would always come back null. Null/undefined on a first install, a light
   // prior profile, or a pre-v13.1.0 install with no baseline.
   priorSettingsBaseline?: SettingsBaseline | null,
+  // The overrides setup confirmed; read here only when the caller passes none.
+  confirmedOverrides?: PersonalOverrides,
 ): Promise<{ overridden: string[]; mcpWritten: McpServers | null }> {
   const userSettingsPath = join(CLAUDE_DIR, "settings.json");
   // Compose team settings from config/ fragments (always the full baseline).
@@ -152,7 +155,7 @@ export async function installSettings(
   // A legacy merged snapshot cannot establish ownership. Missing/corrupt
   // provenance degrades to registry-only prune and plain user-wins.
   const baselineSettings = priorSettingsBaseline?.team_settings;
-  const personalOverrides = readPersonalOverrides(CLAUDE_DIR);
+  const personalOverrides = confirmedOverrides ?? readPersonalOverrides(CLAUDE_DIR);
   const accounting = await mergeSettings(
     userSettingsPath,
     settingsForMerge as Record<string, unknown>,
@@ -190,6 +193,7 @@ export async function installSettings(
     version,
     mergedReadBack as Record<string, unknown>,
     settingsForMerge,
+    appliedOverrides(personalOverrides),
   );
   // teamMcp is post-engine-rewrite, so the tldr entry recorded here is the
   // resolved engine's — same value the old tldr-only branch reconstructed.
