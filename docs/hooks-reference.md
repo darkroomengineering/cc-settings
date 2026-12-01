@@ -354,6 +354,19 @@ Since v2.1.251 a `resume` SessionStart also receives the session's staleness and
 > validated like Claude's own tool input (v2.1.300), so a rewrite that breaks
 > the tool's schema is rejected. No cc-settings hook returns it.
 
+> A `PostToolUse` hook can replace what Claude sees as the tool's result by
+> returning `hookSpecificOutput.updatedToolOutput` (all tools since v2.1.121;
+> `updatedMCPToolOutput` does the same for MCP tools only). The tool has
+> already run, so files, commands and network requests it made still happened.
+> For a built-in tool the value must match that tool's output shape, such as
+> `{stdout, stderr, interrupted, isImage}` for `Bash`; a value that doesn't
+> match is ignored, and Claude reads the original output instead. MCP
+> tool output passes through without that check. In a Cowork cloud session
+> Claude Code ignores both fields for some tools, such as `AskUserQuestion` and
+> `ExitPlanMode`. Documented in [PostToolUse decision
+> control](https://code.claude.com/docs/en/hooks#posttooluse-decision-control),
+> not probed here. No cc-settings hook returns it.
+
 > **Probe-verified (Claude Code 2.1.220, headless marker probe, replicated
 > twice):** on tool events, plain stdout is NEVER injected into the model's
 > context — sync or async. The ONLY delivery mechanism is the
