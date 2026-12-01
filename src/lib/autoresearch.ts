@@ -36,6 +36,8 @@ export interface ResearchSettings {
   minImprovement: number;
   stallRounds: number;
   model: string | null;
+  /** Built-in tools a sample may use; empty runs samples as text only. */
+  tools: string[];
 }
 
 export interface ResearchConfig {
@@ -94,6 +96,8 @@ export function parseResearch(text: string): ResearchConfig | string {
   if (typeof samples === "string" || !Number.isInteger(samples)) {
     return "setting `samples` must be a positive integer";
   }
+  const tools = parseTools(raw.get("tools"));
+  if (typeof tools === "string") return tools;
   return {
     tests,
     heldOut,
@@ -103,8 +107,24 @@ export function parseResearch(text: string): ResearchConfig | string {
       minImprovement: minImprovement as number,
       stallRounds: stallRounds as number,
       model: raw.get("model") ?? null,
+      tools,
     },
   };
+}
+
+// File tools only: `claude --restricted` confines them to the sample's own empty
+// directory, while a code-running tool (Bash, WebFetch) could read anything.
+export const SAMPLE_TOOLS = ["Read", "Write", "Edit", "Glob", "Grep"] as const;
+
+export function parseTools(value: string | undefined): string[] | string {
+  const tools = (value ?? "")
+    .split(",")
+    .map((t) => t.trim())
+    .filter((t) => t && t.toLowerCase() !== "none");
+  const bad = tools.filter((t) => !(SAMPLE_TOOLS as readonly string[]).includes(t));
+  return bad.length > 0
+    ? `setting \`tools\` names ${bad.join(", ")}; samples may use only ${SAMPLE_TOOLS.join(", ")}`
+    : tools;
 }
 
 export function resolveModel(env: Record<string, string | undefined>, settings: ResearchSettings) {
@@ -257,6 +277,8 @@ export interface ClaudeRequest {
   prompt: string;
   /** The skill body for a sample; absent for a judge call. */
   appendSystemPrompt?: string;
+  /** Built-in tools to enable; empty disables every tool. */
+  tools: readonly string[];
   model: string;
   maxBudgetUsd: number;
 }
@@ -375,6 +397,7 @@ export interface EvalContext {
   model: string;
   checklist: string[];
   concurrency: number;
+  sampleTools: readonly string[];
 }
 
 /** A reply with any line missing is retried once; the later parseable reply wins. */
@@ -385,6 +408,7 @@ async function judge(ctx: EvalContext, input: ResearchInput, output: string) {
     if (cap === null) return "budget" as const;
     const reply = await ctx.claude({
       prompt: scoringPrompt(ctx.checklist, input.prompt, output),
+      tools: [],
       model: ctx.model,
       maxBudgetUsd: cap,
     });
@@ -411,6 +435,7 @@ async function runSample(
   const reply = await ctx.claude({
     prompt: input.prompt,
     appendSystemPrompt: body,
+    tools: ctx.sampleTools,
     model: ctx.model,
     maxBudgetUsd: cap,
   });
@@ -1042,6 +1067,7 @@ export async function runBaseline(
     model,
     checklist: config.checklist,
     concurrency: opts.concurrency,
+    sampleTools: config.settings.tools,
   };
 
   let samples = config.settings.samples;
@@ -1183,6 +1209,7 @@ export async function runRound(
     model,
     checklist: config.checklist,
     concurrency: opts.concurrency,
+    sampleTools: config.settings.tools,
   };
   const train = await runArm(ctx, config.tests, state.samples, body);
   const held = await runArm(ctx, config.heldOut, state.samples, body);

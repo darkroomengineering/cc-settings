@@ -43,7 +43,7 @@ Work with the user to configure and review the baseline, then go autonomous.
    - `## Test Inputs` — each `### Test N:` heading is one training case (the text below is the prompt). The loop reads their outputs and mutates toward them.
    - `## Held-out Inputs` — same shape. They are scored every round but never read by the loop (see Held-out Rule).
    - `## Checklist` — each `- [ ]` line is a binary criterion
-   - `## Settings` — optional: `samples` (default 3), `min_improvement` (default 0.05), `stall_rounds` (default 3), `model` (default `claude-sonnet-5-5`, exported as `AUTORESEARCH_MODEL` — see Sample Isolation)
+   - `## Settings` — optional: `samples` (default 3), `min_improvement` (default 0.05), `stall_rounds` (default 3), `model` (default `claude-sonnet-5-5`, exported as `AUTORESEARCH_MODEL` — see Sample Isolation), `tools` (default none: samples and the judge run with every tool off; a skill that needs files may list `Read`, `Write`, `Edit`, `Glob`, `Grep`, which run under `--restricted` in an empty per-call directory)
 
 4. **Check for a prior run**: if branch `autoresearch/<skill-name>` exists, say so in the step 6 summary; after confirmation you resume it (see Resuming) instead of starting fresh. Create no branch or commit yet.
 

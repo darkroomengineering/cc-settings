@@ -471,7 +471,7 @@ describe("claude -p plumbing", () => {
   });
 
   test("claudeArgs isolates the run and appends the skill only for samples", () => {
-    const req: ClaudeRequest = { prompt: "-x", model: "m", maxBudgetUsd: 1 };
+    const req: ClaudeRequest = { prompt: "-x", tools: [], model: "m", maxBudgetUsd: 1 };
     const judge = claudeArgs(req);
     expect(judge).toContain("--strict-mcp-config");
     expect(
@@ -482,6 +482,24 @@ describe("claude -p plumbing", () => {
     expect(claudeArgs({ ...req, appendSystemPrompt: "BODY" }).slice(-2)).toEqual([
       "--append-system-prompt",
       "BODY",
+    ]);
+  });
+
+  test("claudeArgs disables every tool for text-only calls", () => {
+    const args = claudeArgs({ prompt: "p", tools: [], model: "m", maxBudgetUsd: 1 });
+    expect(args.slice(args.indexOf("--tools"), args.indexOf("--tools") + 2)).toEqual([
+      "--tools",
+      "",
+    ]);
+    expect(args).not.toContain("--restricted");
+  });
+
+  test("claudeArgs confines a tool-using sample with --restricted", () => {
+    const args = claudeArgs({ prompt: "p", tools: ["Read", "Grep"], model: "m", maxBudgetUsd: 1 });
+    expect(args).toContain("--restricted");
+    expect(args.slice(args.indexOf("--tools"), args.indexOf("--tools") + 2)).toEqual([
+      "--tools",
+      "Read,Grep",
     ]);
   });
 });
@@ -622,7 +640,17 @@ describe("parseResearch", () => {
       minImprovement: 0.05,
       stallRounds: 3,
       model: null,
+      tools: [],
     });
+  });
+
+  test("reads file tools for samples and refuses code-running ones", () => {
+    const withTools = (value: string) => parseResearch(`${RESEARCH}- tools: ${value}\n`);
+    const ok = withTools("Read, Grep");
+    if (typeof ok === "string") throw new Error(ok);
+    expect(ok.settings.tools).toEqual(["Read", "Grep"]);
+    expect(withTools("Read,Bash")).toContain("Bash");
+    expect(withTools("WebFetch")).toContain("WebFetch");
   });
 
   test("refuses a seed with no held-out inputs", () => {
@@ -651,6 +679,7 @@ describe("runBaseline", () => {
     expect(readdirSync(join(dir, "round-0")).sort()).toEqual(["train-1.md", "train-2.md"]);
     expect(readFileSync(join(dir, "dashboard.md"), "utf8")).toContain("# AutoResearch: demo-skill");
     // Samples carry the stripped body; the judge gets no system prompt.
+    expect(claude.calls.every((c) => c.tools.length === 0)).toBe(true);
     const sample = claude.calls.find((c) => c.appendSystemPrompt !== undefined);
     expect(sample?.appendSystemPrompt?.startsWith("\n# Demo")).toBe(true);
     assertNoHeldOut(dir, result.lines);

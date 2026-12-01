@@ -103,35 +103,55 @@ export function claudeArgs(req: ClaudeRequest): string[] {
     "--max-budget-usd",
     req.maxBudgetUsd.toFixed(4),
   ];
+  if (req.tools.length === 0) {
+    cmd.push("--tools", "");
+  } else {
+    cmd.push("--restricted", "--tools", req.tools.join(","), "--permission-mode", "acceptEdits");
+  }
   if (req.appendSystemPrompt !== undefined) {
     cmd.push("--append-system-prompt", req.appendSystemPrompt);
   }
   return cmd;
 }
 
-function claudeRunner(cwd: string) {
+/** Each call runs in its own empty directory under `sandbox`, removed afterwards,
+ *  so no sample sees another's files or anything in the repo. */
+function claudeRunner(sandbox: string) {
   const env = { ...process.env };
   // Claude Code refuses to start inside another session while this is set.
   delete env.CLAUDECODE;
   return async (req: ClaudeRequest): Promise<ClaudeReply> => {
-    const proc = Bun.spawn({
-      cmd: claudeArgs(req),
-      cwd,
-      env,
-      stdin: new Blob([req.prompt]),
-      stdout: "pipe",
-      stderr: "ignore",
-    });
-    const stdout = collectText(proc.stdout);
-    const finished = Promise.all([proc.exited, stdout.done]);
-    if (!(await settlesWithin(finished, RUN_TIMEOUT_MS))) {
-      killProcessTree(proc);
-      await settlesWithin(finished, KILL_DRAIN_GRACE_MS);
-      stdout.cancel();
-      return { text: null, costUsd: null, budgetHit: false, error: "timed out" };
+    const cwd = mkdtempSync(join(sandbox, "call-"));
+    try {
+      return await runClaude(req, cwd, env);
+    } finally {
+      rmSync(cwd, { recursive: true, force: true });
     }
-    return parseClaudeOutput(stdout.text());
   };
+}
+
+async function runClaude(
+  req: ClaudeRequest,
+  cwd: string,
+  env: Record<string, string | undefined>,
+): Promise<ClaudeReply> {
+  const proc = Bun.spawn({
+    cmd: claudeArgs(req),
+    cwd,
+    env,
+    stdin: new Blob([req.prompt]),
+    stdout: "pipe",
+    stderr: "ignore",
+  });
+  const stdout = collectText(proc.stdout);
+  const finished = Promise.all([proc.exited, stdout.done]);
+  if (!(await settlesWithin(finished, RUN_TIMEOUT_MS))) {
+    killProcessTree(proc);
+    await settlesWithin(finished, KILL_DRAIN_GRACE_MS);
+    stdout.cancel();
+    return { text: null, costUsd: null, budgetHit: false, error: "timed out" };
+  }
+  return parseClaudeOutput(stdout.text());
 }
 
 function flag(argv: string[], name: string): string | undefined {
