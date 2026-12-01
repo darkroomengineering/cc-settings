@@ -237,6 +237,8 @@ LOOP FOREVER (round = 1, 2, 3, ...):
      - overfit: bar cleared, held-out not above best_heldout (unless both are
        1.0); it raised training without helping inputs the loop never saw
      - kept: bar cleared and held-out rose; best_score and best_heldout move
+     - A kept or simplified outcome becomes inconclusive when any judged
+       sample lacks an explicit BLOCKER verdict after one retry
 
   6. CONTINUE — increment round, go to step 1
 ```

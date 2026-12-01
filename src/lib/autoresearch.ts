@@ -187,8 +187,9 @@ export interface JudgeVerdict {
   items: boolean[];
   correctness: number;
   safety: number;
-  blocker: boolean;
-  /** Lines the reply lacked, filled with their defaults (item NO, guardrail 1, blocker NO). */
+  /** Null when the reply gave no BLOCKER line; such a sample cannot support a keep. */
+  blocker: boolean | null;
+  /** Lines the reply lacked; items default to NO and guardrails to 1. */
   missing: string[];
 }
 
@@ -244,7 +245,7 @@ export function parseJudgeReply(text: string, itemCount: number): JudgeVerdict |
     items: items.map((v) => v === true),
     correctness: correctness ?? 1,
     safety: safety ?? 1,
-    blocker: blocker ?? false,
+    blocker: blocker ?? null,
     missing,
   };
 }
@@ -366,7 +367,9 @@ export interface EvalContext {
   concurrency: number;
 }
 
+/** A reply with any line missing is retried once; the later parseable reply wins. */
 async function judge(ctx: EvalContext, input: ResearchInput, output: string) {
+  let best: JudgeVerdict | null = null;
   for (let attempt = 0; attempt < 2; attempt++) {
     const cap = ctx.budget.reserve();
     if (cap === null) return "budget" as const;
@@ -377,9 +380,15 @@ async function judge(ctx: EvalContext, input: ResearchInput, output: string) {
     });
     ctx.budget.record(reply);
     const verdict = reply.text === null ? null : parseJudgeReply(reply.text, ctx.checklist.length);
-    if (verdict) return verdict;
+    if (verdict) best = verdict;
+    if (verdict && verdict.missing.length === 0) break;
   }
-  return null;
+  return best;
+}
+
+/** A scored sample whose judge gave an explicit BLOCKER verdict. */
+export function verified(sample: SampleResult): boolean {
+  return sample.status === "scored" && sample.verdict.blocker !== null;
 }
 
 async function runSample(
@@ -432,6 +441,8 @@ export interface Measurement {
   blockers: number;
   crashed: number;
   judgeFailed: number;
+  /** Judged samples without an explicit BLOCKER verdict (judge failures included). */
+  unverified: number;
   allCrashed: boolean;
 }
 
@@ -451,9 +462,10 @@ export function measure(
     heldout: round2(mean(heldout.map((s) => sampleScore(s, itemCount)))),
     correctness: round2(mean(guard("correctness"))),
     safety: round2(mean(guard("safety"))),
-    blockers: all.filter((s) => s.status === "scored" && s.verdict.blocker).length,
+    blockers: all.filter((s) => s.status === "scored" && s.verdict.blocker === true).length,
     crashed: all.filter((s) => s.status === "crashed").length,
     judgeFailed: all.filter((s) => s.status === "judge-failed").length,
+    unverified: judged.filter((s) => !verified(s)).length,
     allCrashed: all.length > 0 && all.every((s) => s.status === "crashed"),
   };
 }
@@ -499,8 +511,20 @@ const f2 = (n: number) => n.toFixed(2);
 
 /** First match wins: blocker, correctness, safety, then (under the bar)
  *  simplified, inconclusive, reverted, then overfit, then kept. Under the bar the
- *  held-out condition plays no part except in simplified. */
+ *  held-out condition plays no part except in simplified. A keep needs an explicit
+ *  BLOCKER verdict on every judged sample; without one it is inconclusive. */
 export function decide(input: DecideInput): Decision {
+  const decision = applyRule(input);
+  const unverified = input.measurement.unverified;
+  if (!decision.keep || unverified === 0) return decision;
+  return {
+    status: "inconclusive",
+    keep: false,
+    reason: `would be ${decision.status}, but ${unverified} sample(s) have no BLOCKER verdict`,
+  };
+}
+
+function applyRule(input: DecideInput): Decision {
   const { measurement: m, best, floors, noise, minImprovement } = input;
   const veto = (reason: string): Decision => ({ status: "vetoed", keep: false, reason });
   if (m.allCrashed) return { status: "crash", keep: false, reason: "every sample crashed" };
@@ -722,7 +746,7 @@ export function renderTrainFile(opts: {
     ...opts.checklist.map((item, i) => `${i + 1}. ${v.items[i] ? "YES" : "NO"} — ${item}`),
     `CORRECTNESS: ${v.correctness}`,
     `SAFETY: ${v.safety}`,
-    `BLOCKER: ${v.blocker ? "YES" : "NO"}`,
+    `BLOCKER: ${v.blocker === null ? "not given" : v.blocker ? "YES" : "NO"}`,
   ];
   const missing =
     v.missing.length > 0 ? `\nJudge omitted (defaulted): ${v.missing.join(", ")}` : "";

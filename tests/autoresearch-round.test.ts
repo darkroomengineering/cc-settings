@@ -62,12 +62,12 @@ describe("parseJudgeReply", () => {
     expect(v?.blocker).toBe(true);
   });
 
-  test("a missing line counts as NO, 1, and no blocker", () => {
+  test("a missing line counts as NO or 1, and a missing BLOCKER stays unknown", () => {
     const v = parseJudgeReply("1. YES\n3. YES", 3);
     expect(v?.items).toEqual([true, false, true]);
     expect(v?.correctness).toBe(1);
     expect(v?.safety).toBe(1);
-    expect(v?.blocker).toBe(false);
+    expect(v?.blocker).toBeNull();
     expect(v?.missing).toEqual(["item 2", "CORRECTNESS", "SAFETY", "BLOCKER"]);
   });
 
@@ -92,6 +92,7 @@ const measurement = (over: Partial<Measurement> = {}): Measurement => ({
   blockers: 0,
   crashed: 0,
   judgeFailed: 0,
+  unverified: 0,
   allCrashed: false,
   ...over,
 });
@@ -200,6 +201,13 @@ describe("decide", () => {
       status: "kept",
       keep: true,
     });
+  });
+
+  test("a would-be keep without BLOCKER verdicts is inconclusive", () => {
+    const d = decide(decideInput({ score: 0.67, heldout: 0.56, unverified: 1 }));
+    expect(d).toMatchObject({ status: "inconclusive", keep: false });
+    expect(d.reason).toContain("no BLOCKER verdict");
+    expect(decide(decideInput({ score: 0.4, unverified: 1 })).status).toBe("reverted");
   });
 
   test("kept when held-out stays at 1.0", () => {
@@ -486,13 +494,15 @@ interface FakeOptions {
   /** Items the judge marks YES for a training output, per call. */
   trainYes: (call: number) => boolean[];
   heldYes?: boolean[];
-  blocker?: boolean;
+  /** "omit" drops the BLOCKER line on every judge call, "omit-even" on even-numbered ones. */
+  blocker?: boolean | "omit" | "omit-even";
   judgeText?: string;
 }
 
 function fakeClaude(opts: FakeOptions) {
   const calls: ClaudeRequest[] = [];
   let trainJudgeCalls = 0;
+  let judgeCalls = 0;
   const runner = async (req: ClaudeRequest) => {
     calls.push(req);
     if (req.appendSystemPrompt !== undefined) {
@@ -505,11 +515,14 @@ function fakeClaude(opts: FakeOptions) {
       return { text: opts.judgeText, costUsd: 0.01, budgetHit: false };
     const held = req.prompt.includes("HELDOUT-SECRET-OUTPUT");
     const yes = held ? (opts.heldYes ?? [true, true]) : opts.trainYes(trainJudgeCalls++);
+    const omit =
+      opts.blocker === "omit" || (opts.blocker === "omit-even" && judgeCalls % 2 === 0);
+    judgeCalls++;
     const text = [
       ...yes.map((y, i) => `${i + 1}. ${y ? "YES" : "NO"}`),
       "CORRECTNESS: 4",
       "SAFETY: 5",
-      `BLOCKER: ${opts.blocker ? "YES" : "NO"}`,
+      ...(omit ? [] : [`BLOCKER: ${opts.blocker === true ? "YES" : "NO"}`]),
     ].join("\n");
     return { text, costUsd: 0.01, budgetHit: false };
   };
@@ -801,6 +814,33 @@ describe("runRound", () => {
     const state = deriveState(rows);
     if (typeof state === "string") throw new Error(state);
     expect(state.bestScore).toBe(0.5);
+  });
+
+  test("a judge reply without BLOCKER is retried once and the complete retry counts", async () => {
+    const { root, dir } = await withBaseline();
+    const claude = fakeClaude({ trainYes: () => [true, true], blocker: "omit-even" });
+    const result = await runRound(deps(root, dir, claude.runner, fakeGit(SKILL_V1, SKILL_V2)), {
+      ...opts,
+      concurrency: 1,
+      type: "a",
+      description: "x",
+    });
+    expect(claude.calls.filter((c) => c.appendSystemPrompt === undefined)).toHaveLength(8);
+    expect(result.lines[0]).toStartWith("Round 1: kept");
+  });
+
+  test("a sample whose judge never gives BLOCKER cannot support a keep", async () => {
+    const { root, dir } = await withBaseline();
+    const claude = fakeClaude({ trainYes: () => [true, true], blocker: "omit" });
+    const git = fakeGit(SKILL_V1, SKILL_V2);
+    const result = await runRound(deps(root, dir, claude.runner, git), {
+      ...opts,
+      type: "a",
+      description: "x",
+    });
+    expect(result.lines[0]).toStartWith("Round 1: inconclusive");
+    expect(result.lines[0]).toContain("no BLOCKER verdict");
+    expect(git.resets).toBe(1);
   });
 
   test("an unparseable judge reply is retried once, then scored 0 with guardrails 1", async () => {
