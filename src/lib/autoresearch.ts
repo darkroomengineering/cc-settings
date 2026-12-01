@@ -1053,6 +1053,22 @@ export async function runBaseline(
     if (budget.exhausted) {
       return { exitCode: 1, lines: [`Baseline not logged: ${budgetMessage(budget)}`] };
     }
+    const arms = [
+      ["training", train],
+      ["held-out", held],
+      ["second training", again],
+    ] as const;
+    for (const [name, arm] of arms) {
+      const unusable = arm.filter((sample) => !verified(sample)).length;
+      if (unusable > 0) {
+        return {
+          exitCode: 1,
+          lines: [
+            `Baseline not logged: ${unusable} of ${arm.length} ${name} sample(s) crashed or have no complete judgment (a BLOCKER verdict is required). Rerun baseline.`,
+          ],
+        };
+      }
+    }
     noise = round2(Math.abs(measure(train, [], items).score - measure(again, [], items).score));
     if (noise < minImprovement - EPS) break;
     if (attempt === 0) {
@@ -1065,9 +1081,6 @@ export async function runBaseline(
     break;
   }
   const m = measure(train, held, items);
-  if (m.allCrashed) return { exitCode: 1, lines: ["Baseline not logged: every sample crashed."] };
-  if (m.judgeFailed > 0) notes.push(`judge unparseable on ${m.judgeFailed} sample(s), scored 0`);
-  if (m.crashed > 0) notes.push(`${m.crashed} sample(s) crashed, scored 0`);
   const lines = [
     `Baseline score: ${f2(m.score)} (${(m.score * items).toFixed(1)}/${items} checklist items passing on average) · held-out ${f2(m.heldout)} · noise ${f2(noise)} · correctness ${f2(m.correctness)}/5 · safety ${f2(m.safety)}/5 · model ${model}`,
     ...notes.map((note) => `Note: ${note}`),

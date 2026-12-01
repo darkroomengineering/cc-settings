@@ -723,6 +723,41 @@ describe("runBaseline", () => {
     const rows = parseResults(readFileSync(join(dir, "results.tsv"), "utf8"));
     expect(rows[2]).toMatchObject({ round: 2, status: "rebaseline", commit: "f00dcafe" });
   });
+
+  test("fails without logging when every held-out sample crashes", async () => {
+    const { root, dir } = await setup();
+    const fake = fakeClaude({ trainYes: () => [true, false] });
+    const runner = async (req: ClaudeRequest) =>
+      req.prompt.startsWith("HELD")
+        ? { text: null, costUsd: 0.01, budgetHit: false, error: "boom" }
+        : fake.runner(req);
+    const result = await runBaseline(deps(root, dir, runner, fakeGit(SKILL_V1, SKILL_V1)), {
+      ...opts,
+      rebaseline: false,
+    });
+    expect(result.exitCode).toBe(1);
+    expect(result.lines[0]).toContain("2 of 2 held-out sample(s)");
+    expect(parseResults(readFileSync(join(dir, "results.tsv"), "utf8"))).toHaveLength(0);
+  });
+
+  test("fails without logging when the second training run crashes", async () => {
+    const { root, dir } = await setup();
+    const fake = fakeClaude({ trainYes: () => [true, false] });
+    let trainSamples = 0;
+    const runner = async (req: ClaudeRequest) => {
+      if (req.appendSystemPrompt !== undefined && !req.prompt.startsWith("HELD")) {
+        if (++trainSamples > 2) return { text: null, costUsd: 0.01, budgetHit: false };
+      }
+      return fake.runner(req);
+    };
+    const result = await runBaseline(deps(root, dir, runner, fakeGit(SKILL_V1, SKILL_V1)), {
+      ...opts,
+      rebaseline: false,
+    });
+    expect(result.exitCode).toBe(1);
+    expect(result.lines[0]).toContain("second training");
+    expect(parseResults(readFileSync(join(dir, "results.tsv"), "utf8"))).toHaveLength(0);
+  });
 });
 
 async function withBaseline(best: Partial<ResultRow> = {}) {
