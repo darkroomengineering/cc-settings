@@ -3035,6 +3035,16 @@ describe("TS safety-net — updates of main or master", () => {
       "git pu[Z-t]h origin +HEAD:main",
       "git c[!A-Z]mmit --no-verify -m x",
       "git st[!A]sh clear",
+      // A list can put git options in front of the subcommand.
+      "git {-p,stash} clear",
+      "git {--no-pager,commit} --no-verify -m x",
+      "git {-p,commit} -n -m x",
+      "git {-c,core.hooksPath=/dev/null} commit -m x",
+      "git {-c,core.hooksPath=/dev/null,commit} -m x",
+      "git {-p,config} core.hooksPath /dev/null",
+      "git {,-p,stash} clear",
+      // A reading keeps the environment of the command it came from.
+      "G='env HUSKY=0 git'; $G co?mit -m x",
     ]) {
       test(`block: ${cmd}`, () => expectBlock(cmd, feature));
     }
@@ -3047,6 +3057,9 @@ describe("TS safety-net — updates of main or master", () => {
       test(`ask: ${cmd}`, () => expectAsk(cmd, feature));
     }
     test("ask from a main checkout: git pu?h", () => expectAsk("git pu?h", onMain));
+    // A reading keeps the directory `env -C` moves the command into.
+    test("ask: a glob push through env -C into a main checkout", () =>
+      expectAsk(`G='env -C ${onMain.replaceAll("\\", "/")} git'; $G pu?h`, feature));
     for (const cmd of [
       "git l?g -n 5",
       "git pu?h origin fix/x",

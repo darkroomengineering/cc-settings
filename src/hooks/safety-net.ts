@@ -1220,7 +1220,7 @@ function literalForms(c: Command): Command[] {
     // more often than a command, and git or rm alone does nothing.
     if (form.args.length === 0) continue;
     for (const name of globNames(form.typed, GLOB_COMMANDS)) {
-      forms.push(reparse([name, ...form.args], c));
+      forms.push(reparse([name, ...form.args], form));
     }
   }
   return forms;
@@ -1241,39 +1241,47 @@ const GUARDED_GIT_SUBCOMMANDS = [
   "subtree",
 ];
 
-// The words a git subcommand written as a glob or a `{a,b}` list may become,
-// one list for each guarded subcommand it may be. The shell matches a glob
-// against file names, so `git pu?h` runs push beside a file named `push`.
-function subcommandWords(word: string): string[][] {
+// The arguments a git command may run with when the word in its subcommand
+// position is a glob or a `{a,b}` list: one list for each guarded subcommand
+// it may be. The words a list makes all go in, and the subcommand is found
+// again among them, since a list can put options in front of it
+// (`git {-p,stash} clear`). The shell matches a glob against file names, so
+// `git pu?h` runs push beside a file named `push`.
+function globSubcommandReadings(args: string[]): string[][] {
+  const at = readGitGlobals(args).sub;
+  const word = args[at] ?? "";
   if (!/[?*[{]/.test(word)) return [];
+  const put = (words: string[], from: string[], i: number): string[] => [
+    ...from.slice(0, i),
+    ...words,
+    ...from.slice(i + 1),
+  ];
   const braced = braceExpand(word);
-  if (braced === null) return GUARDED_GIT_SUBCOMMANDS.map((name) => [name]);
+  if (braced === null) return GUARDED_GIT_SUBCOMMANDS.map((name) => put([name], args, at));
   // bash drops an empty word a list makes: `git {,push}` runs push.
-  const [first = "", ...more] = braced.filter(Boolean);
-  const names = /[?*[]/.test(first)
-    ? globNames(first, GUARDED_GIT_SUBCOMMANDS)
-    : first !== word && GUARDED_GIT_SUBCOMMANDS.includes(first)
-      ? [first]
-      : [];
-  return names.map((name) => [name, ...more]);
+  const spliced = put(braced.filter(Boolean), args, at);
+  const sub = readGitGlobals(spliced).sub;
+  const subWord = spliced[sub] ?? "";
+  if (/[?*[]/.test(subWord)) {
+    return globNames(subWord, GUARDED_GIT_SUBCOMMANDS).map((name) => put([name], spliced, sub));
+  }
+  return spliced.join("\0") === args.join("\0") ? [] : [spliced];
 }
 
 // Every command a stage may run: each form of its command word, each again
 // with a leading `=` removed, since zsh runs `=git` as the path of git, and
 // each git command again with a subcommand written as a glob or a brace list
-// read as each guarded subcommand it may be (`git pu?h`).
+// read as each guarded subcommand it may be (`git pu?h`). A reading keeps the
+// environment, directory and xargs state of the form it comes from.
 function stageForms(c: Command, ctx: ShellCtx, seg: ShellSegment): Command[] {
   const forms = commandForms(c, ctx, seg);
   for (const form of [...forms]) {
-    if (/^=./.test(form.typed)) forms.push(reparse([form.typed.slice(1), ...form.args], c));
+    if (/^=./.test(form.typed)) forms.push(reparse([form.typed.slice(1), ...form.args], form));
   }
   for (const form of [...forms]) {
     if (form.word !== "git") continue;
-    const at = readGitGlobals(form.args).sub;
-    for (const words of subcommandWords(form.args[at] ?? "")) {
-      const args = [...form.args.slice(0, at), ...words, ...form.args.slice(at + 1)];
-      forms.push(reparse(["git", ...args], c));
-    }
+    for (const args of globSubcommandReadings(form.args))
+      forms.push(reparse(["git", ...args], form));
   }
   return forms;
 }
