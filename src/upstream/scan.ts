@@ -8,9 +8,10 @@
 //         package): entries dated after appChangelogLastScan count as drift.
 //         `--codex-app-entries` prints them verbatim for /cc sync to triage.
 //       - GitHub, for every outside project in upstream/sources.json: commits
-//         on its default branch after lastReviewed.commit (or from the start
-//         of lastReviewed.date when that commit is not in the page) and
-//         releases from that date on count as drift. `--sources [owner/name
+//         on its default branch after lastReviewed.commit (the compare API;
+//         a date query from the start of lastReviewed.date when there is no
+//         commit or GitHub no longer has it) and releases from that date on
+//         count as drift. `--sources [owner/name
 //         ...]` prints capped release notes and commit subjects for /cc sync
 //         to triage. It uses `gh api`
 //         when gh is installed and signed in, else unauthenticated fetch
@@ -272,38 +273,97 @@ export interface SourceRelease {
   body: string;
 }
 
-export interface SourceDrift {
+const GithubCompare = z.looseObject({
+  status: z.enum(["ahead", "behind", "diverged", "identical"]),
+  ahead_by: z.number(),
+  commits: z.array(GithubCommit),
+  merge_base_commit: z.looseObject({ sha: z.string() }),
+});
+
+export interface CommitDrift {
+  // Newest first; at most one page.
   commits: SourceCommit[];
-  releases: SourceRelease[];
-  // A response filled a whole page with new items, so there may be more.
+  commitCount: number;
+  // commitCount is a lower bound: the date query filled a whole page.
   moreCommits: boolean;
+  // Default-branch head the scan saw, when the responses name it.
+  head: string | null;
+  // Set when the reviewed commit is no longer on the default branch.
+  rewritten: string | null;
+}
+
+export interface ReleaseDrift {
+  releases: SourceRelease[];
+  // The releases response filled a whole page with new items, so there may be more.
   moreReleases: boolean;
 }
 
-// Pure: turns the GitHub commits (newest first, from the start of the review
-// day) and releases responses into what changed since the last review. The
-// review day counts as new unless the reviewed commit is in the list, so a
-// commit pushed later that day is never missed; over-reporting that day is the
-// accepted cost. Throws on a response that is not the expected shape; the
-// caller reports it as unknown.
-export function summarizeSourceDrift(
+export type SourceDrift = CommitDrift & ReleaseDrift;
+
+function toSourceCommit(c: z.infer<typeof GithubCommit>): SourceCommit {
+  return {
+    date: (c.commit.committer?.date ?? "").slice(0, 10),
+    sha: c.sha,
+    subject: c.commit.message.split("\n")[0] ?? "",
+  };
+}
+
+// Pure: the compare response for `<lastReviewed.commit>...HEAD` lists the
+// oldest page of new commits, so `newestJson` (the default branch's newest
+// commits) supplies the head and the subjects to show when the range is
+// longer than that page. A `behind` or `diverged` status means upstream
+// rewrote history past the reviewed commit. Throws on an unexpected shape.
+export function commitDriftFromCompare(compareJson: unknown, newestJson?: unknown): CommitDrift {
+  const compare = GithubCompare.parse(compareJson);
+  const newest =
+    newestJson === undefined
+      ? [...compare.commits].reverse()
+      : z.array(GithubCommit).parse(newestJson);
+  const commits = newest.slice(0, compare.ahead_by).map(toSourceCommit);
+  const rewritten =
+    compare.status === "behind" || compare.status === "diverged"
+      ? `history rewritten upstream (compare status ${compare.status}): the reviewed commit is not on the default branch`
+      : null;
+  return {
+    commits,
+    commitCount: compare.ahead_by,
+    moreCommits: false,
+    head: newest[0]?.sha ?? compare.merge_base_commit.sha,
+    rewritten,
+  };
+}
+
+// Pure: fallback for a source with no reviewed commit, or one whose commit
+// GitHub no longer knows. The list is the default branch from the start of
+// the review day, newest first. The review day counts as new unless the
+// reviewed commit is in the list, so a commit pushed later that day is never
+// missed; over-reporting that day is the accepted cost.
+export function commitDriftFromList(
   lastReviewed: Source["lastReviewed"],
-  commitsJson: unknown,
+  listJson: unknown,
+): CommitDrift {
+  const raw = z.array(GithubCommit).parse(listJson);
+  const reviewedAt = lastReviewed.commit ? raw.findIndex((c) => c.sha === lastReviewed.commit) : -1;
+  const commits = (reviewedAt >= 0 ? raw.slice(0, reviewedAt) : raw)
+    .map(toSourceCommit)
+    .filter((c) => c.date >= lastReviewed.date);
+  return {
+    commits,
+    commitCount: commits.length,
+    moreCommits: raw.length >= SOURCE_PAGE_SIZE && commits.length === raw.length,
+    head: raw[0]?.sha ?? null,
+    rewritten: null,
+  };
+}
+
+// Pure: releases published since the last review, oldest first. Throws on an
+// unexpected shape.
+export function releaseDrift(
+  lastReviewed: Source["lastReviewed"],
   releasesJson: unknown,
-): SourceDrift {
+): ReleaseDrift {
   const since = lastReviewed.date;
-  const rawCommits = z.array(GithubCommit).parse(commitsJson);
   const rawReleases = z.array(GithubRelease).parse(releasesJson);
-  const reviewedAt = lastReviewed.commit
-    ? rawCommits.findIndex((c) => c.sha === lastReviewed.commit)
-    : -1;
-  const commits = (reviewedAt >= 0 ? rawCommits.slice(0, reviewedAt) : rawCommits)
-    .map((c) => ({
-      date: (c.commit.committer?.date ?? "").slice(0, 10),
-      sha: c.sha,
-      subject: c.commit.message.split("\n")[0] ?? "",
-    }))
-    .filter((c) => c.date >= since);
   // Oldest first; the full ISO timestamp orders releases published the same day.
   const releases = rawReleases
     .flatMap((r) =>
@@ -319,15 +379,13 @@ export function summarizeSourceDrift(
       body: r.body?.trim() ?? "",
     }));
   return {
-    commits,
     releases,
-    moreCommits: rawCommits.length >= SOURCE_PAGE_SIZE && commits.length === rawCommits.length,
     moreReleases: rawReleases.length >= SOURCE_PAGE_SIZE && releases.length === rawReleases.length,
   };
 }
 
 export function hasSourceDrift(drift: SourceDrift): boolean {
-  return drift.commits.length > 0 || drift.releases.length > 0;
+  return drift.commitCount > 0 || drift.releases.length > 0 || drift.rewritten !== null;
 }
 
 function countOf(n: number, more: boolean, noun: string): string {
@@ -338,8 +396,9 @@ function countOf(n: number, more: boolean, noun: string): string {
 // that, only the newest, so a monorepo that tags every package stays on one line.
 export function formatSourceDrift(source: Source, drift: SourceDrift): string {
   const parts: string[] = [];
-  if (drift.commits.length) {
-    parts.push(countOf(drift.commits.length, drift.moreCommits, "new commit"));
+  if (drift.rewritten) parts.push("history rewritten");
+  if (drift.commitCount) {
+    parts.push(countOf(drift.commitCount, drift.moreCommits, "new commit"));
   }
   const tags = drift.releases.map((r) => r.tag);
   if (tags.length > 3 || drift.moreReleases) {
@@ -357,6 +416,15 @@ type SourceCheck =
   | { status: "unknown"; source: Source; reason: string };
 
 type GithubGet = (path: string) => Promise<unknown>;
+
+class GithubError extends Error {
+  constructor(
+    message: string,
+    readonly status: number | null,
+  ) {
+    super(message);
+  }
+}
 
 function errorReason(err: unknown): string {
   const text = err instanceof Error ? err.message : String(err);
@@ -388,7 +456,10 @@ async function ghApiGet(path: string): Promise<unknown> {
     new Response(proc.stderr).text(),
     proc.exited,
   ]);
-  if (code !== 0) throw new Error(err.trim() || `gh api exited ${code}`);
+  if (code !== 0) {
+    const status = err.match(/HTTP (\d{3})/)?.[1];
+    throw new GithubError(err.trim() || `gh api exited ${code}`, status ? Number(status) : null);
+  }
   return JSON.parse(out);
 }
 
@@ -405,21 +476,47 @@ async function fetchGet(path: string): Promise<unknown> {
   });
   if (!res.ok) {
     const limited = res.headers.get("x-ratelimit-remaining") === "0";
-    throw new Error(`HTTP ${res.status}${limited ? ", rate limited" : ""}`);
+    throw new GithubError(`HTTP ${res.status}${limited ? ", rate limited" : ""}`, res.status);
   }
   return res.json();
 }
 
+// The compare API counts every commit since the reviewed one, including a
+// fast-forward to commits dated before the review, which a date query misses.
+// A 404 means GitHub no longer has that commit (force-pushed history), so the
+// date query is the fallback.
+async function fetchCommitDrift(source: Source, get: GithubGet): Promise<CommitDrift> {
+  const { repo, lastReviewed } = source;
+  const newestPath = `repos/${repo}/commits?per_page=${SOURCE_PAGE_SIZE}`;
+  if (lastReviewed.commit) {
+    try {
+      const compare = await get(
+        `repos/${repo}/compare/${lastReviewed.commit}...HEAD?per_page=${SOURCE_PAGE_SIZE}`,
+      );
+      const { commits, ahead_by } = GithubCompare.parse(compare);
+      const newest = commits.length < ahead_by ? await get(newestPath) : undefined;
+      return commitDriftFromCompare(compare, newest);
+    } catch (err) {
+      if (!(err instanceof GithubError && err.status === 404)) throw err;
+    }
+  }
+  return commitDriftFromList(
+    lastReviewed,
+    await get(`${newestPath}&since=${lastReviewed.date}T00:00:00Z`),
+  );
+}
+
 async function checkSource(source: Source, get: GithubGet): Promise<SourceCheck> {
-  const { lastReviewed } = source;
   try {
     const [commits, releases] = await Promise.all([
-      get(
-        `repos/${source.repo}/commits?since=${lastReviewed.date}T00:00:00Z&per_page=${SOURCE_PAGE_SIZE}`,
-      ),
+      fetchCommitDrift(source, get),
       get(`repos/${source.repo}/releases?per_page=${SOURCE_PAGE_SIZE}`),
     ]);
-    return { status: "ok", source, drift: summarizeSourceDrift(lastReviewed, commits, releases) };
+    return {
+      status: "ok",
+      source,
+      drift: { ...commits, ...releaseDrift(source.lastReviewed, releases) },
+    };
   } catch (err) {
     return { status: "unknown", source, reason: errorReason(err) };
   }
@@ -459,14 +556,14 @@ export function formatSourceDetails(source: Source, drift: SourceDrift): string[
       lines.push(r.body);
     }
   }
-  if (drift.commits.length) {
+  if (drift.rewritten) lines.push(`--- ${drift.rewritten}`);
+  if (drift.commitCount) {
+    const shown = drift.commits.slice(0, DETAIL_COMMITS);
     lines.push(
-      `--- ${countOf(drift.commits.length, drift.moreCommits, "commit")} on the default branch since ${date}, newest first`,
-      ...drift.commits
-        .slice(0, DETAIL_COMMITS)
-        .map((c) => `  ${c.date} ${c.sha.slice(0, 7)} ${c.subject}`),
+      `--- ${countOf(drift.commitCount, drift.moreCommits, "commit")} on the default branch since the last review, newest first`,
+      ...shown.map((c) => `  ${c.date} ${c.sha.slice(0, 7)} ${c.subject}`),
     );
-    const rest = drift.commits.length - DETAIL_COMMITS;
+    const rest = drift.commitCount - shown.length;
     if (rest > 0) lines.push(`  (${rest}${drift.moreCommits ? "+" : ""} more)`);
   }
   return lines;

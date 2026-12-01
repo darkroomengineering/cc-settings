@@ -5,16 +5,19 @@ import { describe, expect, test } from "bun:test";
 import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import {
+  commitDriftFromCompare,
+  commitDriftFromList,
   DETAIL_BODY_CHARS,
   DETAIL_COMMITS,
   DETAIL_RELEASE_BODIES,
   formatSourceDetails,
   formatSourceDrift,
   hasSourceDrift,
+  releaseDrift,
   SOURCE_PAGE_SIZE,
   type Source,
+  type SourceDrift,
   SourcesFile,
-  summarizeSourceDrift,
 } from "../src/upstream/scan.ts";
 
 const REPO = resolve(import.meta.dir, "..");
@@ -53,6 +56,18 @@ describe("upstream/sources.json", () => {
 
 const REVIEW_DAY = { date: "2026-11-01" };
 
+// The date-query path: the commits list plus releases.
+function summarize(
+  lastReviewed: Source["lastReviewed"],
+  commitsJson: unknown,
+  releasesJson: unknown,
+): SourceDrift {
+  return {
+    ...commitDriftFromList(lastReviewed, commitsJson),
+    ...releaseDrift(lastReviewed, releasesJson),
+  };
+}
+
 const source: Source = {
   repo: "owner/name",
   kind: "idea",
@@ -78,9 +93,74 @@ function release(tag: string, publishedAt: string | null, extra: Record<string, 
   };
 }
 
-describe("summarizeSourceDrift", () => {
+describe("commitDriftFromCompare", () => {
+  function compare(status: string, aheadBy: number, commitsOldestFirst: unknown[], base = sha(0)) {
+    return {
+      status,
+      ahead_by: aheadBy,
+      behind_by: 0,
+      total_commits: aheadBy,
+      commits: commitsOldestFirst,
+      merge_base_commit: { sha: base },
+    };
+  }
+
+  test("counts a fast-forward to commits dated before the review", () => {
+    const drift = commitDriftFromCompare(
+      compare("ahead", 2, [
+        commit(sha(1), "2026-10-20", "authored before the review, merged after"),
+        commit(sha(2), "2026-10-25", "also older than the review day"),
+      ]),
+    );
+    expect(drift.commitCount).toBe(2);
+    expect(drift.commits.map((c) => c.sha)).toEqual([sha(2), sha(1)]);
+    expect(drift.head).toBe(sha(2));
+    expect(drift.rewritten).toBeNull();
+  });
+
+  test("identical means no new commits and the head is the reviewed commit", () => {
+    const drift = commitDriftFromCompare(compare("identical", 0, [], sha(7)));
+    expect(drift.commitCount).toBe(0);
+    expect(drift.head).toBe(sha(7));
+  });
+
+  test("a range longer than the compare page takes the head and subjects from the newest page", () => {
+    const oldestPage = Array.from({ length: 3 }, (_, i) =>
+      commit(sha(i + 1), "2026-11-02", `old ${i}`),
+    );
+    const newestPage = [
+      commit(sha(900), "2026-11-30", "newest"),
+      commit(sha(899), "2026-11-29", "next"),
+    ];
+    const drift = commitDriftFromCompare(compare("ahead", 250, oldestPage), newestPage);
+    expect(drift.commitCount).toBe(250);
+    expect(drift.moreCommits).toBe(false);
+    expect(drift.head).toBe(sha(900));
+    expect(drift.commits[0]?.subject).toBe("newest");
+  });
+
+  for (const status of ["diverged", "behind"]) {
+    test(`${status} reports rewritten history as a change`, () => {
+      const drift = {
+        ...commitDriftFromCompare(compare(status, 0, [], sha(3))),
+        ...releaseDrift(REVIEW_DAY, []),
+      };
+      expect(drift.rewritten).toContain(`compare status ${status}`);
+      expect(hasSourceDrift(drift)).toBe(true);
+      expect(formatSourceDrift(source, drift)).toBe(
+        "owner/name: history rewritten since 2026-11-01",
+      );
+    });
+  }
+
+  test("throws on a response that is not a compare", () => {
+    expect(() => commitDriftFromCompare({ message: "Not Found" })).toThrow();
+  });
+});
+
+describe("date-query fallback and releases", () => {
   test("without a review commit, the review day counts as new", () => {
-    const drift = summarizeSourceDrift(
+    const drift = summarize(
       REVIEW_DAY,
       [
         commit(sha(2), "2026-11-05", "feat: second\n\nbody text"),
@@ -108,7 +188,7 @@ describe("summarizeSourceDrift", () => {
   });
 
   test("when the review commit is mid-list, only the commits before it are new", () => {
-    const drift = summarizeSourceDrift(
+    const drift = summarize(
       { date: "2026-11-01", commit: sha(2) },
       [
         commit(sha(4), "2026-11-03", "after the review"),
@@ -125,7 +205,7 @@ describe("summarizeSourceDrift", () => {
   });
 
   test("a review commit absent from the list falls back to the date", () => {
-    const drift = summarizeSourceDrift(
+    const drift = summarize(
       { date: "2026-11-01", commit: sha(99) },
       [commit(sha(1), "2026-11-01", "same day"), commit(sha(0), "2026-10-31", "old")],
       [],
@@ -134,7 +214,7 @@ describe("summarizeSourceDrift", () => {
   });
 
   test("orders releases oldest first by full timestamp", () => {
-    const drift = summarizeSourceDrift(
+    const drift = summarize(
       REVIEW_DAY,
       [],
       [
@@ -147,7 +227,7 @@ describe("summarizeSourceDrift", () => {
   });
 
   test("nothing since the review is no drift", () => {
-    const drift = summarizeSourceDrift(
+    const drift = summarize(
       { date: "2026-11-01", commit: sha(1) },
       [commit(sha(1), "2026-11-01", "the reviewed head")],
       [release("v1.0.0", "2026-10-31T23:59:59Z")],
@@ -159,7 +239,7 @@ describe("summarizeSourceDrift", () => {
     const page = Array.from({ length: SOURCE_PAGE_SIZE }, (_, i) =>
       commit(sha(i), "2026-11-20", `commit ${i}`),
     );
-    const drift = summarizeSourceDrift(REVIEW_DAY, page, []);
+    const drift = summarize(REVIEW_DAY, page, []);
     expect(drift.moreCommits).toBe(true);
     expect(formatSourceDrift(source, drift)).toBe(
       `owner/name: ${SOURCE_PAGE_SIZE}+ new commits since 2026-11-01`,
@@ -167,14 +247,14 @@ describe("summarizeSourceDrift", () => {
   });
 
   test("throws on a response that is not a list, such as a GitHub error body", () => {
-    expect(() => summarizeSourceDrift(REVIEW_DAY, { message: "Not Found" }, [])).toThrow();
-    expect(() => summarizeSourceDrift(REVIEW_DAY, [], { message: "rate limited" })).toThrow();
+    expect(() => summarize(REVIEW_DAY, { message: "Not Found" }, [])).toThrow();
+    expect(() => summarize(REVIEW_DAY, [], { message: "rate limited" })).toThrow();
   });
 });
 
 describe("formatSourceDrift", () => {
   test("lists up to three release tags", () => {
-    const drift = summarizeSourceDrift(
+    const drift = summarize(
       REVIEW_DAY,
       [commit(sha(1), "2026-11-02", "one")],
       [release("v1.1.0", "2026-11-02T00:00:00Z"), release("v1.2.0", "2026-11-03T00:00:00Z")],
@@ -188,7 +268,7 @@ describe("formatSourceDrift", () => {
     const releases = ["v1", "v2", "v3", "v4"].map((tag, i) =>
       release(tag, `2026-11-0${i + 2}T00:00:00Z`),
     );
-    const drift = summarizeSourceDrift(REVIEW_DAY, [], releases);
+    const drift = summarize(REVIEW_DAY, [], releases);
     expect(formatSourceDrift(source, drift)).toBe(
       "owner/name: 4 releases (newest v4) since 2026-11-01",
     );
@@ -205,10 +285,7 @@ describe("formatSourceDetails", () => {
   const commits = Array.from({ length: DETAIL_COMMITS + 5 }, (_, i) =>
     commit(sha(i), "2026-11-20", `commit ${i}`),
   );
-  const text = formatSourceDetails(
-    source,
-    summarizeSourceDrift(REVIEW_DAY, commits, releases),
-  ).join("\n");
+  const text = formatSourceDetails(source, summarize(REVIEW_DAY, commits, releases)).join("\n");
 
   test("bodies only for the newest releases; older ones as tags on one line", () => {
     expect(text).toContain("--- 2 older releases: v0, v1\n");
