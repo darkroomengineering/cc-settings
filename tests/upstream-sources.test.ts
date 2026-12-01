@@ -18,6 +18,7 @@ import {
   type Source,
   type SourceDrift,
   SourcesFile,
+  safeReleaseUrl,
 } from "../src/upstream/scan.ts";
 
 const REPO = resolve(import.meta.dir, "..");
@@ -64,7 +65,7 @@ function summarize(
 ): SourceDrift {
   return {
     ...commitDriftFromList(lastReviewed, commitsJson),
-    ...releaseDrift(lastReviewed, releasesJson),
+    ...releaseDrift("owner/name", lastReviewed, releasesJson),
   };
 }
 
@@ -143,7 +144,7 @@ describe("commitDriftFromCompare", () => {
     test(`${status} reports rewritten history as a change`, () => {
       const drift = {
         ...commitDriftFromCompare(compare(status, 0, [], sha(3))),
-        ...releaseDrift(REVIEW_DAY, []),
+        ...releaseDrift("owner/name", REVIEW_DAY, []),
       };
       expect(drift.rewritten).toContain(`compare status ${status}`);
       expect(hasSourceDrift(drift)).toBe(true);
@@ -179,8 +180,8 @@ describe("date-query fallback and releases", () => {
       { date: "2026-11-01", sha: sha(1), subject: "chore: later on the review day" },
     ]);
     expect(drift.releases).toEqual([
-      { date: "2026-11-01", tag: "v1.9.1", name: "v1.9.1", body: "" },
-      { date: "2026-11-04", tag: "v2.0.0", name: "Two", body: "notes" },
+      { date: "2026-11-01", tag: "v1.9.1", name: "v1.9.1", body: "", url: null },
+      { date: "2026-11-04", tag: "v2.0.0", name: "Two", body: "notes", url: null },
     ]);
     expect(drift.moreCommits).toBe(false);
     expect(drift.moreReleases).toBe(false);
@@ -275,11 +276,39 @@ describe("formatSourceDrift", () => {
   });
 });
 
+describe("safeReleaseUrl", () => {
+  test("keeps a release URL on the repo's releases path, including an encoded tag", () => {
+    const url = "https://github.com/millionco/react-doctor/releases/tag/react-doctor%400.9.23";
+    expect(safeReleaseUrl("millionco/react-doctor", url)).toBe(url);
+    expect(safeReleaseUrl("Owner/Name", "https://github.com/owner/name/releases/tag/v1")).toBe(
+      "https://github.com/owner/name/releases/tag/v1",
+    );
+  });
+
+  test("drops a URL off the repo, with shell characters, or missing", () => {
+    expect(
+      safeReleaseUrl("owner/name", "https://evil.example/owner/name/releases/tag/v1"),
+    ).toBeNull();
+    expect(
+      safeReleaseUrl("owner/name", "https://github.com/other/repo/releases/tag/v1"),
+    ).toBeNull();
+    expect(
+      safeReleaseUrl("owner/name", "https://github.com/owner/name/releases/tag/v1 && rm"),
+    ).toBeNull();
+    expect(
+      safeReleaseUrl("owner/name", "https://github.com/owner/name/releases/tag/`id`"),
+    ).toBeNull();
+    expect(safeReleaseUrl("owner/name", null)).toBeNull();
+    expect(safeReleaseUrl("owner/name", undefined)).toBeNull();
+  });
+});
+
 describe("formatSourceDetails", () => {
   const releaseCount = DETAIL_RELEASE_BODIES + 2;
   const releases = Array.from({ length: releaseCount }, (_, i) =>
     release(`v${i}`, `2026-11-${String(i + 2).padStart(2, "0")}T00:00:00Z`, {
       body: i === releaseCount - 1 ? "x".repeat(DETAIL_BODY_CHARS + 10) : `notes ${i}`,
+      html_url: `https://github.com/owner/name/releases/tag/v${i}`,
     }),
   );
   const commits = Array.from({ length: DETAIL_COMMITS + 5 }, (_, i) =>
@@ -294,11 +323,22 @@ describe("formatSourceDetails", () => {
     expect(text).toContain("notes 2");
   });
 
-  test("truncates a long body and names the command for the rest", () => {
+  test("truncates a long body and links the release page for the rest", () => {
     expect(text).toContain(
-      `${"x".repeat(DETAIL_BODY_CHARS)}… (truncated; gh release view v${releaseCount - 1} -R owner/name)`,
+      `${"x".repeat(DETAIL_BODY_CHARS)}… (truncated; full notes: https://github.com/owner/name/releases/tag/v${releaseCount - 1})`,
     );
     expect(text).not.toContain("x".repeat(DETAIL_BODY_CHARS + 1));
+    expect(text).not.toContain("gh release view");
+  });
+
+  test("a truncated body with an unsafe release URL prints no link", () => {
+    const hostile = release("v9", "2026-11-10T00:00:00Z", {
+      body: "y".repeat(DETAIL_BODY_CHARS + 1),
+      html_url: "https://github.com/owner/name/releases/tag/v9;$(touch pwned)",
+    });
+    const out = formatSourceDetails(source, summarize(REVIEW_DAY, [], [hostile])).join("\n");
+    expect(out).toContain(`${"y".repeat(DETAIL_BODY_CHARS)}… (truncated)`);
+    expect(out).not.toContain("pwned");
   });
 
   test("caps commit subjects and counts the rest", () => {

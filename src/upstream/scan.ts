@@ -258,6 +258,7 @@ const GithubRelease = z.looseObject({
   body: z.string().nullable(),
   draft: z.boolean(),
   published_at: z.string().nullable(),
+  html_url: z.string().nullable().optional(),
 });
 
 export interface SourceCommit {
@@ -271,6 +272,19 @@ export interface SourceRelease {
   tag: string;
   name: string;
   body: string;
+  // The release page, or null when GitHub's html_url is not a plain URL on
+  // this repo's releases path.
+  url: string | null;
+}
+
+// The tag in a release URL is chosen upstream, so a URL is printed only when it
+// is on this repo's releases path and holds no character a shell or terminal
+// treats specially; GitHub percent-encodes the rest.
+export function safeReleaseUrl(repo: string, url: string | null | undefined): string | null {
+  if (!url) return null;
+  const prefix = `https://github.com/${repo}/releases/`.toLowerCase();
+  if (!url.toLowerCase().startsWith(prefix)) return null;
+  return /^[A-Za-z0-9._~%/:@+-]+$/.test(url) ? url : null;
 }
 
 const GithubCompare = z.looseObject({
@@ -359,6 +373,7 @@ export function commitDriftFromList(
 // Pure: releases published since the last review, oldest first. Throws on an
 // unexpected shape.
 export function releaseDrift(
+  repo: string,
   lastReviewed: Source["lastReviewed"],
   releasesJson: unknown,
 ): ReleaseDrift {
@@ -377,6 +392,7 @@ export function releaseDrift(
       tag: r.tag_name,
       name: r.name?.trim() || r.tag_name,
       body: r.body?.trim() ?? "",
+      url: safeReleaseUrl(repo, r.html_url),
     }));
   return {
     releases,
@@ -515,7 +531,7 @@ async function checkSource(source: Source, get: GithubGet): Promise<SourceCheck>
     return {
       status: "ok",
       source,
-      drift: { ...commits, ...releaseDrift(source.lastReviewed, releases) },
+      drift: { ...commits, ...releaseDrift(source.repo, source.lastReviewed, releases) },
     };
   } catch (err) {
     return { status: "unknown", source, reason: errorReason(err) };
@@ -528,7 +544,7 @@ async function checkSources(sources: Source[]): Promise<SourceCheck[]> {
 }
 
 // Caps that keep the whole `--sources` report readable in one pass; the
-// truncation notes name the command that prints the rest.
+// truncation notes link to the rest.
 export const DETAIL_RELEASE_BODIES = 5;
 export const DETAIL_BODY_CHARS = 1500;
 export const DETAIL_COMMITS = 30;
@@ -550,7 +566,7 @@ export function formatSourceDetails(source: Source, drift: SourceDrift): string[
     lines.push(`--- release ${r.tag} (${r.date})${r.name === r.tag ? "" : ` ${r.name}`}`);
     if (r.body.length > DETAIL_BODY_CHARS) {
       lines.push(
-        `${r.body.slice(0, DETAIL_BODY_CHARS)}… (truncated; gh release view ${r.tag} -R ${source.repo})`,
+        `${r.body.slice(0, DETAIL_BODY_CHARS)}… (truncated${r.url ? `; full notes: ${r.url}` : ""})`,
       );
     } else if (r.body) {
       lines.push(r.body);
