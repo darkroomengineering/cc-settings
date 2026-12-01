@@ -91,11 +91,13 @@ let allowedChecks = new Set<string>();
 let plainRmInvocation = false;
 const pendingForceChecks = new Map<string, { reason: string; cmd: string }>();
 
-// A forced push is known by its git arguments alone: the text rule reads it from
-// the line or from a reading rebuilt from it, and the push rule clears it from
-// the parsed command, so both must name it the same way.
-function forceCheckKey(args: string[]): string {
-  return JSON.stringify(args);
+// A forced push is known by the segment it was typed in and its git arguments:
+// the text rule reads it from the segment or from a reading rebuilt from it, and
+// the push rule clears it from that segment's parsed command. The segment keeps
+// a proven-safe push from clearing the same push read inside a wrapper the
+// parser does not unwrap (`watch '... git push --force ...'; git push --force`).
+function forceCheckKey(segment: string, args: string[]): string {
+  return JSON.stringify([segment, args]);
 }
 
 function block(reason: string, cmd?: string): never;
@@ -576,7 +578,7 @@ function looksLikePathspec(token: string): boolean {
   return /\.[a-zA-Z0-9]{1,10}$/.test(lastSegment);
 }
 
-function analyzeGitAfterVerb(afterVerb: string, cmd: string): void {
+function analyzeGitAfterVerb(afterVerb: string, cmd: string, segment: string): void {
   const afterGlobal = stripGitGlobalOpts(afterVerb.trimStart());
   if (!afterGlobal) return;
 
@@ -657,7 +659,7 @@ function analyzeGitAfterVerb(afterVerb: string, cmd: string): void {
         const reason = `git ${sub} --force can overwrite remote history`;
         block(reason, cmd, sub === "push" ? "git-force-push" : undefined);
         const stage = splitPipes(`git ${afterVerb}`)[0] ?? "";
-        pendingForceChecks.set(forceCheckKey(parseCommand(stage).args), { reason, cmd });
+        pendingForceChecks.set(forceCheckKey(segment, parseCommand(stage).args), { reason, cmd });
       };
       if (/(^|\s)--force(\s|$)/.test(padded)) forceBlock();
       // Bundled short flags: `-uf`, `-fu`, etc. all include a force flag
@@ -774,7 +776,7 @@ function checkGhApiRepoDelete(cmd: string): void {
 
 const MAX_GIT_WORDS = 256;
 
-function checkGitDestructive(cmd: string): void {
+function checkGitDestructive(cmd: string, segment: string): void {
   // Evaluate EVERY 'git' occurrence in the string, not just the first —
   // `cmd.match(/git\s+(.*)/)` (no /g, and `.` doesn't cross newlines without
   // /s) only ever inspected the first invocation, letting a second
@@ -788,7 +790,7 @@ function checkGitDestructive(cmd: string): void {
     // the square of their number. Past the cap the rest goes unread: block.
     if (++seen > MAX_GIT_WORDS) block("git appears too many times in one command to analyze", cmd);
     const afterVerb = cmd.slice(m.index + m[0].length);
-    analyzeGitAfterVerb(afterVerb, cmd);
+    analyzeGitAfterVerb(afterVerb, cmd, segment);
   }
 }
 
@@ -2375,7 +2377,8 @@ function checkRefUpdate(
       cmd,
     );
   }
-  if (!toMain && !unknown && !u.submodules) pendingForceChecks.delete(forceCheckKey(c.args));
+  if (!toMain && !unknown && !u.submodules)
+    pendingForceChecks.delete(forceCheckKey(seg.clean, c.args));
   if (u.submodules) pendingAsks.push(SUBMODULE_PUSH_ASK);
   if (!toMain && !unknown) return;
   if (
@@ -3379,7 +3382,7 @@ function unwrapShellStage(
   for (const alias of aliasTexts ?? []) {
     // The script quotes each argument, which hides a flag from the rules that
     // read text (`alias r=rm`, then `r -rf ~`).
-    checkSegmentText([alias, ...c.args].join(" "), seg.subs);
+    checkSegmentText([alias, ...c.args].join(" "), seg);
     scripts.push([alias, ...c.args.map(shellQuote)].join(" "));
   }
   if (scripts.length === 0) return;
@@ -3402,11 +3405,15 @@ function unwrapShellStage(
   }
 }
 
-function checkSegmentText(text: string, subs: string[], dirs?: readonly (string | null)[]): void {
+function checkSegmentText(
+  text: string,
+  seg: ShellSegment,
+  dirs?: readonly (string | null)[],
+): void {
   checkRmRf(text, false, dirs);
-  checkGitDestructive(text);
+  checkGitDestructive(text, seg.clean);
   checkGhApiRepoDelete(text);
-  checkProcessKill(text, subs);
+  checkProcessKill(text, seg.subs);
 }
 
 // A parsed word as the rules that read text see it: quoted when it holds
@@ -3434,7 +3441,7 @@ function analyzeSegment(
       : [null];
   checkSegmentText(
     text,
-    seg.subs,
+    seg,
     chained && stages.some((stage) => stage.chdirs.length > 0) ? [null] : rmDirs,
   );
   stages.forEach((typed, i) => {
@@ -3447,7 +3454,7 @@ function analyzeSegment(
       if (c !== typed || c.resplit)
         checkSegmentText(
           [c.word, ...c.args].map(textWord).join(" "),
-          seg.subs,
+          seg,
           chained && c.chdirs.length > 0 ? [null] : rmDirs,
         );
       for (const at of dirs) {
