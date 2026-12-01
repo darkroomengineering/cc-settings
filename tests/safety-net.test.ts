@@ -1018,6 +1018,10 @@ describe("TS safety-net — brace expansion stays bounded", () => {
       expect(ms).toBeLessThan(100);
     });
   }
+
+  test("quoted braces do not count toward the limits", async () => {
+    expect((await decide(`cat '${"{".repeat(200)}' README.md`)).decision).toBe("allow");
+  });
 });
 
 describe("TS safety-net — secret file readers → BLOCK", () => {

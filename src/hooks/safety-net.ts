@@ -2754,12 +2754,12 @@ function rawBraceList(word: string): BraceList | null {
 
 // The words bash makes of one raw word; null past a limit. Each word is read once.
 function rawBraceWords(word: string, budget: { chars: number }): string[] | null {
-  if ((word.match(/\{/g)?.length ?? 0) > MAX_SCAN_BRACES) return null;
+  // Quoted braces are text (a long jq program), so only bare ones count.
+  const bare = word.replace(/\\[\s\S]|"(?:\\[\s\S]|[^"\\])*"|'[^']*'/g, "");
+  if ((bare.match(/\{/g)?.length ?? 0) > MAX_SCAN_BRACES) return null;
   const words: string[] = [];
   const queue = [word];
   for (let next = queue.pop(); next !== undefined; next = queue.pop()) {
-    budget.chars += next.length;
-    if (budget.chars > MAX_SCAN_BRACE_CHARS) return null;
     const list = rawBraceList(next);
     if (!list) {
       words.push(next);
@@ -2768,7 +2768,12 @@ function rawBraceWords(word: string, budget: { chars: number }): string[] | null
     if (words.length + queue.length + list.parts.length > MAX_BRACE_WORDS) return null;
     const head = next.slice(0, list.at);
     const tail = next.slice(list.end);
-    for (const part of list.parts) queue.push(`${head}${part}${tail}`);
+    for (const part of list.parts) {
+      const made = `${head}${part}${tail}`;
+      budget.chars += made.length;
+      if (budget.chars > MAX_SCAN_BRACE_CHARS) return null;
+      queue.push(made);
+    }
   }
   return words;
 }
