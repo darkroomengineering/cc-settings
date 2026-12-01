@@ -113,10 +113,11 @@ When the work is a ticket (a Linear or GitHub issue), the last block of your fin
 - Open question resolved: <answer and source>
 - Verified by logic, not live: <each criterion checked only by reading code or reasoning>
 - Needs a human run: <for example, a real form submit that emails the store>
+- Not done: <each criterion not implemented, and why>
 ```
 
 - Without a `US-<n>`, the title line uses the issue title.
-- Every acceptance criterion appears under What's implemented or in the Verified by logic, not live bullet. What's implemented lists only criteria you saw working; code that is written but was never run, rendered or tested goes in the Verified by logic, not live bullet. That bullet sits under Notes, never as its own heading, and is required whenever any criterion was not seen working. When nothing was seen working, What's implemented says so.
+- Every acceptance criterion appears exactly once: under What's implemented, in the Verified by logic, not live bullet (implemented and checked by reading code), or in the Not done bullet (not implemented, or not checked at all). What's implemented lists only criteria you saw working; code that is written but was never run, rendered or tested goes in the Verified by logic, not live bullet. That bullet sits under Notes, never as its own heading, and is required whenever any criterion was not seen working. When nothing was seen working, What's implemented says so.
 - Leave out a Notes bullet that does not apply, never one of the bold labels.
 - The main session posts it: Linear through the `linear` agent's `review-ready` event, GitHub with `gh issue comment`. Do not post it or mark the ticket done.
 
