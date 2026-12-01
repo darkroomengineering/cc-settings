@@ -6,6 +6,8 @@ All notable changes to cc-settings are documented here.
 
 ## [Unreleased]
 
+- `/autoresearch` keeps a simplification that holds the score. Once a run has nothing fair left to fix, it switches to shortening the skill, but those changes could never win because every keep needed a score gain. A shorter skill whose score stays within the noise floor and whose held-out score does not drop is now kept (OSS-272).
+
 ## [16.8.0] — 2026-12-01
 
 Agents can read X, Reddit, Hacker News, YouTube, LinkedIn and App Store pages through the new `research-sources` skill, and cc-settings is synced with Claude Code v2.1.333 (OSS-261, OSS-271).
