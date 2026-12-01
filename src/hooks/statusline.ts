@@ -32,6 +32,7 @@ const palette = {
 
 import { runGit as runGitLib, runProcessFull } from "../lib/git.ts";
 import { readHookInput, readState, readValidatedState, writeState } from "../lib/hook-runtime.ts";
+import { formatNeedsMeSegment, needsMeCounts } from "../lib/needs-me.ts";
 import { claudePath } from "../lib/platform.ts";
 import {
   computeBand,
@@ -358,6 +359,18 @@ async function main(): Promise<void> {
     const ageLabel = age > 0 ? ` (${formatAge(age)})` : "";
     parts.push(`${color}⚠ ${reviewQueue.awaiting} review${ageLabel}${palette.reset}`);
   }
+
+  // What needs the user (same sources as `bun run needs-me`). PRs come from a
+  // 60 s cache refreshed in the background, so this never waits on `gh`.
+  const needsMe = formatNeedsMeSegment(
+    await needsMeCounts({
+      sessionId,
+      cwd: currentDir,
+      inRepo: gitStatus !== null,
+      transcriptPath: input.transcript_path,
+    }),
+  );
+  if (needsMe) parts.push(`${palette.dim}${needsMe}${palette.reset}`);
 
   // cc-settings install staleness — surfaced only when the cached SessionStart
   // drift check found the repo's packaged version ahead of what's installed.
