@@ -205,25 +205,41 @@ An agent can write the overrides file and run setup itself, and setup then
 refreshes the hooks fingerprint, so the fingerprint cannot flag the change.
 Two things make it visible instead:
 
-- Setup records the applied set (known `safetyNet.allow` IDs, `dropAsk` and
-  `dropDeny`, deduplicated and sorted) in `~/.claude/.cc-settings-baseline.json`.
-  When the file's set differs from that record, in either direction, setup
+- Setup records the applied set in `~/.claude/.cc-settings-baseline.json`:
+  known `safetyNet.allow` IDs, and the `dropAsk` and `dropDeny` entries that
+  remove a shipped rule, deduplicated and sorted. A drop that matches nothing
+  shipped is not recorded, so it counts as a change on the install where a new
+  shipped rule starts to match it. When the set differs from that record, in
+  either direction, setup
   lists each added and removed entry and asks on a terminal, defaulting to no.
   A non-interactive run (an agent's Bash tool, CI, the scheduled auto-update)
   stops before changing anything and names the entries and the flag.
   `--accept-overrides` applies the new set without asking; it is meant for
   automation a person set up. A first install with overrides, a record written
-  before this check existed, and `--fresh` all count as changed. A declined or
-  refused run leaves settings.json, the sentinel, the baseline and the
-  fingerprint as they were.
-- Every session start prints `ℹ cc-settings: safety-net checks lifted by
-  personal overrides: <ids>`, read from the installed Bash dispatcher command,
-  whenever any check is lifted.
+  before this check existed, and `--fresh` all count as changed.
+  `--migrate-only` refuses a changed set even with the flag: it refreshes the
+  fingerprint without copying `src/`, so an older installed `verify-hooks.ts`
+  could not show the new set. A declined or refused run leaves settings.json,
+  the sentinel, the baseline and the fingerprint as they were.
+- At every session start, `verify-hooks.ts` names the lifted checks
+  (`ℹ cc-settings: safety-net checks lifted by personal overrides: <ids>`) in
+  a top-level `systemMessage`, the hook output field Claude Code's schema
+  describes as "Warning message shown to the user". It reads the IDs from the
+  argument the dispatcher (or a direct `safety-net.ts` hook) parses in the
+  installed settings.json, not from the overrides file. Its other warnings stay
+  model context. The schema text was checked in the Claude Code 2.1.333 binary;
+  how the message renders was not checked in a live session.
 
-Residual: the record lives in `~/.claude`, and an agent that can run setup can
-also pass `--accept-overrides` or edit the record. The confirmation stops an
-agent that runs setup without knowing about the check; the session-start line
-is the signal that stays in front of the user either way.
+Residuals:
+
+- The record lives in `~/.claude`. An agent that can run setup can also pass
+  `--accept-overrides`, edit the record, or answer the prompt through a pseudo
+  terminal (`script`). The confirmation stops an agent that runs setup without
+  knowing about the check; the session-start message is the signal left when
+  it does know.
+- `--rollback` restores an archived settings.json
+  whose hook command carries the override set of that earlier install,
+  without asking. The session-start message names that set afterwards.
 
 ## The auto-update launchd job — a persistence surface outside the four layers
 
@@ -505,13 +521,16 @@ safety-net uses. The permission prompt and the deny-list remain the boundary.
 - Brace expansion, `xargs` stdin, and a variable passed as an argument that
   build a home secret path (`cat ~/.{ssh,x}/id_rsa`,
   `echo ~/.ssh/id_rsa | xargs cat`, `f=~/.ssh/id_rsa; cat "$f"`), and a
-  `.env` name that a brace list past 64 words or a `{a..b}` sequence joins
-  across its braces (`{.en,a1,…,a64}v`). A `.env` word next to a reader blocks
-  when it is typed, held in a variable, piped to `xargs`, or made by a brace
-  list the scan expands (`cat {.en,}v`, `grep .{KEY,/.env}`,
-  `echo .env | xargs cat`, `f=.env; cat "$f"`); a quoted brace list in a
-  pattern stays text (`grep '{KEY,.env}' README.md`). The main-push rule is the exception: a push whose command word, destination,
-  branch or repository it cannot read asks instead of passing (see below).
+  `.env` name that a `{a..b}` sequence spells (`cat .e{n..n}v`). A `.env` word
+  next to a reader blocks when it is typed, held in a variable, piped to
+  `xargs`, or made by a `{a,b}` list (`cat {.en,}v`, `grep .{KEY,/.env}`,
+  `grep KEY .{e,'}'x}nv`, `echo .env | xargs cat`, `f=.env; cat "$f"`). The
+  scan reads lists the way bash does: quoted or escaped braces and commas are
+  text (`grep '{KEY,.env}' README.md`, `cat .{env\,sample,txt}`). A reader
+  beside a list it will not expand (more than 128 `{` in a word, more than 64
+  words from one word, or 64 KiB of expanded text) blocks. The main-push rule
+  is the exception: a push whose command word, destination, branch or
+  repository it cannot read asks instead of passing (see below).
 - A push of main from inside a script file, a git alias or a git hook, and
   the submodule pushes that `push.recurseSubmodules=on-demand` or
   `submodule.recurse=true` in git config adds (only the

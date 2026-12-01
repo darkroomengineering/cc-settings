@@ -524,7 +524,8 @@ malformed arguments and unknown IDs. An empty list leaves the shipped command
 unchanged, and reinstalling replaces the configured suffix. When the file's
 overrides differ from what the last install applied, setup asks on a terminal
 and stops when run non-interactively unless given `--accept-overrides`.
-`verify-hooks.ts` names the lifted checks at every session start.
+`verify-hooks.ts` names the lifted checks to the user at every session start, as
+a top-level `systemMessage`; `--migrate-only` refuses a changed set.
 
 <!-- BEGIN AUTOGEN:hooks PreToolUse:Bash -->
 
