@@ -2717,10 +2717,14 @@ const RAW_WORD_RE =
 const QUOTED_RE = /\\[\s\S]|"(?:\\[\s\S]|[^"\\])*"|'[^']*'/g;
 
 // Each word with an unquoted `{a,b}` list becomes the words bash makes of it, so
-// `grep .{KEY,/.env}` shows `./.env`. Quoted lists are a pattern's own text.
+// `grep .{KEY,/.env}` shows `./.env`. Quoted lists are a pattern's own text. A word
+// braceExpand does not follow (a `{a..b}` sequence, past its caps) is split at its
+// braces and commas instead, so a whole `.env` element still shows.
 function expandBraceWords(text: string): string {
   return text.replace(RAW_WORD_RE, (word) =>
-    word.replace(QUOTED_RE, "").includes("{") ? (braceExpand(word)?.join(" ") ?? word) : word,
+    word.replace(QUOTED_RE, "").includes("{")
+      ? (braceExpand(word)?.join(" ") ?? word.replace(/[{},]/g, " "))
+      : word,
   );
 }
 

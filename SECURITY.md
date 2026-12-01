@@ -504,11 +504,13 @@ safety-net uses. The permission prompt and the deny-list remain the boundary.
   built at runtime, including globs in the command word (`dotenv? get K`).
 - Brace expansion, `xargs` stdin, and a variable passed as an argument that
   build a home secret path (`cat ~/.{ssh,x}/id_rsa`,
-  `echo ~/.ssh/id_rsa | xargs cat`, `f=~/.ssh/id_rsa; cat "$f"`). A word
-  naming a `.env` file next to a reader blocks however it is built
-  (`cat {.en,}v`, `grep .{KEY,/.env}`, `echo .env | xargs cat`,
-  `f=.env; cat "$f"`); a quoted brace list in a pattern stays text
-  (`grep '{KEY,.env}' README.md`). The main-push rule is the exception: a push whose command word, destination,
+  `echo ~/.ssh/id_rsa | xargs cat`, `f=~/.ssh/id_rsa; cat "$f"`), and a
+  `.env` name that a brace list past 64 words or a `{a..b}` sequence joins
+  across its braces (`{.en,a1,…,a64}v`). A `.env` word next to a reader blocks
+  when it is typed, held in a variable, piped to `xargs`, or made by a brace
+  list the scan expands (`cat {.en,}v`, `grep .{KEY,/.env}`,
+  `echo .env | xargs cat`, `f=.env; cat "$f"`); a quoted brace list in a
+  pattern stays text (`grep '{KEY,.env}' README.md`). The main-push rule is the exception: a push whose command word, destination,
   branch or repository it cannot read asks instead of passing (see below).
 - A push of main from inside a script file, a git alias or a git hook, and
   the submodule pushes that `push.recurseSubmodules=on-demand` or

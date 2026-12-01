@@ -913,6 +913,12 @@ describe("TS safety-net — reader file operands remain protected", () => {
     ["grep brace with a quoted element", "grep {KEY,'.env'}"],
     ["cat brace operand", "cat {x,.env}"],
     ["cat brace that spells env", "cat {.en,}v"],
+    ["brace operand beside a substitution", "grep .{KEY,/.env} $(echo x)"],
+    ["brace sequence beside an env element", "cat {a..a}/{x,.env}"],
+    [
+      "brace list past the expansion cap",
+      `cat {.env,${Array.from({ length: 64 }, (_, i) => `a${i}`).join(",")}}`,
+    ],
     ["ripgrep second brace pattern", "rg -e KEY -e {x,.env,}"],
     ["clobber redirect keeps operand roles", "cat >| grep {x,.env,}"],
     ["fd redirect keeps operand roles", "cat x >& grep {a,.env,b}"],
