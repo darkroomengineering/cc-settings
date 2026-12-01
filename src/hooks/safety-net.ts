@@ -263,6 +263,16 @@ function chainedRepoRmPath(
   if (!path.startsWith(prefix)) return null;
   let componentPath = repo.top;
   const dotGit = join(repo.top, ".git");
+  // Git writes a linked gitdir as a long path; the cwd can carry a Windows
+  // 8.3 short name (`RUNNER~1`). Compare both in their native long form.
+  const longForm = (p: string): string => {
+    try {
+      return realpathSync.native(p).toLowerCase();
+    } catch {
+      return p.toLowerCase();
+    }
+  };
+  const gitDir = longForm(repo.gitDir);
   try {
     for (const component of path.slice(prefix.length).split(sep)) {
       if (!component || component === ".") continue;
@@ -274,7 +284,8 @@ function chainedRepoRmPath(
       componentPath = join(componentPath, component);
       if (
         componentPath.toLowerCase() === dotGit.toLowerCase() ||
-        componentPath.toLowerCase() === repo.gitDir.toLowerCase()
+        componentPath.toLowerCase() === repo.gitDir.toLowerCase() ||
+        longForm(componentPath) === gitDir
       )
         return null;
       if (lstatSync(componentPath, { throwIfNoEntry: false })?.isSymbolicLink()) return null;
@@ -284,7 +295,8 @@ function chainedRepoRmPath(
   }
   if (
     componentPath === repo.top ||
-    repo.gitDir.toLowerCase().startsWith(`${componentPath.toLowerCase()}${sep}`)
+    repo.gitDir.toLowerCase().startsWith(`${componentPath.toLowerCase()}${sep}`) ||
+    gitDir.startsWith(`${longForm(componentPath)}${sep}`)
   )
     return null;
   return componentPath;
