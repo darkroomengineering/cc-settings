@@ -657,17 +657,22 @@ describe("verify-hooks recovery command", () => {
     }
   });
 
-  test("every session names the safety-net checks personal overrides lift", async () => {
+  test("every session shows the user the safety-net checks personal overrides lift", async () => {
     const home = await mkdtemp(join(tmpdir(), "cc-verify-lifted-"));
     const claudeDir = join(home, ".claude");
     const dispatch = `bun --no-env-file --config="$HOME/.claude/src/bunfig.toml" "$HOME/.claude/src/hooks/dispatch.ts" PreToolUse`;
-    const withSuffix = (suffix: string) => ({
+    const bash = (...commands: string[]) => ({
       hooks: {
         PreToolUse: [
-          { matcher: "Bash", hooks: [{ type: "command", command: `${dispatch}${suffix}` }] },
+          { matcher: "Bash", hooks: commands.map((command) => ({ type: "command", command })) },
         ],
       },
     });
+    const withSuffix = (suffix: string) => bash(`${dispatch}${suffix}`);
+    interface Output {
+      systemMessage?: string;
+      hookSpecificOutput?: { hookEventName: string; additionalContext: string };
+    }
     try {
       await mkdir(claudeDir, { recursive: true });
       await writeSrcManifest(join(claudeDir, "src"), claudeDir, []);
@@ -680,19 +685,28 @@ describe("verify-hooks recovery command", () => {
       };
       const lifted = withSuffix(" --safety-net-allow=git-push-main,git-stash-clear");
       const line = "safety-net checks lifted by personal overrides: git-push-main, git-stash-clear";
-      expect(await run(lifted, lifted)).toContain(line);
-      // Also printed beside a fingerprint mismatch.
-      const mismatch = await run(lifted, withSuffix(""));
-      expect(mismatch).toContain(line);
-      expect(mismatch).toContain("settings fingerprint mismatch");
-      expect(await run(withSuffix(""), withSuffix(""))).not.toContain("lifted");
-      // Unknown ids lift nothing at runtime, so they are not listed.
-      expect(
-        await run(
-          withSuffix(" --safety-net-allow=made-up"),
-          withSuffix(" --safety-net-allow=made-up"),
-        ),
-      ).not.toContain("lifted");
+      // The user sees systemMessage; plain stdout only reaches the model.
+      const matched = JSON.parse(await run(lifted, lifted)) as Output;
+      expect(matched.systemMessage).toContain(line);
+      expect(matched.hookSpecificOutput).toBeUndefined();
+      // Beside a fingerprint mismatch, the warning stays model context in the same JSON.
+      const mismatch = JSON.parse(await run(lifted, withSuffix(""))) as Output;
+      expect(mismatch.systemMessage).toContain(line);
+      expect(mismatch.hookSpecificOutput?.hookEventName).toBe("SessionStart");
+      expect(mismatch.hookSpecificOutput?.additionalContext).toContain(
+        "settings fingerprint mismatch",
+      );
+      for (const settings of [
+        withSuffix(""),
+        // Unknown ids lift nothing at runtime.
+        withSuffix(" --safety-net-allow=made-up"),
+        // The hook reads the flag only right after the event name.
+        withSuffix(" Bash --safety-net-allow=git-push-main"),
+        // Only the dispatcher reads it.
+        bash(dispatch, "echo --safety-net-allow=git-push-main"),
+      ]) {
+        expect(await run(settings, settings)).not.toContain("lifted");
+      }
     } finally {
       await rm(home, { recursive: true, force: true });
     }

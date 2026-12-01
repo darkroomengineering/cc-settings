@@ -11,7 +11,8 @@
 //      every production dependency vs the manifest written by setup.ts.
 //      A stdlib-only bootstrap runs this check before dependency-backed code.
 //
-// It also names the safety-net checks personal overrides lift, every session.
+// It also shows the user the safety-net checks personal overrides lift, every
+// session, as a top-level `systemMessage`.
 //
 // Fail closed for runtime integrity: a missing, unreadable, or mismatched
 // manifest prevents dependency-backed checks from loading. We still never
@@ -39,6 +40,29 @@ interface BootstrapResult {
 
 const claudeDir = join(homedir(), ".claude");
 const srcDir = join(claudeDir, "src");
+
+// Plain SessionStart stdout is context for the model, not shown to the user.
+const lines: string[] = [];
+function say(line = ""): void {
+  lines.push(line);
+}
+
+// `systemMessage` is "Warning message shown to the user" in Claude Code's hook
+// output schema (checked in the 2.1.333 binary; https://code.claude.com/docs/en/hooks).
+// Once stdout is that JSON object, the warning lines ride along as SessionStart
+// additionalContext, which reaches the model as plain stdout did.
+function flush(notice: string | null): void {
+  const text = lines.join("\n");
+  if (notice === null) {
+    if (lines.length > 0) console.log(text);
+    return;
+  }
+  const context =
+    lines.length > 0
+      ? { hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: text } }
+      : {};
+  console.log(JSON.stringify({ systemMessage: notice, ...context }));
+}
 
 function isSafeManifestPath(value: string): boolean {
   return value.length > 0 && !value.startsWith("/") && !value.split(/[/\\]/).includes("..");
@@ -119,38 +143,36 @@ async function verifyRuntimeIntegrityBootstrap(): Promise<BootstrapResult> {
 }
 
 function printRuntimeMismatch(result: BootstrapResult): void {
-  console.log("");
-  console.log(RULE);
-  console.log("⚠  cc-settings: installed runtime differs from install manifest");
-  console.log(RULE);
-  console.log("   Managed scripts or production dependencies changed since setup.sh.");
+  say("");
+  say(RULE);
+  say("⚠  cc-settings: installed runtime differs from install manifest");
+  say(RULE);
+  say("   Managed scripts or production dependencies changed since setup.sh.");
   if (result.changed.length > 0) {
-    console.log(`   modified or removed: ${fileList(result.changed)}`);
+    say(`   modified or removed: ${fileList(result.changed)}`);
   }
   if (result.unmanifested.length > 0) {
-    console.log(`   unexpected dependency file(s): ${fileList(result.unmanifested)}`);
+    say(`   unexpected dependency file(s): ${fileList(result.unmanifested)}`);
   }
-  console.log("");
-  console.log("   Dependency-backed checks were not loaded. Claude Code may continue,");
-  console.log("   but inspect the install before trusting later hooks.");
-  console.log("");
-  console.log("   Inspect with:  bun ~/.claude/src/scripts/audit-hooks.ts");
-  console.log("   If legitimate: re-run setup.sh to reinstall and refresh the manifest.");
-  console.log("   If unknown:    see SECURITY.md in cc-settings repo.");
-  console.log(RULE);
-  console.log("");
+  say("");
+  say("   Dependency-backed checks were not loaded. Claude Code may continue,");
+  say("   but inspect the install before trusting later hooks.");
+  say("");
+  say("   Inspect with:  bun ~/.claude/src/scripts/audit-hooks.ts");
+  say("   If legitimate: re-run setup.sh to reinstall and refresh the manifest.");
+  say("   If unknown:    see SECURITY.md in cc-settings repo.");
+  say(RULE);
+  say("");
 }
 
 // Setup refreshes the fingerprint when it applies personal overrides, so a
 // lifted check never shows as a mismatch. Read from the wired hook commands,
 // which are what the safety net receives, not from personal-overrides.json.
-async function printLiftedSafetyNetChecks(modules: TrustedModules): Promise<void> {
+async function liftedChecksNotice(modules: TrustedModules): Promise<string | null> {
   const settings: unknown = JSON.parse(await readFile(join(claudeDir, "settings.json"), "utf8"));
   const lifted = modules.hookCommand.liftedSafetyNetChecks(settings);
-  if (lifted.length === 0) return;
-  console.log(
-    `ℹ cc-settings: safety-net checks lifted by personal overrides: ${lifted.join(", ")}`,
-  );
+  if (lifted.length === 0) return null;
+  return `ℹ cc-settings: safety-net checks lifted by personal overrides: ${lifted.join(", ")}`;
 }
 
 async function checkHooksFingerprint(modules: TrustedModules): Promise<void> {
@@ -160,9 +182,7 @@ async function checkHooksFingerprint(modules: TrustedModules): Promise<void> {
     // Record written before plugin keys were fingerprinted: hooks are checked,
     // plugins are not until setup rewrites the record.
     if (!verify.pluginsCovered) {
-      console.log(
-        "ℹ cc-settings: plugin keys are not fingerprinted yet — run setup.sh to cover them.",
-      );
+      say("ℹ cc-settings: plugin keys are not fingerprinted yet — run setup.sh to cover them.");
     }
     return;
   }
@@ -170,7 +190,7 @@ async function checkHooksFingerprint(modules: TrustedModules): Promise<void> {
   // No fingerprint = fresh install or pre-fingerprint cc-settings version.
   // Print a one-line nudge, no alarm.
   if (verify.status === "missing-fingerprint") {
-    console.log(
+    say(
       "ℹ cc-settings: no hooks fingerprint yet — run setup.sh to enable supply-chain integrity check.",
     );
     return;
@@ -181,42 +201,40 @@ async function checkHooksFingerprint(modules: TrustedModules): Promise<void> {
   const audit = await modules.audit.auditSettingsFile();
   const suspicious = modules.audit.hasSuspicious(audit);
 
-  console.log("");
-  console.log(RULE);
-  console.log(
+  say("");
+  say(RULE);
+  say(
     `⚠  cc-settings: settings fingerprint mismatch${suspicious ? " — SUSPICIOUS HOOKS DETECTED" : ""}`,
   );
-  console.log(RULE);
+  say(RULE);
   if (verify.changed.includes("hooks")) {
-    console.log("   settings.json hooks have changed since install.");
+    say("   settings.json hooks have changed since install.");
   }
   if (verify.changed.includes("plugins")) {
-    console.log(
-      "   settings.json plugin keys (enabledPlugins, extraKnownMarketplaces, pluginConfigs)",
-    );
-    console.log("   have changed since install.");
+    say("   settings.json plugin keys (enabledPlugins, extraKnownMarketplaces, pluginConfigs)");
+    say("   have changed since install.");
     if (verify.pluginHashStripped) {
-      console.log("   The plugin fingerprint is missing from this install's record.");
+      say("   The plugin fingerprint is missing from this install's record.");
     }
-    for (const line of verify.pluginDiff) console.log(`     - ${line}`);
+    for (const line of verify.pluginDiff) say(`     - ${line}`);
   }
   if (suspicious) {
-    console.log("");
-    console.log("   One or more hooks match supply-chain malware signatures.");
-    console.log("   This is the Shai-Hulud (May 2026) attack pattern: npm/PyPI");
-    console.log("   packages writing SessionStart hooks into settings.json.");
+    say("");
+    say("   One or more hooks match supply-chain malware signatures.");
+    say("   This is the Shai-Hulud (May 2026) attack pattern: npm/PyPI");
+    say("   packages writing SessionStart hooks into settings.json.");
   }
-  console.log("");
-  console.log("   Inspect with:  bun ~/.claude/src/scripts/audit-hooks.ts");
+  say("");
+  say("   Inspect with:  bun ~/.claude/src/scripts/audit-hooks.ts");
   if (verify.changed.includes("plugins")) {
-    console.log("   If legitimate: check that each listed entry is one you added, then");
-    console.log("                  re-run setup.sh. Setup accepts the listed entries.");
+    say("   If legitimate: check that each listed entry is one you added, then");
+    say("                  re-run setup.sh. Setup accepts the listed entries.");
   } else {
-    console.log("   If legitimate: re-run setup.sh to refresh the fingerprint.");
+    say("   If legitimate: re-run setup.sh to refresh the fingerprint.");
   }
-  console.log("   If unknown:    see SECURITY.md in cc-settings repo.");
-  console.log(RULE);
-  console.log("");
+  say("   If unknown:    see SECURITY.md in cc-settings repo.");
+  say(RULE);
+  say("");
 }
 
 /** Bounded file list for the warning body. */
@@ -231,27 +249,27 @@ async function checkSrcManifest(modules: TrustedModules): Promise<void> {
   // nudges toward setup.sh on fresh installs, so stay silent here.
   if (result.status !== "mismatch") return;
 
-  console.log("");
-  console.log(RULE);
-  console.log("⚠  cc-settings: installed src/ content differs from install manifest");
-  console.log(RULE);
-  console.log("   Scripts under ~/.claude/src have changed since the last setup.sh run.");
+  say("");
+  say(RULE);
+  say("⚠  cc-settings: installed src/ content differs from install manifest");
+  say(RULE);
+  say("   Scripts under ~/.claude/src have changed since the last setup.sh run.");
   if (result.changed.length > 0) {
-    console.log(`   modified or removed: ${fileList(result.changed)}`);
+    say(`   modified or removed: ${fileList(result.changed)}`);
   }
   if (result.unmanifested.length > 0) {
-    console.log(`   unexpected new file(s): ${fileList(result.unmanifested)}`);
+    say(`   unexpected new file(s): ${fileList(result.unmanifested)}`);
   }
-  console.log("");
-  console.log("   This can be supply-chain malware dropping or patching a payload");
-  console.log("   in the directories the hook auditor trusts (Shai-Hulud pattern).");
-  console.log("");
-  console.log("   Inspect with:  bun ~/.claude/src/scripts/audit-hooks.ts");
-  console.log("   If legitimate (you edited the installed copies): re-run setup.sh");
-  console.log("   to reinstall sources and refresh the manifest.");
-  console.log("   If unknown:    see SECURITY.md in cc-settings repo.");
-  console.log(RULE);
-  console.log("");
+  say("");
+  say("   This can be supply-chain malware dropping or patching a payload");
+  say("   in the directories the hook auditor trusts (Shai-Hulud pattern).");
+  say("");
+  say("   Inspect with:  bun ~/.claude/src/scripts/audit-hooks.ts");
+  say("   If legitimate (you edited the installed copies): re-run setup.sh");
+  say("   to reinstall sources and refresh the manifest.");
+  say("   If unknown:    see SECURITY.md in cc-settings repo.");
+  say(RULE);
+  say("");
 }
 
 async function main(): Promise<void> {
@@ -260,6 +278,7 @@ async function main(): Promise<void> {
   );
   if (bootstrap.status === "mismatch") {
     printRuntimeMismatch(bootstrap);
+    flush(null);
     return;
   }
 
@@ -271,8 +290,9 @@ async function main(): Promise<void> {
   const modules: TrustedModules = { audit, fingerprint, hookCommand };
   // Each check is independently fail-open: a crash in one must not silence
   // the others, and none may ever block session start.
+  let notice: string | null = null;
   try {
-    await printLiftedSafetyNetChecks(modules);
+    notice = await liftedChecksNotice(modules);
   } catch {
     // Fail open.
   }
@@ -286,6 +306,7 @@ async function main(): Promise<void> {
   } catch {
     // Fail open.
   }
+  flush(notice);
 }
 
 await main();
