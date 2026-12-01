@@ -544,7 +544,10 @@ describe("standalone Codex workflow branches", () => {
   });
 });
 
-describe.skipIf(!codexCliAvailable())("Codex CLI package acceptance", () => {
+// The pre-commit invariants hook sets CC_INVARIANTS_ONLY: this test drives the real
+// Codex CLI for up to 60 s and is an install acceptance check, not a repo invariant.
+// CI and the full suite still run it.
+describe.skipIf(!codexCliAvailable() || process.env.CC_INVARIANTS_ONLY === "1")("Codex CLI package acceptance", () => {
   const codex = Bun.which("codex");
 
   test.skipIf(!codex)(
