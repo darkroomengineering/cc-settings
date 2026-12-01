@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, type Mock, spyOn, test } from "bun:test";
 import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, open, readFile, realpath, rm, statfs, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -11,6 +11,7 @@ let root: string;
 let spare: string;
 let marker: string;
 let removed: string[];
+let stderr: Mock<typeof process.stderr.write>;
 
 async function git(...args: string[]): Promise<void> {
   await Bun.$`git -C ${root} ${args}`.quiet();
@@ -40,6 +41,7 @@ function prune(freeBytes: () => number, busy: (path: string) => boolean = () => 
 
 describe.skipIf(process.platform !== "darwin" && process.platform !== "linux")("disk floor", () => {
   beforeEach(async () => {
+    stderr = spyOn(process.stderr, "write").mockImplementation(() => true);
     fixture = await realpath(await mkdtemp(join(tmpdir(), "cc-disk-floor-")));
     root = join(fixture, "repo");
     spare = join(root, ".claude", "worktrees", ".git-cow", basename(root));
@@ -67,6 +69,7 @@ describe.skipIf(process.platform !== "darwin" && process.platform !== "linux")("
   });
 
   afterEach(async () => {
+    stderr.mockRestore();
     await rm(fixture, { recursive: true, force: true });
   });
 
