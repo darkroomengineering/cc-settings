@@ -1,7 +1,7 @@
 // Pure helpers and --help output of the skill-eval scripts. The scripts that
 // call the paid `claude plugin eval` CLI are not run here.
 
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 import {
   existsSync,
   mkdirSync,
@@ -128,6 +128,7 @@ describe("eval-capture", () => {
 
   test("each capture gets only the remaining arm budget and failures stop the arm", () => {
     const plugin = mkdtempSync(join(tmpdir(), "eval-arm-budget-"));
+    const progress = spyOn(console, "error").mockImplementation(() => {});
     try {
       for (const name of ["a", "b", "c", "source"]) {
         const dir = join(plugin, "evals", name);
@@ -157,7 +158,11 @@ describe("eval-capture", () => {
           detail: "fixture",
         })),
       ).toThrow("capture exhausted the arm budget");
+      expect(progress.mock.calls).toEqual(
+        ["a", "a", "b", "c"].map((name) => [`  captured  ${name}: fixture`]),
+      );
     } finally {
+      progress.mockRestore();
       rmSync(plugin, { recursive: true, force: true });
     }
   });
