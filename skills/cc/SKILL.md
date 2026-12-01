@@ -45,17 +45,17 @@ Drift prints as `manifest=A → live=B`; capture both versions.
 The Codex desktop app and IDE extension ship on their own version line
 (Codex app 26.x) with no npm package. The scan reads their changelog feed
 instead and reports every non-iOS entry dated after `appChangelogLastScan` as
-`codex app changelog: N entries after <date>`. If the feed is unreachable it
-prints `<unknown — feed unreachable>`; say so in the plan rather than treating
-it as no drift.
+`codex app changelog: N entries after <date>`.
 
 The scan also lists each outside project in `upstream/sources.json` with
-commits or releases after its `lastReviewed.date`, or `<unknown — reason>`
-when GitHub cannot answer; name an unknown one in the plan.
+commits or releases since its `lastReviewed` checkpoint. A lookup that does not
+answer prints `<unknown — reason>` and the scan ends with an `incomplete:` line;
+name each unreachable one in the plan.
 
-If nothing drifts, tell the user "already in sync at Claude Code v<X>, Codex
-v<Y>, Codex app changelog through <date>, outside sources" and end. If only
-some sources drift, run the remaining phases for those alone and say which.
+If nothing drifts and there is no `incomplete:` line, tell the user "already in
+sync at Claude Code v<X>, Codex v<Y>, Codex app changelog through <date>,
+outside sources" and end. An incomplete scan is never "in sync". If only some
+sources drift, run the remaining phases for those alone and say which.
 
 ### Phase 2 — Fetch the upstream changelog
 

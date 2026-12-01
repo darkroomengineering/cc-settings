@@ -612,17 +612,24 @@ export function formatSourceDetails(source: Source, drift: SourceDrift): string[
 }
 
 function printSourceDetails(checks: SourceCheck[]): void {
-  let printed = 0;
+  const unknown: string[] = [];
+  let changed = 0;
   for (const check of checks) {
     if (check.status === "unknown") {
       console.log(`=== ${check.source.repo} <unknown — ${check.reason}>\n`);
-      printed++;
+      unknown.push(check.source.repo);
     } else if (hasSourceDrift(check.drift)) {
       console.log(`${formatSourceDetails(check.source, check.drift).join("\n")}\n`);
-      printed++;
+      changed++;
     }
   }
-  if (printed === 0) console.log("no outside source changed since its last review.");
+  if (unknown.length) {
+    console.log(
+      `incomplete: ${unknown.length} source${unknown.length === 1 ? "" : "s"} unreachable (${unknown.join(", ")}).`,
+    );
+  } else if (changed === 0) {
+    console.log("no outside source changed since its last review.");
+  }
 }
 
 function diffSets(label: string, manifest: string[], live: string[]): string[] {
@@ -741,14 +748,30 @@ async function main() {
   findings.push(...diffSets("agent isolation", manifest.knownAgentIsolation, liveAgentIsolation));
   findings.push(...diffSets("agent memory", manifest.knownAgentMemory, liveAgentMemory));
 
-  if (findings.length === 0) {
-    console.log("\nno drift detected.");
-    return;
-  }
+  const unreachable = [
+    ...(liveVersion === null ? ["claude-code npm"] : []),
+    ...(liveCodexVersion === null ? ["codex npm"] : []),
+    ...(codexAppEntries === null ? ["codex app changelog feed"] : []),
+    ...sourceChecks.flatMap((c) => (c.status === "unknown" ? [c.source.repo] : [])),
+  ];
+  for (const line of scanVerdict(findings, unreachable)) console.log(line);
+}
 
-  console.log("\ndrift detected:");
-  for (const line of findings) console.log(line);
-  console.log("\nrun `/cc sync` to triage the changelogs and land the bumps.");
+// Pure: the closing lines of the default scan. "no drift detected" needs every
+// lookup to have answered; an unreachable one makes the result incomplete.
+export function scanVerdict(findings: string[], unreachable: string[]): string[] {
+  const incomplete = unreachable.length
+    ? [
+        `\nincomplete: ${unreachable.length} source${unreachable.length === 1 ? "" : "s"} unreachable (${unreachable.join(", ")}); rerun before treating anything as in sync.`,
+      ]
+    : [];
+  if (findings.length === 0) return incomplete.length ? incomplete : ["\nno drift detected."];
+  return [
+    "\ndrift detected:",
+    ...findings,
+    ...incomplete,
+    "\nrun `/cc sync` to triage the changelogs and land the bumps.",
+  ];
 }
 
 if (import.meta.main) {

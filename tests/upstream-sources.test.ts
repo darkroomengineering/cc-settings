@@ -19,6 +19,7 @@ import {
   type SourceDrift,
   SourcesFile,
   safeReleaseUrl,
+  scanVerdict,
 } from "../src/upstream/scan.ts";
 
 const REPO = resolve(import.meta.dir, "..");
@@ -433,5 +434,24 @@ describe("formatSourceDetails", () => {
   test("a head the responses do not name prints as unknown", () => {
     const drift = summarize(REVIEW_DAY, [], [release("v1", "2026-11-02T00:00:00Z")]);
     expect(formatSourceDetails(source, drift)).toContain("head: unknown");
+  });
+});
+
+describe("scanVerdict", () => {
+  test("no drift needs every lookup to have answered", () => {
+    expect(scanVerdict([], [])).toEqual(["\nno drift detected."]);
+  });
+
+  test("an unreachable source makes an otherwise clean scan incomplete, not in sync", () => {
+    const out = scanVerdict([], ["owner/name", "codex npm"]).join("\n");
+    expect(out).not.toContain("no drift detected");
+    expect(out).toContain("incomplete: 2 sources unreachable (owner/name, codex npm)");
+  });
+
+  test("drift still lists its findings and flags the gaps", () => {
+    const out = scanVerdict(["  outside sources: 1 changed"], ["owner/name"]).join("\n");
+    expect(out).toContain("drift detected:");
+    expect(out).toContain("  outside sources: 1 changed");
+    expect(out).toContain("incomplete: 1 source unreachable (owner/name)");
   });
 });
