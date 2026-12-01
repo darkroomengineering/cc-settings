@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, type Mock, spyOn, test } from "bun:test";
 import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -103,6 +103,16 @@ describe("pinnedToolPath", () => {
 });
 
 describe("ensurePinnedTool", () => {
+  let progress: Mock<typeof console.log>;
+
+  beforeEach(() => {
+    progress = spyOn(console, "log").mockImplementation(() => {});
+  });
+
+  afterEach(() => {
+    progress.mockRestore();
+  });
+
   test("no pinned checksum for this platform ⇒ null, no throw", async () => {
     const dir = await tmp();
     try {
