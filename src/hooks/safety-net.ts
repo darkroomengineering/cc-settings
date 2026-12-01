@@ -1251,31 +1251,47 @@ const GUARDED_GIT_SUBCOMMANDS = [
   "subtree",
 ];
 
-// The arguments a git command may run with when the word in its subcommand
-// position is a glob or a `{a,b}` list: one list for each guarded subcommand
-// it may be. The words a list makes all go in, and the subcommand is found
-// again among them, since a list can put options in front of it
-// (`git {-p,stash} clear`). The shell matches a glob against file names, so
-// `git pu?h` runs push beside a file named `push`.
+// The arguments a git command may run with when a word up to its subcommand
+// holds a `{a,b}` list, or the subcommand is a glob: one list for each guarded
+// subcommand it may be. Lists are expanded from the left, one word at a time,
+// and the subcommand is found again after each, since a list can put options
+// in front of it (`git {-p,stash} clear`), sit in an option word that hides it
+// (`git -P{,} stash clear`), or lead to another list (`git {-p,-P} {stash,x}`).
+// The shell matches a glob against file names, so `git pu?h` runs push beside
+// a file named `push`.
 function globSubcommandReadings(args: string[]): string[][] {
-  const at = readGitGlobals(args).sub;
-  const word = args[at] ?? "";
-  if (!/[?*[{]/.test(word)) return [];
   const put = (words: string[], from: string[], i: number): string[] => [
     ...from.slice(0, i),
     ...words,
     ...from.slice(i + 1),
   ];
-  const braced = braceExpand(word);
-  if (braced === null) return GUARDED_GIT_SUBCOMMANDS.map((name) => put([name], args, at));
-  // bash drops an empty word a list makes: `git {,push}` runs push.
-  const spliced = put(braced.filter(Boolean), args, at);
-  const sub = readGitGlobals(spliced).sub;
-  const subWord = spliced[sub] ?? "";
-  if (/[?*[]/.test(subWord)) {
-    return globNames(subWord, GUARDED_GIT_SUBCOMMANDS).map((name) => put([name], spliced, sub));
+  let words = args;
+  let sub = readGitGlobals(words).sub;
+  for (let round = 0; ; round++) {
+    const at = words.slice(0, sub + 1).findIndex((w) => {
+      const braced = braceExpand(w);
+      return braced === null || braced.length > 1 || braced[0] !== w;
+    });
+    if (at < 0) break;
+    if (round >= MAX_ADDED_READINGS) {
+      pendingAsks.push(UNREAD_COMMAND_ASK);
+      break;
+    }
+    const braced = braceExpand(words[at] as string);
+    if (braced === null) {
+      if (at === sub) return GUARDED_GIT_SUBCOMMANDS.map((name) => put([name], words, at));
+      pendingAsks.push(UNREAD_COMMAND_ASK);
+      break;
+    }
+    // bash drops an empty word a list makes: `git {,push}` runs push.
+    words = put(braced.filter(Boolean), words, at);
+    sub = readGitGlobals(words).sub;
   }
-  return spliced.join("\0") === args.join("\0") ? [] : [spliced];
+  const subWord = words[sub] ?? "";
+  if (/[?*[]/.test(subWord)) {
+    return globNames(subWord, GUARDED_GIT_SUBCOMMANDS).map((name) => put([name], words, sub));
+  }
+  return words.join("\0") === args.join("\0") ? [] : [words];
 }
 
 // Every command a stage may run: each form of its command word, each again

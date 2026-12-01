@@ -3051,6 +3051,18 @@ describe("TS safety-net — updates of main or master", () => {
       "git {-c,core.hooksPath=/dev/null,commit} -m x",
       "git {-p,config} core.hooksPath /dev/null",
       "git {,-p,stash} clear",
+      // A list in an option word can hide the subcommand behind it.
+      "git -P{,} stash clear",
+      "git --no-pager{,} stash clear",
+      "git -P{,} checkout -- .",
+      "git -P{,} restore .",
+      "git -P{,} reset --merge",
+      "git -{P,c} core.hooksPath=/dev/null commit -m x",
+      // The subcommand a list leads to may be a list too.
+      "git {-p,-P} {stash,clear}",
+      "git {-P,-p} {commit,--no-verify} -m x",
+      "git {-P,-p} {config,core.hooksPath} /dev/null",
+      "git {-P,-p} {checkout,--} .",
       // A reading keeps the environment of the command it came from.
       "G='env HUSKY=0 git'; $G co?mit -m x",
     ]) {
@@ -3077,6 +3089,15 @@ describe("TS safety-net — updates of main or master", () => {
       // A command word the hook cannot read is not read as git with a glob subcommand.
       "$MV r* old/",
       "$LS *",
+      // A `@{...}` reflog or upstream spelling is not a list.
+      "git status",
+      "git stash show stash@{0}",
+      "git show HEAD@{1}",
+      "git add src/*.ts",
+      "git diff -- {a,b}.ts",
+      "git log @{u}..",
+      "echo {a,b}",
+      "git -c color.ui=always log",
     ]) {
       test(`allow: ${cmd}`, () => expectAllow(cmd, feature));
     }
