@@ -104,6 +104,8 @@ export const Source = z.looseObject({
       .string()
       .regex(/^[0-9a-f]{40}$/)
       .optional(),
+    // published_at of the newest release reviewed; later releases count as new.
+    releasedAt: z.iso.datetime({ offset: true }).optional(),
   }),
 });
 
@@ -268,6 +270,7 @@ export interface SourceCommit {
 }
 
 export interface SourceRelease {
+  publishedAt: string; // ISO timestamp, the value for lastReviewed.releasedAt
   date: string; // YYYY-MM-DD
   tag: string;
   name: string;
@@ -377,17 +380,24 @@ export function releaseDrift(
   lastReviewed: Source["lastReviewed"],
   releasesJson: unknown,
 ): ReleaseDrift {
-  const since = lastReviewed.date;
   const rawReleases = z.array(GithubRelease).parse(releasesJson);
+  // After the newest reviewed release when it is recorded; otherwise from the
+  // start of the review day, so a release that day shows again.
+  const reviewedRelease = lastReviewed.releasedAt ? Date.parse(lastReviewed.releasedAt) : null;
+  const isNew = (publishedAt: string) =>
+    reviewedRelease === null
+      ? publishedAt.slice(0, 10) >= lastReviewed.date
+      : Date.parse(publishedAt) > reviewedRelease;
   // Oldest first; the full ISO timestamp orders releases published the same day.
   const releases = rawReleases
     .flatMap((r) =>
-      r.draft || r.published_at === null || r.published_at.slice(0, 10) < since
+      r.draft || r.published_at === null || !isNew(r.published_at)
         ? []
         : [{ ...r, published_at: r.published_at }],
     )
     .sort((a, b) => a.published_at.localeCompare(b.published_at))
     .map((r) => ({
+      publishedAt: r.published_at,
       date: r.published_at.slice(0, 10),
       tag: r.tag_name,
       name: r.name?.trim() || r.tag_name,
@@ -556,6 +566,8 @@ export function formatSourceDetails(source: Source, drift: SourceDrift): string[
     `took: ${source.took}`,
     `where: ${source.where.join(", ")}`,
   ];
+  const newestRelease = drift.releases.at(-1);
+  if (newestRelease) lines.push(`releasedAt: ${newestRelease.publishedAt}`);
   const older = drift.releases.slice(0, -DETAIL_RELEASE_BODIES);
   if (older.length) {
     lines.push(

@@ -180,8 +180,22 @@ describe("date-query fallback and releases", () => {
       { date: "2026-11-01", sha: sha(1), subject: "chore: later on the review day" },
     ]);
     expect(drift.releases).toEqual([
-      { date: "2026-11-01", tag: "v1.9.1", name: "v1.9.1", body: "", url: null },
-      { date: "2026-11-04", tag: "v2.0.0", name: "Two", body: "notes", url: null },
+      {
+        publishedAt: "2026-11-01T20:00:00Z",
+        date: "2026-11-01",
+        tag: "v1.9.1",
+        name: "v1.9.1",
+        body: "",
+        url: null,
+      },
+      {
+        publishedAt: "2026-11-04T09:00:00Z",
+        date: "2026-11-04",
+        tag: "v2.0.0",
+        name: "Two",
+        body: "notes",
+        url: null,
+      },
     ]);
     expect(drift.moreCommits).toBe(false);
     expect(drift.moreReleases).toBe(false);
@@ -273,6 +287,45 @@ describe("formatSourceDrift", () => {
     expect(formatSourceDrift(source, drift)).toBe(
       "owner/name: 4 releases (newest v4) since 2026-11-01",
     );
+  });
+});
+
+describe("releaseDrift with lastReviewed.releasedAt", () => {
+  const sameDay = [
+    release("v1.0.0", "2026-11-01T08:00:00Z"),
+    release("v1.0.1", "2026-11-01T18:00:00Z"),
+    release("v1.1.0", "2026-11-02T09:00:00Z"),
+  ];
+
+  test("a release reviewed on the review day does not show again", () => {
+    const { releases } = releaseDrift(
+      "owner/name",
+      { date: "2026-11-01", releasedAt: "2026-11-01T08:00:00Z" },
+      sameDay,
+    );
+    expect(releases.map((r) => r.tag)).toEqual(["v1.0.1", "v1.1.0"]);
+  });
+
+  test("without it, every release from the review day on counts", () => {
+    const { releases } = releaseDrift("owner/name", REVIEW_DAY, sameDay);
+    expect(releases.map((r) => r.tag)).toEqual(["v1.0.0", "v1.0.1", "v1.1.0"]);
+  });
+
+  test("the details print the newest release's timestamp to record", () => {
+    const drift = summarize(REVIEW_DAY, [], sameDay);
+    expect(formatSourceDetails(source, drift)).toContain("releasedAt: 2026-11-02T09:00:00Z");
+  });
+
+  test("the schema accepts an ISO timestamp and rejects a bare date", () => {
+    const entry = (releasedAt: string) => ({
+      repo: "owner/name",
+      kind: "tool",
+      took: "x",
+      where: ["CHANGELOG.md"],
+      lastReviewed: { date: "2026-11-01", releasedAt },
+    });
+    expect(SourcesFile.safeParse({ sources: [entry("2026-11-01T08:00:00Z")] }).success).toBe(true);
+    expect(SourcesFile.safeParse({ sources: [entry("2026-11-01")] }).success).toBe(false);
   });
 });
 

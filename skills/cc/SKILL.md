@@ -212,7 +212,7 @@ upstream/codex-manifest.json
   - appChangelogLastScan: <today YYYY-MM-DD>
   - notes: append one entry; add any new surface to knownConfigSurfaces
 upstream/sources.json, each source you reviewed
-  - lastReviewed: { date: <today YYYY-MM-DD>, commit: <its default-branch head SHA> }
+  - lastReviewed: { date: <today>, commit: <its default-branch head SHA>, releasedAt: <its --sources `releasedAt:` line, if any> }
 package.json, .claude-plugin/plugin.json, plugin.json (Codex), src/setup.ts (VERSION)
   - bump all three together (minor for new features, patch for fixes-only)
 CHANGELOG.md
