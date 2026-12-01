@@ -146,5 +146,8 @@ describe("codemap MCP server (JSON-RPC over stdio)", () => {
       };
       expect(payload.symbols?.some((s) => s.name === "foo")).toBe(true);
     },
+    // Above callServer's 10s bound: bun's 5s default would fire first while a
+    // loaded parallel run is still cold-loading the TypeScript compiler.
+    15_000,
   );
 });
