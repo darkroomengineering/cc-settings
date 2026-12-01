@@ -3063,6 +3063,11 @@ describe("TS safety-net — updates of main or master", () => {
       "git {-P,-p} {commit,--no-verify} -m x",
       "git {-P,-p} {config,core.hooksPath} /dev/null",
       "git {-P,-p} {checkout,--} .",
+      // A word with a space stays one word in the text the rules read.
+      'git -C "/tmp/x stash" {-P,-p} {stash,clear}',
+      'git -C "/tmp/x stash" -P{,} stash clear',
+      'git -C "/tmp/x stash" {-P,-p} {checkout,--} .',
+      'git -C "/tmp/x stash" st?sh clear',
       // A reading keeps the environment of the command it came from.
       "G='env HUSKY=0 git'; $G co?mit -m x",
     ]) {

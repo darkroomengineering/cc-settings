@@ -3377,6 +3377,15 @@ function checkSegmentText(text: string, subs: string[], dirs?: readonly (string 
   checkProcessKill(text, subs);
 }
 
+// A parsed word as the rules that read text see it: quoted when it holds
+// whitespace, so `-C "/tmp/x stash"` stays one word. Double quotes keep a
+// `$HOME` in it readable as a variable; single quotes are the fallback for a
+// word that holds a double quote or a backslash.
+function textWord(word: string): string {
+  if (!/\s/.test(word)) return word;
+  return /["\\]/.test(word) ? shellQuote(word) : `"${word}"`;
+}
+
 function analyzeSegment(
   seg: ShellSegment,
   ctx: ShellCtx,
@@ -3405,7 +3414,7 @@ function analyzeSegment(
       // this command when its words were filled in or split out of a string.
       if (c !== typed || c.resplit)
         checkSegmentText(
-          [c.word, ...c.args].join(" "),
+          [c.word, ...c.args].map(textWord).join(" "),
           seg.subs,
           chained && c.chdirs.length > 0 ? [null] : rmDirs,
         );
