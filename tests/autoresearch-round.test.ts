@@ -28,7 +28,7 @@ import {
   TSV_HEADER,
   wordCount,
 } from "../src/lib/autoresearch.ts";
-import { claudeArgs } from "../src/scripts/autoresearch-round.ts";
+import { claudeArgs, gitOps } from "../src/scripts/autoresearch-round.ts";
 import { cleanup, sandbox } from "./support/tmp.ts";
 
 const dirs: string[] = [];
@@ -829,5 +829,72 @@ describe("runRound", () => {
     expect(git.resets).toBe(1);
     const rows = parseResults(readFileSync(join(dir, "results.tsv"), "utf8"));
     expect(rows[1]?.status).toBe("crash");
+  });
+});
+
+describe("runRound against a real git repo", () => {
+  const run = (cwd: string, ...args: string[]) =>
+    new TextDecoder()
+      .decode(
+        Bun.spawnSync({
+          cmd: ["git", "-c", "user.email=t@example.com", "-c", "user.name=t", ...args],
+          cwd,
+          stdout: "pipe",
+        }).stdout,
+      )
+      .trim();
+
+  async function repoWithMutation(after: string) {
+    const { root, dir } = await withBaseline();
+    writeFileSync(join(root, "skills", "demo-skill", "SKILL.md"), SKILL_V1);
+    run(root, "init", "-q", "-b", "main");
+    run(root, "add", "-A");
+    run(root, "commit", "-q", "-m", "init");
+    writeFileSync(join(root, "skills", "demo-skill", "SKILL.md"), after);
+    run(root, "commit", "-q", "-am", "autoresearch: mutation");
+    return {
+      root,
+      dir,
+      parent: run(root, "rev-parse", "HEAD~1"),
+      head: run(root, "rev-parse", "HEAD"),
+    };
+  }
+
+  test("a vetoed round resets HEAD to its parent", async () => {
+    const { root, dir, parent } = await repoWithMutation(SKILL_V2);
+    const claude = fakeClaude({ trainYes: () => [true, true], blocker: true });
+    const result = await runRound(deps(root, dir, claude.runner, gitOps(root)), {
+      ...opts,
+      type: "a",
+      description: "x",
+    });
+    expect(result.lines[0]).toStartWith("Round 1: vetoed");
+    expect(run(root, "rev-parse", "HEAD")).toBe(parent);
+    expect(readFileSync(join(root, "skills", "demo-skill", "SKILL.md"), "utf8")).toBe(SKILL_V1);
+  });
+
+  test("a kept round leaves HEAD in place", async () => {
+    const { root, dir, head } = await repoWithMutation(SKILL_V2);
+    const claude = fakeClaude({ trainYes: () => [true, true], heldYes: [true, true] });
+    const result = await runRound(deps(root, dir, claude.runner, gitOps(root)), {
+      ...opts,
+      type: "a",
+      description: "x",
+    });
+    expect(result.lines[0]).toStartWith("Round 1: kept");
+    expect(run(root, "rev-parse", "HEAD")).toBe(head);
+  });
+
+  test("a frontmatter edit is refused and HEAD stays", async () => {
+    const { root, dir, head } = await repoWithMutation(SKILL_FM);
+    const claude = fakeClaude({ trainYes: () => [true, true] });
+    const result = await runRound(deps(root, dir, claude.runner, gitOps(root)), {
+      ...opts,
+      type: "b",
+      description: "x",
+    });
+    expect(result.exitCode).toBe(2);
+    expect(claude.calls).toHaveLength(0);
+    expect(run(root, "rev-parse", "HEAD")).toBe(head);
   });
 });

@@ -1014,11 +1014,12 @@ export async function runBaseline(
   const notes: string[] = [];
   let train: SampleResult[] = [];
   let held: SampleResult[] = [];
+  let again: SampleResult[] = [];
   let noise = 0;
   for (let attempt = 0; ; attempt++) {
     train = await runArm(ctx, config.tests, samples, body);
     held = await runArm(ctx, config.heldOut, samples, body);
-    const again = await runArm(ctx, config.tests, samples, body);
+    again = await runArm(ctx, config.tests, samples, body);
     if (budget.exhausted) {
       return { exitCode: 1, lines: [`Baseline not logged: ${budgetMessage(budget)}`] };
     }
@@ -1058,7 +1059,7 @@ export async function runBaseline(
   );
   if (budget.exhausted) lines.push(`Note: judge check incomplete, ${budgetMessage(budget)}`);
   const flips = flippingItems(train, second);
-  const zeroTrain = alwaysZero(train, items);
+  const zeroTrain = alwaysZero([...train, ...again], items);
   const zeroHeld = alwaysZero(held, items).length;
 
   const round = hasRows ? Math.max(...loaded.rows.map((r) => r.round)) + 1 : 0;

@@ -23,6 +23,12 @@ import {
   runBaseline,
   runRound,
 } from "../lib/autoresearch.ts";
+import {
+  collectText,
+  KILL_DRAIN_GRACE_MS,
+  killProcessTree,
+  settlesWithin,
+} from "../lib/process-tree.ts";
 
 const DEFAULT_CONCURRENCY = 3;
 const DEFAULT_MAX_COST = 5;
@@ -116,13 +122,15 @@ function claudeRunner(cwd: string) {
       stdout: "pipe",
       stderr: "ignore",
     });
-    const timer = setTimeout(() => proc.kill("SIGKILL"), RUN_TIMEOUT_MS);
-    try {
-      const [stdout] = await Promise.all([new Response(proc.stdout).text(), proc.exited]);
-      return parseClaudeOutput(stdout);
-    } finally {
-      clearTimeout(timer);
+    const stdout = collectText(proc.stdout);
+    const finished = Promise.all([proc.exited, stdout.done]);
+    if (!(await settlesWithin(finished, RUN_TIMEOUT_MS))) {
+      killProcessTree(proc);
+      await settlesWithin(finished, KILL_DRAIN_GRACE_MS);
+      stdout.cancel();
+      return { text: null, costUsd: 0, budgetHit: false, error: "timed out" };
     }
+    return parseClaudeOutput(stdout.text());
   };
 }
 
