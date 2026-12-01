@@ -907,15 +907,15 @@ mock.module("node:fs/promises", () => ({ ...original,
     ];
     const snapshot = (claude: string) =>
       Promise.all(state.map((name) => readFile(join(claude, name), "utf8")));
-    const refused = async (home: string, expected: string) => {
+    const refused = async (home: string, expected: string, args: string[] = []) => {
       const claude = join(home, ".claude");
       const before = await snapshot(claude);
-      const result = await runInstall(home);
+      const result = await runInstall(home, args);
       const output = `${result.stdout}\n${result.stderr}`;
       expect(result.exitCode).not.toBe(0);
       expect(output).toContain(expected);
-      expect(output).toContain("--accept-overrides");
       expect(await snapshot(claude)).toEqual(before);
+      return output;
     };
 
     test("new overrides stop a non-interactive install until --accept-overrides", async () => {
@@ -927,7 +927,11 @@ mock.module("node:fs/promises", () => ({ ...original,
           join(claude, "personal-overrides.json"),
           JSON.stringify({ safetyNet: { allow: ["git-push-main"] } }),
         );
-        await refused(home, "+ safety-net allow git-push-main");
+        expect(await refused(home, "+ safety-net allow git-push-main")).toContain(
+          "--accept-overrides",
+        );
+        // migrate-only keeps an older installed verify-hooks, which cannot show the change.
+        await refused(home, "run a full setup", ["--migrate-only", "--accept-overrides"]);
 
         const accepted = await runInstall(home, ["--accept-overrides"]);
         expect(accepted.exitCode, accepted.stderr).toBe(0);

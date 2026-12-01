@@ -105,6 +105,7 @@ import { CLAUDE_JSON_PATH, type McpServers, removeManagedMcpServers } from "./li
 import {
   appliedOverrides,
   decideOverrideChange,
+  overrideChanges,
   readPersonalOverrides,
 } from "./lib/personal-overrides.ts";
 import { CLAUDE_DIR, getTimestamp, installPaths, isWindows } from "./lib/platform.ts";
@@ -522,6 +523,18 @@ async function main(): Promise<number> {
       ? undefined
       : (await readSettingsBaseline(CLAUDE_DIR))?.personal_overrides;
     const applied = appliedOverrides(personalOverrides, await composeSettings(args.sourceDir));
+    // --migrate-only refreshes the fingerprint without copying src/, so an older
+    // installed verify-hooks would never show the user the new set.
+    const changes = overrideChanges(recorded, applied);
+    if (args.migrateOnly && changes.length > 0) {
+      error(
+        `personal-overrides.json differs from what the last install applied: ${changes.join("; ")}`,
+      );
+      error(
+        "--migrate-only does not apply changed personal overrides; run a full setup (bash setup.sh) instead.",
+      );
+      return 1;
+    }
     const decision = await decideOverrideChange(recorded, applied, {
       accept: args.acceptOverrides,
       interactive: isInteractive(),
