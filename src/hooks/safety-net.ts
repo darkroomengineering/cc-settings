@@ -2183,12 +2183,17 @@ const MAX_BRACE_WORDS = 64;
 function braceExpand(word: string): string[] | null {
   if (!word.includes("{")) return [word];
   if (word.length > MAX_BRACE_WORD) return null;
+  // braceList scans from every `{`, so many unclosed ones cost seconds.
+  if ((word.match(/\{/g)?.length ?? 0) > MAX_BRACE_WORDS) return null;
   const words = [word];
-  for (;;) {
-    const at = words.findIndex((w) => braceList(w) !== null);
-    if (at < 0) break;
+  // Words before `at` hold no list, so each word is read once.
+  for (let at = 0; at < words.length; ) {
     const w = words[at] as string;
-    const list = braceList(w) as BraceList;
+    const list = braceList(w);
+    if (list === null) {
+      at++;
+      continue;
+    }
     if (words.length + list.parts.length - 1 > MAX_BRACE_WORDS) return null;
     const head = w.slice(0, list.at);
     const tail = w.slice(list.end);
@@ -2717,8 +2722,9 @@ const RAW_WORD_RE =
 
 // The scan's own brace reader, separate from braceExpand: it reads raw words, where
 // quotes and backslashes decide what is structure. Every limit ends in a block.
-const MAX_SCAN_BRACES = 128; // `{` in one word
-const MAX_SCAN_BRACE_CHARS = 64 * 1024; // characters expanded across the command
+const MAX_SCAN_BRACES = 128; // bare `{` in one word
+const MAX_SCAN_BRACE_WORDS = 1024; // words from one word
+const MAX_SCAN_BRACE_CHARS = 256 * 1024; // characters expanded across the command
 
 // The leftmost `{a,b}` list of a raw word, the one bash expands first, in one pass.
 // Quoted text and escaped characters are literal, and `${...}` is a parameter.
@@ -2765,7 +2771,7 @@ function rawBraceWords(word: string, budget: { chars: number }): string[] | null
       words.push(next);
       continue;
     }
-    if (words.length + queue.length + list.parts.length > MAX_BRACE_WORDS) return null;
+    if (words.length + queue.length + list.parts.length > MAX_SCAN_BRACE_WORDS) return null;
     const head = next.slice(0, list.at);
     const tail = next.slice(list.end);
     for (const part of list.parts) {
@@ -2849,7 +2855,11 @@ function checkFlatWords(cmd: string): void {
     }
   }
   const masked = maskInlineReaderOperands(cmd).replace(OUTPUT_REDIRECT_RE, " ");
-  const unreadBraces = braceExpandedWords(masked.replace(/\\\r?\n/g, "")) === null;
+  // Bash never brace-expands a heredoc body, so the limit is checked on the
+  // commands alone (substitutions in an unquoted body are commands too).
+  const scan = scanShell(masked);
+  const commands = scan.unterminated ? masked : scan.segments.map((s) => s.clean).join("\n");
+  const unreadBraces = braceExpandedWords(commands.replace(/\\\r?\n/g, "")) === null;
   for (const words of flatWordLists(masked)) {
     const reader = words.find((w) => SECRET_READERS.has(basename(w).toLowerCase()));
     const file = words.find(isSecretEnvWord);

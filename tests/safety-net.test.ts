@@ -1010,6 +1010,10 @@ describe("TS safety-net — brace expansion stays bounded", () => {
     ["one word of unclosed braces", `grep KEY ${nested}`],
     ["twenty words of unclosed braces", `grep KEY ${Array(20).fill(nested).join(" ")}`],
     ["a list that makes too many words", `cat ${"{a,b}".repeat(12)}`],
+    // braceExpand serves the push rule and the command word.
+    ["unclosed braces in a push", `git push origin ${nested}`],
+    ["unclosed braces behind a nested git push", `ls git push origin ${nested}`],
+    ["unclosed braces in the command word", `${nested} x`],
   ] as const) {
     test(name, async () => {
       await decide("grep KEY README.md");
@@ -1021,6 +1025,21 @@ describe("TS safety-net — brace expansion stays bounded", () => {
 
   test("quoted braces do not count toward the limits", async () => {
     expect((await decide(`cat '${"{".repeat(200)}' README.md`)).decision).toBe("allow");
+  });
+
+  test("ordinary brace lists and heredoc JSON beside a reader stay allowed", async () => {
+    const objects = Array.from({ length: 20 }, (_, i) => `{"a":${i},"b":2}`).join(",");
+    for (const cmd of [
+      "cat packages/{a,b,c,d}/src/{x,y,z}/{index,types,utils}.{ts,tsx}",
+      `cat > out.json <<'EOF'\n[${objects}]\nEOF`,
+      `cat > out.json <<EOF\n[${objects}]\nEOF`,
+    ]) {
+      expect((await decide(cmd)).decision).toBe("allow");
+    }
+  });
+
+  test("a brace-built .env inside a heredoc substitution still blocks", async () => {
+    expect((await decide("cat <<EOF\n$(cat {x,.env})\nEOF")).decision).toBe("block");
   });
 });
 
