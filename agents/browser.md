@@ -19,6 +19,11 @@ hooks:
           command: bun --no-env-file --config="$HOME/.claude/src/bunfig.toml" "$HOME/.claude/src/hooks/browser-guard.ts"
           timeout: 5
           onFailure: block
+  Stop:
+    - hooks:
+        - type: command
+          command: bun --no-env-file --config="$HOME/.claude/src/bunfig.toml" "$HOME/.claude/src/hooks/browser-close.ts"
+          timeout: 10
 maxTurns: 70
 effort: medium
 color: magenta

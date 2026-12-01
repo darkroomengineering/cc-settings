@@ -39,9 +39,9 @@ export function parseArgs(argv: readonly string[]): ParsedArgs {
 export type LockState =
   | { state: "free" }
   | { state: "stale"; pid: number }
-  | { state: "in-use"; detail: string };
+  | { state: "in-use"; detail: string; pid?: number };
 
-function pidAlive(pid: number): boolean {
+export function pidAlive(pid: number): boolean {
   try {
     process.kill(pid, 0);
     return true;
@@ -82,7 +82,7 @@ export function profileLock(
     return { state: "in-use", detail: `unreadable SingletonLock target ${target}` };
   }
   return isAlive(pid)
-    ? { state: "in-use", detail: `Chrome pid ${pid} holds it` }
+    ? { state: "in-use", detail: `Chrome pid ${pid} holds it`, pid }
     : { state: "stale", pid };
 }
 

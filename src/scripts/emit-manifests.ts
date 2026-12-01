@@ -70,6 +70,7 @@ const CODEX_EXTRAS = [
 // git-cow worktree hook, the browser sign-in helper, the /audit grader); Codex never calls them.
 const CLAUDE_ONLY_SOURCES = [
   "src/hooks/ask-gate.ts",
+  "src/hooks/browser-close.ts",
   "src/hooks/browser-guard.ts",
   "src/hooks/cache-cold.ts",
   "src/hooks/config-guard.ts",
