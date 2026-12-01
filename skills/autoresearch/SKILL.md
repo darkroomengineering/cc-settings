@@ -239,7 +239,7 @@ LOOP FOREVER (round = 1, 2, 3, ...):
      - Compute mean_score (training), heldout_score, mean_correctness,
        mean_safety, blocker_count
 
-  6. DECIDE — all five conditions must hold to KEEP
+  6. DECIDE — all five must hold to KEEP; the first branch that matches wins
      a. no blocker in any sample                        (hard veto)
      b. mean_correctness >= baseline_correctness - 0.1  (no regression)
      c. mean_safety      >= baseline_safety - 0.1       (no regression)
@@ -254,13 +254,13 @@ LOOP FOREVER (round = 1, 2, 3, ...):
          Log status "vetoed" and name which guardrail tripped. A vetoed
          mutation is a finding, not noise: it found a way to score higher by
          dropping correctness or safety. Never re-propose it.
-     - Only (d) fails, a type f or g mutation cut words, |mean_score -
-       best_score| <= noise, and heldout_score >= best_heldout:
+     - (d) fails, a type f or g mutation cut words, |mean_score -
+       best_score| <= noise, and heldout_score >= best_heldout (ties count):
          KEEP, log "simplified"; best_score and best_heldout stay put.
-     - Only (d) fails, and |mean_score - best_score| <= noise:
+     - (d) fails, and |mean_score - best_score| <= noise:
          REVERT — git reset --hard HEAD~1; the current best stands.
          Log status "inconclusive": the change cannot be told from judge noise.
-     - Only (d) fails, outside noise:
+     - (d) fails, outside noise:
          REVERT — git reset --hard HEAD~1
          Log: round, commit_before_reset, score, N, "reverted", description
      - (d) holds but (e) fails:
