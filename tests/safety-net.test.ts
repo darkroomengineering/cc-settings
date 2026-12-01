@@ -3093,6 +3093,11 @@ describe("TS safety-net — updates of main or master", () => {
       'git -C "/tmp/x stash" -P{,} stash clear',
       'git -C "/tmp/x stash" {-P,-p} {checkout,--} .',
       'git -C "/tmp/x stash" st?sh clear',
+      'git -P{,} checkout "src/my file.ts"',
+      'git {checkout,} "src/my file.ts"',
+      "git {checkout,} src/my\\ file.ts",
+      'git ch?ckout "src/my file.ts"',
+      'git checkout "src/my file.ts"',
       // A reading keeps the environment of the command it came from.
       "G='env HUSKY=0 git'; $G co?mit -m x",
     ]) {

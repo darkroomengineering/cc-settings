@@ -603,7 +603,7 @@ function analyzeGitAfterVerb(afterVerb: string, cmd: string, segment: string): v
       // BLOCK: bareword pathspec-looking targets (`git checkout .`,
       // `git checkout src/file.ts`) — same hazard as the `--` form, just
       // without the explicit separator.
-      const positional = subargs.split(/\s+/).filter((t) => t && !t.startsWith("-"));
+      const positional = tokenizeArgs(subargs).filter((t) => t && !t.startsWith("-"));
       if (positional.some((t) => looksLikePathspec(t))) {
         block(
           "git checkout <path> discards uncommitted changes without --",
