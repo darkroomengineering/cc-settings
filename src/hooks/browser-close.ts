@@ -71,6 +71,15 @@ export function decide(
   if (!chrome || !server) {
     return { action: "skip", reason: `the parents of Chrome pid ${lock.pid} were not found` };
   }
+  // A stale lock can name a reused pid: signal it only when it looks like Chrome
+  // and its parent is a chrome-devtools server.
+  if (
+    !basename(server.comm).startsWith(SERVER_COMM_PREFIX) ||
+    !/chrom/i.test(basename(chrome.comm)) ||
+    basename(chrome.comm).startsWith(SERVER_COMM_PREFIX)
+  ) {
+    return { action: "skip", reason: `pid ${lock.pid} is not a chrome-devtools server's Chrome` };
+  }
   if (server.ppid !== owner) {
     return {
       action: "skip",

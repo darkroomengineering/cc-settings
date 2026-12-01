@@ -147,6 +147,18 @@ describe("decide", () => {
     expect(decide(lock, CLAUDE, ps).action).toBe("skip");
   });
 
+  test("skips a reused pid that is not Chrome, or whose parent is not a chrome-devtools server", () => {
+    const owner = hookOwner(HOOK_BUN, psOf(TREE));
+    const lock: LockState = { state: "in-use", detail: "", pid: CHROME };
+    const worker = { ...TREE, [CHROME]: { ppid: SERVER, comm: "node" } };
+    expect(decide(lock, owner, psOf(worker)).action).toBe("skip");
+    const foreignParent = {
+      ...TREE,
+      [SERVER]: { ppid: CLAUDE, comm: "/opt/homebrew/bin/node" },
+    };
+    expect(decide(lock, owner, psOf(foreignParent)).action).toBe("skip");
+  });
+
   test("skips when the owner or Chrome's parents are unknown", () => {
     expect(decide(held(CHROME), undefined, ps).action).toBe("skip");
     expect(decide(held(999), CLAUDE, ps).action).toBe("skip");
