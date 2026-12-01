@@ -147,7 +147,7 @@ async function main(argv: readonly string[]): Promise<number> {
   if (lock.state === "in-use") {
     console.error(
       `The browser profile is in use: ${lock.detail}.\n` +
-        "A browser agent run or another sign-in window holds it. Wait for it to finish or close that window, then retry.",
+        "A browser agent run or another sign-in Chrome holds it. Wait for the run to finish or quit that Chrome, then retry.",
     );
     return 1;
   }
@@ -173,8 +173,8 @@ async function main(argv: readonly string[]): Promise<number> {
   console.log(
     [
       `Opened ${parsed.url} in the browser agent's Chrome profile (${profile}).`,
-      "Sign in in the window that opened, then close the window.",
-      "The browser agent can't start while that window is open.",
+      "Sign in in the window that opened, then quit that Chrome (Cmd+Q on macOS: closing the window there leaves Chrome running).",
+      "The browser agent can't start while that Chrome is running.",
       "This needs you at this machine; it won't work over Remote Control.",
     ].join("\n"),
   );
