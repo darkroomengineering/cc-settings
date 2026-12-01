@@ -293,6 +293,7 @@ export async function cachedPrCount(cwd: string, now = Date.now()): Promise<numb
         cwd,
         detached: true,
         stdio: "ignore",
+        windowsHide: true,
       });
       child.on("error", () => {});
       child.unref();
