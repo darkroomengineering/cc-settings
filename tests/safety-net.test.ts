@@ -2972,6 +2972,9 @@ describe("TS safety-net — updates of main or master", () => {
       "/bin/r[!M] -rf ~",
       "/bin/r[Z-n] -rf ~",
       "/usr/bin/g[a-Z]t push origin +HEAD:main",
+      // A lone quote in a word cannot open a quote that hides the next word.
+      '/bin/r? -rf "x\'" ~',
+      '{rm,} -rf "x\'" ~',
     ]) {
       test(`block: ${JSON.stringify(cmd)}`, () => expectBlock(cmd, feature));
     }

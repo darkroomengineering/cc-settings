@@ -3417,12 +3417,19 @@ function checkSegmentText(
 }
 
 // A parsed word as the rules that read text see it: quoted when it holds
-// whitespace, so `-C "/tmp/x stash"` stays one word. Double quotes keep a
-// `$HOME` in it readable as a variable; single quotes are the fallback for a
-// word that holds a double quote or a backslash.
+// whitespace or a quote or backslash, so `-C "/tmp/x stash"` stays one word and
+// a lone `'` cannot open a quote that swallows the next word. Double quotes keep
+// a `$HOME` in it readable as a variable; single quotes are the fallback for a
+// word that holds a double quote or a backslash. `tokenizeArgs` reads no
+// backslash escapes, so a word holding both kinds of quote is spelled as
+// adjacent quoted pieces (`'a'"'"'b'`), which it and the shell read back alike.
 function textWord(word: string): string {
-  if (!/\s/.test(word)) return word;
-  return /["\\]/.test(word) ? shellQuote(word) : `"${word}"`;
+  if (!/[\s'"\\]/.test(word)) return word;
+  if (!/["\\]/.test(word)) return `"${word}"`;
+  return word
+    .split("'")
+    .map((piece) => (piece ? `'${piece}'` : ""))
+    .join(`"'"`);
 }
 
 function analyzeSegment(

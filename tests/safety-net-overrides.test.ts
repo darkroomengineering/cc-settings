@@ -247,6 +247,8 @@ describe("personal safety-net overrides", () => {
       "git {push,} --force origin feature",
       "git pu?h --force origin feature",
       "git {-p,push} --force origin feature",
+      'git {push,} --force origin "fe\'at"',
+      "git {push,} --force origin 'fe\"at'",
     ]) {
       expect(await decision(command)).toBe("block");
       expect(await decision(command, ["git-force-push"])).toBe("allow");
