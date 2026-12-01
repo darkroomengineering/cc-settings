@@ -467,53 +467,8 @@ async function main(): Promise<number> {
     return 0;
   }
 
-  // Single sentinel read for the whole run (N10) — version (for the
-  // version-delta summary), autoUpdate (prior enrollment decision), and the
-  // engine id all come from the same on-disk read instead of three
-  // sequential ones. Captured BEFORE we overwrite the sentinel later.
-  // `let`, not `const`: --fresh nulls these after physically deleting
-  // .cc-settings-version below, so the rest of the run takes the exact same
-  // branches it already takes on a genuine first install (see the --fresh
-  // cleanup block inside underInstallLock).
-  let priorDestructiveSentinel = await readDestructiveSentinel(CLAUDE_DIR);
-  if (priorDestructiveSentinel !== null) {
-    await validateClaudeManagedFiles(
-      priorDestructiveSentinel.ownership,
-      args.sourceDir,
-      priorDestructiveSentinel.profile ?? "full",
-    );
-  }
-  const preparedClaudeInstallOwnership = await prepareClaudeInstallOwnership(
-    args.sourceDir,
-    args.migrateOnly ? (priorDestructiveSentinel?.profile ?? args.profile) : args.profile,
-    priorDestructiveSentinel,
-    args.migrateOnly ? { validateTargetCollisions: false, claimManagedAbsentGenerated: false } : {},
-  );
-  const sentinel = await readSentinelInfo(CLAUDE_DIR);
-  const sentinelState = await readSentinel(CLAUDE_DIR);
-  const enrolledRepoPath = await resolveEnrolledRepoPath(args.sourceDir);
-  let prevInstalledVersion = sentinel.version;
-  let priorAutoUpdate = sentinel.autoUpdate;
-  // Prior install's exact echo of what it wrote to ~/.claude.json's
-  // engine-managed servers — captured BEFORE writeVersionSentinel overwrites
-  // the sentinel below (see FIX B: mcp.ts isStaleCcOutput's priorWritten arg).
-  let priorMcpWritten = sentinel.mcpWritten;
-
-  // Resolve the code-intel engine once (env > explicit prior sentinel >
-  // default) and thread it through dependency install, settings, and the
-  // sentinel write. See resolveEngine's precedence doc in code-intel-engine.ts.
-  const { engine, explicit: engineExplicit } = await resolveEngine(CLAUDE_DIR, sentinel);
-
-  // Frontmatter validation — catches typos in agents/*.md and skills/*/SKILL.md
-  // before we ship them to ~/.claude/. Non-fatal; warn and continue so a single
-  // bad agent doesn't block the rest of the install.
-  const fmIssues = await validateFrontmatters(args.sourceDir).catch(() => []);
-  const fmWarning = formatFrontmatterIssues(fmIssues);
-  if (fmWarning) warn(fmWarning);
-
-  // Every question is asked here, before the lock and before any file changes,
-  // so the install itself runs unattended. The Codex question already ran in
-  // resolveInstallTarget. Non-interactive runs get the same defaults as before.
+  // The override gate runs before anything writes, including the backup
+  // prepareClaudeInstallOwnership makes of an edited CLAUDE.md.
   // Personal overrides apply on the full profile only. --fresh discards the
   // record of the last install, so every override counts as new.
   let personalOverrides: PersonalOverrides | undefined;
@@ -568,6 +523,54 @@ async function main(): Promise<number> {
       info(`Personal overrides no longer apply: ${decision.changes.join("; ")}`);
     }
   }
+
+  // Single sentinel read for the whole run (N10) — version (for the
+  // version-delta summary), autoUpdate (prior enrollment decision), and the
+  // engine id all come from the same on-disk read instead of three
+  // sequential ones. Captured BEFORE we overwrite the sentinel later.
+  // `let`, not `const`: --fresh nulls these after physically deleting
+  // .cc-settings-version below, so the rest of the run takes the exact same
+  // branches it already takes on a genuine first install (see the --fresh
+  // cleanup block inside underInstallLock).
+  let priorDestructiveSentinel = await readDestructiveSentinel(CLAUDE_DIR);
+  if (priorDestructiveSentinel !== null) {
+    await validateClaudeManagedFiles(
+      priorDestructiveSentinel.ownership,
+      args.sourceDir,
+      priorDestructiveSentinel.profile ?? "full",
+    );
+  }
+  const preparedClaudeInstallOwnership = await prepareClaudeInstallOwnership(
+    args.sourceDir,
+    args.migrateOnly ? (priorDestructiveSentinel?.profile ?? args.profile) : args.profile,
+    priorDestructiveSentinel,
+    args.migrateOnly ? { validateTargetCollisions: false, claimManagedAbsentGenerated: false } : {},
+  );
+  const sentinel = await readSentinelInfo(CLAUDE_DIR);
+  const sentinelState = await readSentinel(CLAUDE_DIR);
+  const enrolledRepoPath = await resolveEnrolledRepoPath(args.sourceDir);
+  let prevInstalledVersion = sentinel.version;
+  let priorAutoUpdate = sentinel.autoUpdate;
+  // Prior install's exact echo of what it wrote to ~/.claude.json's
+  // engine-managed servers — captured BEFORE writeVersionSentinel overwrites
+  // the sentinel below (see FIX B: mcp.ts isStaleCcOutput's priorWritten arg).
+  let priorMcpWritten = sentinel.mcpWritten;
+
+  // Resolve the code-intel engine once (env > explicit prior sentinel >
+  // default) and thread it through dependency install, settings, and the
+  // sentinel write. See resolveEngine's precedence doc in code-intel-engine.ts.
+  const { engine, explicit: engineExplicit } = await resolveEngine(CLAUDE_DIR, sentinel);
+
+  // Frontmatter validation — catches typos in agents/*.md and skills/*/SKILL.md
+  // before we ship them to ~/.claude/. Non-fatal; warn and continue so a single
+  // bad agent doesn't block the rest of the install.
+  const fmIssues = await validateFrontmatters(args.sourceDir).catch(() => []);
+  const fmWarning = formatFrontmatterIssues(fmIssues);
+  if (fmWarning) warn(fmWarning);
+
+  // Every question is asked here, before the lock and before any file changes,
+  // so the install itself runs unattended. The Codex question already ran in
+  // resolveInstallTarget. Non-interactive runs get the same defaults as before.
   const skillsDir = join(CLAUDE_DIR, "skills");
   const typesafeKey = await askTypesafeKeyUpfront(args.profile, args.typesafeKey, args.fresh);
   const autoUpdateAnswer = await askAutoUpdateUpfront(args, args.fresh ? null : priorAutoUpdate);

@@ -927,9 +927,16 @@ mock.module("node:fs/promises", () => ({ ...original,
           join(claude, "personal-overrides.json"),
           JSON.stringify({ safetyNet: { allow: ["git-push-main"] } }),
         );
+        // A refusal comes before any other write, such as the backup of an edited CLAUDE.md.
+        await writeFile(join(claude, "CLAUDE.md"), "edited by hand\n");
         expect(await refused(home, "+ safety-net allow git-push-main")).toContain(
           "--accept-overrides",
         );
+        expect(
+          (await readdir(join(claude, "backups")).catch(() => [])).filter((name) =>
+            name.includes(".user-edit-"),
+          ),
+        ).toEqual([]);
         // migrate-only keeps an older installed verify-hooks, which cannot show the change.
         await refused(home, "run a full setup", ["--migrate-only", "--accept-overrides"]);
 
