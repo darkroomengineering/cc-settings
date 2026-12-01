@@ -3455,13 +3455,15 @@ const STDIN_PATHS = new Set(["/dev/stdin", "/dev/fd/0", "/proc/self/fd/0"]);
 
 function scriptsRunBy(c: Command, previous: Command | undefined, seg: ShellSegment): string[] {
   if (c.word === "eval") return [c.args.join(" ")];
-  if (!SHELLS.has(c.word)) return [];
-  const hasCommandString = c.args.some((t) => /^-[a-zA-Z]*c[a-zA-Z]*$/.test(t));
+  // `source` and `.` run their first operand as a script in the current shell.
+  const source = c.word === "source" || c.word === ".";
+  if (!SHELLS.has(c.word) && !source) return [];
+  const hasCommandString = !source && c.args.some((t) => /^-[a-zA-Z]*c[a-zA-Z]*$/.test(t));
   if (hasCommandString) return [];
 
   const scripts: string[] = [];
   const files: string[] = [];
-  for (const t of positionals(c.args, ["-o", "-O", "+o", "+O"])) {
+  for (const t of positionals(c.args, source ? [] : ["-o", "-O", "+o", "+O"])) {
     const sub = t.match(PROCESS_SUBSTITUTION_RE);
     const output = sub ? processSubstitutionOutput(seg.subs[Number(sub[1])] ?? "") : null;
     if (output !== null) scripts.push(output);

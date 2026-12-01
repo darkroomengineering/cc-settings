@@ -1052,6 +1052,10 @@ describe("TS safety-net — brace expansion stays bounded", () => {
       `bash ${path} with a heredoc`,
       `bash ${path} <<'EOF'\ncat .{e,}nv\nEOF`,
     ]),
+    // `source` and `.` run their script in the current shell.
+    ["source /dev/stdin", "source /dev/stdin <<'EOF'\ncat .{e,}nv\nEOF"],
+    [". /dev/stdin", ". /dev/stdin <<'EOF'\ncat .{e,}nv\nEOF"],
+    ["source of an echo substitution", "source <(echo 'cat .{e,}nv')"],
     ...["csh", "tcsh", "fish"].map((shell) => [`${shell} -c`, `${shell} -c 'cat .{e,}nv'`]),
     ["a substitution in double quotes", 'echo "$(cat .{e,}nv)"'],
     ["a backtick substitution in double quotes", 'echo "`cat .{e,}nv`"'],
