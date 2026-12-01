@@ -201,6 +201,30 @@ non-droppable in Read, Edit, Write, and Bash. Editing the overrides file alone
 cannot change a running session's allow list; it takes effect on the next
 `bash setup.sh`.
 
+An agent can write the overrides file and run setup itself, and setup then
+refreshes the hooks fingerprint, so the fingerprint cannot flag the change.
+Two things make it visible instead:
+
+- Setup records the applied set (known `safetyNet.allow` IDs, `dropAsk` and
+  `dropDeny`, deduplicated and sorted) in `~/.claude/.cc-settings-baseline.json`.
+  When the file's set differs from that record, in either direction, setup
+  lists each added and removed entry and asks on a terminal, defaulting to no.
+  A non-interactive run (an agent's Bash tool, CI, the scheduled auto-update)
+  stops before changing anything and names the entries and the flag.
+  `--accept-overrides` applies the new set without asking; it is meant for
+  automation a person set up. A first install with overrides, a record written
+  before this check existed, and `--fresh` all count as changed. A declined or
+  refused run leaves settings.json, the sentinel, the baseline and the
+  fingerprint as they were.
+- Every session start prints `ℹ cc-settings: safety-net checks lifted by
+  personal overrides: <ids>`, read from the installed Bash dispatcher command,
+  whenever any check is lifted.
+
+Residual: the record lives in `~/.claude`, and an agent that can run setup can
+also pass `--accept-overrides` or edit the record. The confirmation stops an
+agent that runs setup without knowing about the check; the session-start line
+is the signal that stays in front of the user either way.
+
 ## The auto-update launchd job — a persistence surface outside the four layers
 
 `setup.sh` can register a macOS `launchd` job (`com.darkroom.cc-settings-autoupdate`,
@@ -478,9 +502,13 @@ safety-net uses. The permission prompt and the deny-list remain the boundary.
 - Interpreter one-liners that read secrets (`python3 -c`, `node -e`,
   `bun -e`), `grep -r` over a directory that holds a secret file, and paths
   built at runtime, including globs in the command word (`dotenv? get K`).
-- Brace expansion, `xargs` stdin, and a variable passed as an argument
-  (`cat {.en,}v`, `echo .env | xargs cat`, `f=.env; cat "$f"`). The
-  main-push rule is the exception: a push whose command word, destination,
+- Brace expansion, `xargs` stdin, and a variable passed as an argument that
+  build a home secret path (`cat ~/.{ssh,x}/id_rsa`,
+  `echo ~/.ssh/id_rsa | xargs cat`, `f=~/.ssh/id_rsa; cat "$f"`). A word
+  naming a `.env` file next to a reader blocks however it is built
+  (`cat {.en,}v`, `grep .{KEY,/.env}`, `echo .env | xargs cat`,
+  `f=.env; cat "$f"`); a quoted brace list in a pattern stays text
+  (`grep '{KEY,.env}' README.md`). The main-push rule is the exception: a push whose command word, destination,
   branch or repository it cannot read asks instead of passing (see below).
 - A push of main from inside a script file, a git alias or a git hook, and
   the submodule pushes that `push.recurseSubmodules=on-demand` or

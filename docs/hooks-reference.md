@@ -521,7 +521,10 @@ sorted, known `safetyNet.allow` IDs into the Bash dispatcher's
 never reads the overrides file or accepts an allow list from the environment.
 The hooks fingerprint covers the installed argument; hook auditing flags
 malformed arguments and unknown IDs. An empty list leaves the shipped command
-unchanged, and reinstalling replaces the configured suffix.
+unchanged, and reinstalling replaces the configured suffix. When the file's
+overrides differ from what the last install applied, setup asks on a terminal
+and stops when run non-interactively unless given `--accept-overrides`.
+`verify-hooks.ts` names the lifted checks at every session start.
 
 <!-- BEGIN AUTOGEN:hooks PreToolUse:Bash -->
 
