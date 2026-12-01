@@ -240,6 +240,16 @@ describe("personal safety-net overrides", () => {
       "block",
     );
   });
+  test("force override reads a brace or glob spelling like the literal push", async () => {
+    for (const command of [
+      "git {push,} --force origin feature",
+      "git pu?h --force origin feature",
+      "git {-p,push} --force origin feature",
+    ]) {
+      expect(await decision(command)).toBe("block");
+      expect(await decision(command, ["git-force-push"])).toBe("allow");
+    }
+  });
   test("force past parser caps retains its block", async () => {
     const command = `script ${"git status ".repeat(9)}git push --force origin feature`;
     expect(await decision(command)).toBe("block");

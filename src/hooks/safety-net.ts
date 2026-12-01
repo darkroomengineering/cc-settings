@@ -91,8 +91,11 @@ let allowedChecks = new Set<string>();
 let plainRmInvocation = false;
 const pendingForceChecks = new Map<string, { reason: string; cmd: string }>();
 
-function forceCheckKey(cmd: string, args: string[]): string {
-  return JSON.stringify([cmd, args]);
+// A forced push is known by its git arguments alone: the text rule reads it from
+// the line or from a reading rebuilt from it, and the push rule clears it from
+// the parsed command, so both must name it the same way.
+function forceCheckKey(args: string[]): string {
+  return JSON.stringify(args);
 }
 
 function block(reason: string, cmd?: string): never;
@@ -654,7 +657,7 @@ function analyzeGitAfterVerb(afterVerb: string, cmd: string): void {
         const reason = `git ${sub} --force can overwrite remote history`;
         block(reason, cmd, sub === "push" ? "git-force-push" : undefined);
         const stage = splitPipes(`git ${afterVerb}`)[0] ?? "";
-        pendingForceChecks.set(forceCheckKey(cmd, parseCommand(stage).args), { reason, cmd });
+        pendingForceChecks.set(forceCheckKey(parseCommand(stage).args), { reason, cmd });
       };
       if (/(^|\s)--force(\s|$)/.test(padded)) forceBlock();
       // Bundled short flags: `-uf`, `-fu`, etc. all include a force flag
@@ -2357,7 +2360,7 @@ function checkRefUpdate(
       cmd,
     );
   }
-  if (!toMain && !unknown && !u.submodules) pendingForceChecks.delete(forceCheckKey(cmd, c.args));
+  if (!toMain && !unknown && !u.submodules) pendingForceChecks.delete(forceCheckKey(c.args));
   if (u.submodules) pendingAsks.push(SUBMODULE_PUSH_ASK);
   if (!toMain && !unknown) return;
   if (
