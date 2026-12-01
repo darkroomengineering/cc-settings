@@ -23,6 +23,6 @@
 		"Explain how the App Store review guidelines treat in-app purchases for SaaS apps.",
 		"Check our Google Analytics for last week's traffic from Hacker News."
 	],
-	"min_recall": 0.8,
+	"min_recall": 0.9,
 	"max_false_trigger": 0.1
 }
