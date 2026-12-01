@@ -613,24 +613,30 @@ rules it holds for; one that names none holds for the push rule:
   +HEAD:main'` followed by `p` blocks, and so does `alias r=rm` followed by
   `r -rf ~`. An alias an `eval` script defines is recorded the same way,
   since `eval` runs in the same shell (`eval "alias p='...'"`), and so is
-  each `NAME=TEXT` argument of a command word the hook cannot read, which
-  may be `alias` (`A=alias; $A p='...'`). Every rule reads these added
-  commands. After a command word with a matching glob, a brace list, a `=`
+  one that another form of the command word defines (`{alias,p='...'}`,
+  `=alias p='...'`) and each `NAME=TEXT` argument of a command word the
+  hook cannot read, which may be `alias` (`A=alias; $A p='...'`). A new
+  text is added to the ones a name already has and never replaces them,
+  because the hook does not know which definition ran last:
+  `alias p='git push origin +HEAD:main'` followed by `$X p=true` and `p`
+  still blocks. Past 16 texts for one name, the command asks. Every rule
+  reads these added commands. After a command word with a matching glob, a brace list, a `=`
   or an alias, the hook trusts no directory, branch or variable for the
   rest of the command, so a later push that relies on the current branch
   asks.
 - **Globs and brace lists in a git subcommand.** The shell matches a glob
   against file names, so `git pu?h` runs push beside a file named `push`.
   When the word after `git` and its options holds `?`, `*`, a closed `[...]`
-  or a `{a,b}` list, every rule also reads the command once for each
-  subcommand a rule checks (`checkout`, `commit`, `config`, `merge`, `push`,
-  `reset`, `restore`, `send-pack`, `stash`, `submodule`, `subtree`) that the
-  glob matches in any letter case, or that the list puts first:
-  `git pu?h origin +HEAD:main`, `git st?sh clear` and
-  `git co{mmit,} --no-verify -m x` block, and `git s*` asks because it may
-  be `send-pack`. A list the hook does not expand is read as each of them.
-  A command word the hook cannot read is read as git here too
-  (`$G pu?h origin +HEAD:main` blocks).
+  or a `{a,b}` list, the rules that read the command, and the rules that
+  read its text, also read it once for each subcommand a rule checks
+  (`checkout`, `commit`, `config`, `merge`, `push`, `reset`, `restore`,
+  `send-pack`, `stash`, `submodule`, `subtree`) that the glob matches in any
+  letter case, or that the list puts first, with the empty words bash drops
+  left out: `git pu?h origin +HEAD:main`, `git st?sh clear`,
+  `git co{mmit,} --no-verify -m x` and `git {,push} origin +HEAD:main`
+  block, and `git s*` asks because it may be `send-pack`. A list the hook
+  does not expand is read as each of them. The same holds when git comes
+  from a variable the hook trusts (`G=git; $G pu?h origin +HEAD:main`).
 - **Git subcommands that are not literal text.** When the word after `git`
   and its options holds a variable or a substitution, the push rule and the
   git hook rule read the command more than once. A variable the hook trusts
@@ -777,7 +783,11 @@ Known limits, open for a follow-up:
   (`script -q /dev/null =git pu?h ...`).
 - A glob in a git subcommand is read as the subcommand alone. When it
   matches several files, the shell passes the other file names as more
-  arguments, which the hook does not see.
+  arguments, which the hook does not see. It is not read behind a command
+  word the hook cannot read (`$G pu?h origin +HEAD:main`), since reading
+  every such word as git would ask or block on `$MV r* old/`. The
+  AI-attribution check matches `git commit` in the raw text only, so a
+  commit spelled `git c?mmit` or `git -C . commit` passes it.
 - A zsh global alias (`alias -g`), which expands outside command position, is
   read as an ordinary alias. An alias defined in a shell startup file is not
   seen, nor is one defined by text the hook cannot read: an `eval` of a
