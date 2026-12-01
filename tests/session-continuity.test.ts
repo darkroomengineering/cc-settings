@@ -373,6 +373,123 @@ describe("Continuation — SessionStart(source:compact) surfaces the artifact tr
     }
   });
 
+  test("compact start quotes the user's last 3 messages verbatim, including one typed mid-turn", async () => {
+    const home = await mkdtemp(join(tmpdir(), "cc-cont-home-"));
+    const repo = await makeRepo("cont-prompts");
+    try {
+      const human = { kind: "human" };
+      const prompt = (uuid: string, content: unknown, extra: Record<string, unknown> = {}) =>
+        JSON.stringify({
+          type: "user",
+          uuid,
+          origin: human,
+          message: { role: "user", content },
+          ...extra,
+        });
+      const records = [
+        prompt("u1", "oldest message, must drop"),
+        prompt(
+          "u2",
+          "<command-message>cc</command-message>\n<command-name>/cc</command-name>\n<command-args>sync</command-args>",
+        ),
+        // Not typed by the user: each must be skipped.
+        JSON.stringify({
+          type: "user",
+          uuid: "n1",
+          origin: { kind: "task-notification" },
+          message: { role: "user", content: "<task-notification>done</task-notification>" },
+        }),
+        prompt("m1", "<system-reminder>meta</system-reminder>", { isMeta: true }),
+        JSON.stringify({
+          type: "user",
+          uuid: "c1",
+          isCompactSummary: true,
+          message: { role: "user", content: "This session is being continued" },
+        }),
+        JSON.stringify({
+          type: "user",
+          uuid: "t1",
+          message: {
+            role: "user",
+            content: [{ type: "tool_result", tool_use_id: "x", content: "tool output" }],
+          },
+        }),
+        JSON.stringify({
+          type: "attachment",
+          uuid: "q0",
+          attachment: {
+            type: "queued_command",
+            prompt: "<agent-message>report</agent-message>",
+            origin: { kind: "task-notification" },
+          },
+        }),
+        prompt("u3", "work on\n  274 and 277"),
+        // A resumed session replays records; the duplicate must not show twice.
+        prompt("u3", "work on\n  274 and 277"),
+        JSON.stringify({
+          type: "attachment",
+          uuid: "q1",
+          attachment: {
+            type: "queued_command",
+            prompt: "how does our orchestration compare?",
+            source_uuid: "s1",
+            origin: human,
+          },
+        }),
+        "{not json",
+      ];
+      const transcript = join(home, "transcript.jsonl");
+      await writeFile(transcript, `${records.join("\n")}\n`);
+
+      const { stdout, exit } = await runScript(
+        SESSION_START,
+        [],
+        repo,
+        home,
+        JSON.stringify({
+          session_id: "sess-cont-p",
+          source: "compact",
+          transcript_path: transcript,
+        }),
+      );
+      expect(exit).toBe(0);
+      const quoted = stdout.split("\n").filter((l) => l.startsWith("  > "));
+      expect(quoted).toEqual([
+        "  > /cc sync",
+        "  > work on 274 and 277",
+        "  > how does our orchestration compare?",
+      ]);
+      expect(stdout).toContain("[compact] The user's last messages, word for word (newest last):");
+    } finally {
+      await rm(home, { recursive: true, force: true });
+      await rm(repo, { recursive: true, force: true });
+    }
+  });
+
+  test("a missing transcript leaves the compact block without a messages section", async () => {
+    const home = await mkdtemp(join(tmpdir(), "cc-cont-home-"));
+    const repo = await makeRepo("cont-no-transcript");
+    try {
+      const { stdout, exit } = await runScript(
+        SESSION_START,
+        [],
+        repo,
+        home,
+        JSON.stringify({
+          session_id: "sess-cont-q",
+          source: "compact",
+          transcript_path: join(home, "gone.jsonl"),
+        }),
+      );
+      expect(exit).toBe(0);
+      expect(stdout).toContain("[compact] Context was compacted");
+      expect(stdout).not.toContain("last messages");
+    } finally {
+      await rm(home, { recursive: true, force: true });
+      await rm(repo, { recursive: true, force: true });
+    }
+  });
+
   test("a non-compact start (source:startup) emits no [compact] lines at all", async () => {
     const home = await mkdtemp(join(tmpdir(), "cc-cont-home-"));
     const repo = await makeRepo("cont-startup");
