@@ -2290,6 +2290,22 @@ describe("TS safety-net — updates of main or master", () => {
       ],
       ["an https remote", "git push origin main", repo("fix/x", [], "https://github.com/o/r.git")],
       ["an unconfigured remote name", "git push upstream main", repo("fix/x")],
+      // A remote moved off the disk earlier on the line, spelled with a glob or a list.
+      ...(
+        [
+          "git remote set-url origin https://github.com/x/y.git",
+          "git remote set-ur? origin https://github.com/x/y.git",
+          "git rem?te set-url origin https://github.com/x/y.git",
+          "git remote {set-url,x} origin https://github.com/x/y.git",
+        ] as const
+      ).map(
+        (move) =>
+          [
+            `${move}, then a push`,
+            `${move}; git push origin main`,
+            repo("main", [], bare),
+          ] as const,
+      ),
     ] as const) {
       test(`ask: ${name}`, () => expectAsk(cmd, cwd));
     }

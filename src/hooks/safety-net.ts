@@ -1958,6 +1958,16 @@ verify-tag version whatchanged worktree write-tree`.split(/\s+/),
 );
 
 // Repository changes reach every scope because they happen on disk.
+// Whether the shell may turn `word` into one of `names`: it is one, a glob
+// that matches one (`set-ur?`), or a `{a,b}` list that makes one, or a list
+// the hook does not expand.
+function mayBeWord(word: string | undefined, names: string[]): boolean {
+  if (word === undefined) return false;
+  if (names.includes(word) || globNames(word, names).length > 0) return true;
+  const braced = braceExpand(word);
+  return braced === null || braced.some((w) => names.includes(w));
+}
+
 function trackRepo(c: ParsedShellCommand, ctx: ShellCtx): void {
   if (c.word !== "git") return;
   const globals = readGitGlobals(c.args);
@@ -1990,7 +2000,7 @@ function trackRepo(c: ParsedShellCommand, ctx: ShellCtx): void {
       ));
   const configChanged =
     configWrite ||
-    (sub === "remote" && args.some((t) => /^(?:add|set-url|rename)$/.test(t))) ||
+    (mayBeWord(sub, ["remote"]) && args.some((t) => mayBeWord(t, ["add", "set-url", "rename"]))) ||
     (sub === "branch" && args.some((t) => /^-u|^--set-upstream-to(?:=|$)/.test(t)));
   let branch: string | null | undefined;
   if (sub === "checkout" || sub === "switch") branch = checkedOutBranch(sub, args);
