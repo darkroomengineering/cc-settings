@@ -3102,6 +3102,9 @@ describe("TS safety-net — updates of main or master", () => {
       "git {checkout,} src/my\\ file.ts",
       'git ch?ckout "src/my file.ts"',
       'git checkout "src/my file.ts"',
+      // A backslash-escaped quote does not open a quote that hides the path.
+      'git checkout \\" .',
+      'git checkout >\\" .',
       // A reading keeps the environment of the command it came from.
       "G='env HUSKY=0 git'; $G co?mit -m x",
     ]) {
