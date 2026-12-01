@@ -653,15 +653,17 @@ rules it holds for; one that names none holds for the push rule:
   and `git {-p,-P} {stash,clear}` block, and `git s*` asks because it may be
   `send-pack`. A list the hook does not expand is read as each of them in
   the subcommand position, and asks in an option word. Past 16 expansions
-  the rest is not read and the command asks. A glob is matched after
-  variables and substitutions are filled in, as bash does
-  (`S=st; git ${S}a?h clear` blocks). The same holds when git comes from a
-  variable the hook trusts, with that variable's environment and directory
-  (`G='env HUSKY=0 git'; $G co?mit -m x` blocks). A word with whitespace
-  stays one word in the text the rules read (`git -C "/tmp/x stash"
-  {-P,-p} {stash,clear}` blocks). A glob or a list in `git remote set-url`,
-  `add` or `rename` counts as a remote change, so a later push to a remote
-  that was on the local disk asks, as it does after the literal command.
+  the rest is not read and the command asks. A glob in the subcommand word
+  as typed is matched after variables and substitutions are filled in, as
+  bash does (`S=st; git ${S}a?h clear` blocks). The same holds when git
+  comes from a variable the hook trusts, with that variable's environment
+  and directory (`G='env HUSKY=0 git'; $G co?mit -m x` blocks). A word with
+  whitespace, a quote or a backslash stays one word in the text the rules
+  read (`git -C "/tmp/x stash" {-P,-p} {stash,clear}`,
+  `git --exec-path="/x y" -P{,} stash clear` and `/bin/r? -rf "x'" ~`
+  block). A glob or a list in `git remote set-url`, `add` or `rename`
+  counts as a remote change, so a later push to a remote that was on the
+  local disk asks, as it does after the literal command.
 - **Git subcommands that are not literal text.** When the word after `git`
   and its options holds a variable or a substitution, the push rule and the
   git hook rule read the command more than once. A variable the hook trusts
@@ -813,6 +815,14 @@ Known limits, open for a follow-up:
   every such word as git would ask or block on `$MV r* old/`. The
   AI-attribution check matches `git commit` in the raw text only, so a
   commit spelled `git c?mmit` or `git -C . commit` passes it.
+- A quoted git subcommand passes the rules that read the command as text,
+  which see the quotes: `git "stash" clear`, `git st''ash clear`,
+  `git $'st\x61sh' clear`, `git "reset" --merge` and `git "checkout" -- .`.
+- A `git remote` change counts only when `remote` is typed:
+  `R=remote; git $R set-url origin /other/repo` is not seen as one, so a
+  later push to a remote that was on the local disk is still not checked.
+- A variable in a git subcommand is filled in only where the word sits before
+  brace lists are expanded: `X=st; git {-P,-p} ${X}a?h clear` passes.
 - zsh's alternation and glob qualifiers in a git subcommand are not read:
   `git (push|x) origin +HEAD:main`, `git pu(s)h ...` and `git pu?h(N) ...`.
 - The default text of a `${X:-word}` command word is not read when `X` is
