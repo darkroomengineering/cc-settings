@@ -1,0 +1,163 @@
+{
+  "notes": [
+    "Outside GitHub projects cc-settings installs, calls, or adapted content from. `bun run upstream:scan` counts the commits and releases on each default branch since lastReviewed; `bun src/upstream/scan.ts --sources` prints them for /cc sync to triage.",
+    "kind: tool = we install or call it; idea = we adapted its content. where = the paths in this repo that cite or use it. lastReviewed.commit = the upstream default-branch head at lastReviewed.date."
+  ],
+  "sources": [
+    {
+      "repo": "karpathy/autoresearch",
+      "kind": "idea",
+      "took": "The autoresearch loop: one editable file, one metric, git keep or revert, and the simplicity criterion, applied to SKILL.md files.",
+      "where": ["skills/autoresearch/SKILL.md"],
+      "lastReviewed": { "date": "2026-03-18", "commit": "32a1460f626e28479d427c033ee485bf5f86875a" }
+    },
+    {
+      "repo": "davebcn87/pi-autoresearch",
+      "kind": "idea",
+      "took": "From its 2.0 release: one script that runs a whole experiment round, and keeping a simplification that holds the score.",
+      "where": ["skills/autoresearch/SKILL.md"],
+      "lastReviewed": { "date": "2026-11-28", "commit": "4a82acab036604f48dd7f71eb4f262dca720801d" }
+    },
+    {
+      "repo": "emilkowalski/skills",
+      "kind": "idea",
+      "took": "Motion taste and values, the Swift concurrency rules, the mobile and worst-case-data checks, and the motion audit method.",
+      "where": [
+        "rules/motion-physics.md",
+        "rules/swift.md",
+        "rules/style.md",
+        "rules/performance.md",
+        "docs/motion-reference.md",
+        "skills/audit/SKILL.md"
+      ],
+      "lastReviewed": { "date": "2026-10-30", "commit": "a81dbca07f2217b7103e510c0f13f8d5b017afc9" }
+    },
+    {
+      "repo": "ayghri/i-have-adhd",
+      "kind": "idea",
+      "took": "The action-first response shaping rules in the output style and the correctness and safety rubric that gates autoresearch rounds.",
+      "where": ["output-styles/darkroom.md", "skills/autoresearch/SKILL.md"],
+      "lastReviewed": { "date": "2026-08-07", "commit": "5ed56564ded92b0f19a0106e4a59d2e4484548c0" }
+    },
+    {
+      "repo": "JuliusBrussee/caveman",
+      "kind": "idea",
+      "took": "The eval control arm: compare a skill against a plain one-line instruction of the same intent, not against no prompt at all.",
+      "where": ["skills/autoresearch/SKILL.md", "CHANGELOG.md"],
+      "lastReviewed": { "date": "2026-08-07", "commit": "14d4f2e21a16b573373ca24698cd6bd3db75bf52" }
+    },
+    {
+      "repo": "DietrichGebert/ponytail",
+      "kind": "idea",
+      "took": "The reuse-what-the-codebase-already-does rung of the Laziness Ladder.",
+      "where": ["AGENTS.md", "CHANGELOG.md"],
+      "lastReviewed": { "date": "2026-08-07", "commit": "2ed6c52c9d7e5e56942508591085fd45dea277d3" }
+    },
+    {
+      "repo": "google-research/harness2",
+      "kind": "idea",
+      "took": "Harvest landing hooks and scripts with a per-change verdict, and autoresearch targeting inconsistent checklist items and keeping a lessons file.",
+      "where": ["skills/harvest/SKILL.md", "skills/autoresearch/SKILL.md", "CHANGELOG.md"],
+      "lastReviewed": { "date": "2026-10-20", "commit": "3bcd4edd1fe6524e7ef451d4b365926c182d0729" }
+    },
+    {
+      "repo": "openai/skills",
+      "kind": "idea",
+      "took": "The threat-model audit mode, adapted from its security-threat-model skill.",
+      "where": ["skills/audit/SKILL.md", "CHANGELOG.md"],
+      "lastReviewed": { "date": "2026-08-11", "commit": "49f948faa9258a0c61caceaf225e179651397431" }
+    },
+    {
+      "repo": "vercel-labs/deepsec",
+      "kind": "idea",
+      "took": "Auth review rules from its investigation prompt, framework and supply-chain checklists from its matchers, and its pattern for a security scanner in PR CI.",
+      "where": ["agents/security-reviewer.md", "docs/security-reference.md", "skills/audit/SKILL.md"],
+      "lastReviewed": { "date": "2026-08-12", "commit": "9722127bff6b36cc5ff4fe2e941dbf40822fe044" }
+    },
+    {
+      "repo": "rauchg/gdp-ts",
+      "kind": "idea",
+      "took": "The disconnected-checks item in the auth review checklist, and the security reviewer recommends gdp-ts for apps with many such call sites.",
+      "where": ["agents/security-reviewer.md", "CHANGELOG.md"],
+      "lastReviewed": { "date": "2026-10-05", "commit": "ebd0af9cae423997a43a024dc6d6738b0895bbec" }
+    },
+    {
+      "repo": "cursor/plugins",
+      "kind": "idea",
+      "took": "The structure lens of the codebase audit from thermo-nuclear-code-quality-review, and four pstack checks for test audits, perf numbers, poke-holes and harvest.",
+      "where": [
+        "skills/audit/SKILL.md",
+        "skills/audit/references/test-audit.md",
+        "skills/poke-holes/SKILL.md",
+        "skills/harvest/SKILL.md"
+      ],
+      "lastReviewed": { "date": "2026-05-22", "commit": "3347cbab5b54136f6fba0994c3a01a56f7fb7fca" }
+    },
+    {
+      "repo": "boldsoftware/meat",
+      "kind": "idea",
+      "took": "The reading-diff protocol: present the real diff abridged, never a prose-only summary.",
+      "where": ["skills/review-batch/SKILL.md", "skills/dr-review/SKILL.md"],
+      "lastReviewed": { "date": "2026-08-04", "commit": "f39f41dfe7b5b37a12b35fdfbaecc7e779855bd3" }
+    },
+    {
+      "repo": "kmaida/deslop-skills",
+      "kind": "idea",
+      "took": "The ideas behind the writing and design rules against generic generated copy and layouts.",
+      "where": ["rules/writing.md", "rules/design.md"],
+      "lastReviewed": { "date": "2026-11-04", "commit": "d57f4a63a4ed618583c74b4f82423c4ceb6374bb" }
+    },
+    {
+      "repo": "seb-astian-wieser/claude-workflow-kit",
+      "kind": "idea",
+      "took": "The dev-only control panel for tuning motion values by eye.",
+      "where": ["rules/motion-physics.md"],
+      "lastReviewed": { "date": "2026-11-08", "commit": "0ddc91ae8a98a71581274d5370c9c1df9228d692" }
+    },
+    {
+      "repo": "SamuelZ12/research-sources",
+      "kind": "tool",
+      "took": "The rsrc CLI, installed at a pinned commit, and the research-sources skill adapted from its SKILL.md.",
+      "where": ["src/lib/rsrc.ts", "skills/research-sources/"],
+      "lastReviewed": { "date": "2026-11-27", "commit": "e8d2b62820f7ce3b137705cf0ac1f47b52b02395" }
+    },
+    {
+      "repo": "parcadei/tldr-code",
+      "kind": "tool",
+      "took": "The opt-in pinned tldr CLI for code structure and call-graph queries.",
+      "where": ["src/lib/pinned-tools.ts", "src/lib/claude-install-settings.ts", "docs/tldr-cheatsheet.md"],
+      "lastReviewed": { "date": "2026-07-28", "commit": "6c4011a72e83e2577e68a807ffe4be5f5872d6b2" }
+    },
+    {
+      "repo": "gabrielkoerich/git-cow",
+      "kind": "tool",
+      "took": "Copy-on-write agent worktrees through the WorktreeCreate and WorktreeRemove hooks, when it is installed.",
+      "where": ["src/lib/git-cow.ts", "src/hooks/worktree-cow.ts", "docs/hooks-reference.md"],
+      "lastReviewed": { "date": "2026-11-27", "commit": "bd7d07d610a7a3540c39e6731276e4373d0e6ef8" }
+    },
+    {
+      "repo": "millionco/react-doctor",
+      "kind": "tool",
+      "took": "The advisory react-doctor probe in proof-of-work for projects that depend on it.",
+      "where": [
+        "src/lib/proof-of-work.ts",
+        "rules/react.md",
+        "config/30-permissions.json",
+        "skills/proof-of-work/SKILL.md"
+      ],
+      "lastReviewed": { "date": "2026-05-13", "commit": "ca0ba6ea039c6839b291fc714ce9efd7cbc1d641" }
+    },
+    {
+      "repo": "tamaratran/fast-jev-compaction",
+      "kind": "tool",
+      "took": "The compaction plugin that drops stale tool calls and keeps every message verbatim, registered as a plugin marketplace.",
+      "where": [
+        "config/10-core.json",
+        "src/lib/claude-install-settings.ts",
+        "plugins/compaction-trigger/hooks/trigger.ts",
+        "docs/hooks-reference.md"
+      ],
+      "lastReviewed": { "date": "2026-09-18", "commit": "e3f262a7f4d42bd8dd32ced30d26176f7cb545b0" }
+    }
+  ]
+}
