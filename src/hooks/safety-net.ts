@@ -3451,6 +3451,8 @@ function processSubstitutionOutput(inner: string): string | null {
 // Scripts a shell or `eval` stage will run that are not on its command line:
 // a heredoc or here-string on its stdin, the literal output of the pipe stage
 // feeding it, a `<( ... )` script operand, or `eval`'s joined arguments.
+const STDIN_PATHS = new Set(["/dev/stdin", "/dev/fd/0", "/proc/self/fd/0"]);
+
 function scriptsRunBy(c: Command, previous: Command | undefined, seg: ShellSegment): string[] {
   if (c.word === "eval") return [c.args.join(" ")];
   if (!SHELLS.has(c.word)) return [];
@@ -3465,8 +3467,9 @@ function scriptsRunBy(c: Command, previous: Command | undefined, seg: ShellSegme
     if (output !== null) scripts.push(output);
     else if (!sub) files.push(t);
   }
-  // Without a script file argument the shell reads its script from stdin.
-  if (files.length === 0 || c.args.includes("-s")) {
+  // Without a script file argument the shell reads its script from stdin, and
+  // `/dev/stdin` and its aliases name stdin as the script file.
+  if (files.length === 0 || c.args.includes("-s") || STDIN_PATHS.has(files[0] as string)) {
     for (const word of c.heredocWords) {
       const body = seg.heredocs.find((h) => h.word === word)?.body;
       if (body !== undefined) scripts.push(body);

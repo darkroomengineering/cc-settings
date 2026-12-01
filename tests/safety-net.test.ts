@@ -1047,6 +1047,11 @@ describe("TS safety-net — brace expansion stays bounded", () => {
     ["bash -c after -o pipefail", "bash -o pipefail -c 'cat .{e,}nv'"],
     ["a script piped into a shell", "echo 'cat .{e,}nv' | bash"],
     ["a heredoc piped into a shell", "cat <<'EOF' | bash\ncat .{e,}nv\nEOF"],
+    // A stdin path is not a script file.
+    ...["/dev/stdin", "/dev/fd/0", "/proc/self/fd/0", "-"].map((path) => [
+      `bash ${path} with a heredoc`,
+      `bash ${path} <<'EOF'\ncat .{e,}nv\nEOF`,
+    ]),
     ...["csh", "tcsh", "fish"].map((shell) => [`${shell} -c`, `${shell} -c 'cat .{e,}nv'`]),
     ["a substitution in double quotes", 'echo "$(cat .{e,}nv)"'],
     ["a backtick substitution in double quotes", 'echo "`cat .{e,}nv`"'],
