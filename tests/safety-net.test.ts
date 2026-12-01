@@ -2955,6 +2955,7 @@ describe("TS safety-net — updates of main or master", () => {
       "/usr/bin/g[!A-Z]t push origin +HEAD:main",
       "/bin/r[!M] -rf ~",
       "/bin/r[Z-n] -rf ~",
+      "/usr/bin/g[a-Z]t push origin +HEAD:main",
     ]) {
       test(`block: ${JSON.stringify(cmd)}`, () => expectBlock(cmd, feature));
     }
@@ -3035,6 +3036,13 @@ describe("TS safety-net — updates of main or master", () => {
       "git pu[Z-t]h origin +HEAD:main",
       "git c[!A-Z]mmit --no-verify -m x",
       "git st[!A]sh clear",
+      // A range between letters of different case depends on the locale's
+      // collation (macOS bash orders aAbB..zZ), so it may hold any letter.
+      "git st[a-Z]sh clear",
+      "git pu[a-Z]h origin +HEAD:main",
+      "git commi[a-Z] --no-verify -m x",
+      "git st[!A-z]sh clear",
+      "/bin/bash -c 'git st[a-Z]sh clear'",
       // A list can put git options in front of the subcommand.
       "git {-p,stash} clear",
       "git {--no-pager,commit} --no-verify -m x",

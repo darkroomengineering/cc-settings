@@ -1189,6 +1189,9 @@ function globMatches(glob: string, name: string): boolean {
   return reach[name.length] as boolean;
 }
 
+const LETTER_RE = /^[A-Za-z]$/;
+const isLower = (letter: string): boolean => letter === letter.toLowerCase();
+
 function inBracket(bracket: string, ch: string): boolean {
   // A character class (`[[:alpha:]]`), an equivalence class (`[[=g=]]`) and a
   // collating symbol (`[[.g.]]`) are not decoded: each may hold any character.
@@ -1200,7 +1203,13 @@ function inBracket(bracket: string, ch: string): boolean {
     const from = set[i] as string;
     const to = set[i + 1] === "-" ? set[i + 2] : undefined;
     if (to === undefined) found ||= from === ch;
-    else {
+    else if (LETTER_RE.test(from) && LETTER_RE.test(to) && isLower(from) !== isLower(to)) {
+      // Which letters a range between letters of different case holds depends
+      // on the locale's collation (macOS bash orders aAbB..zZ, so `[a-Z]` holds
+      // every letter and `[!A-z]` holds `a`): any letter may match, negated or not.
+      if (LETTER_RE.test(ch)) return true;
+      i += 2;
+    } else {
       found ||= from <= ch && ch <= to;
       i += 2;
     }
