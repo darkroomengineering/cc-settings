@@ -64,12 +64,15 @@ export async function installSettings(
   priorSettingsBaseline?: SettingsBaseline | null,
   // The overrides setup confirmed; read here only when the caller passes none.
   confirmedOverrides?: PersonalOverrides,
+  // The team settings those overrides were checked against. Composing again
+  // could merge a rule the source started shipping after the check.
+  checkedTeamSettings?: Record<string, unknown>,
 ): Promise<{ overridden: string[]; mcpWritten: McpServers | null }> {
   const userSettingsPath = join(CLAUDE_DIR, "settings.json");
   // Compose team settings from config/ fragments (always the full baseline).
   // composeSettings schema-validates the composed object and throws on a bad
   // fragment, so everything below can trust the in-memory object.
-  const fullComposed = await composeSettings(source);
+  const fullComposed = checkedTeamSettings ?? (await composeSettings(source));
 
   if (profile === "light") {
     // Light = raw Claude Code. Build the target settings:

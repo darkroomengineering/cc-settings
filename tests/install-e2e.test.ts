@@ -985,6 +985,51 @@ mock.module("node:fs/promises", () => ({ ...original,
         await rm(home, { recursive: true, force: true });
       }
     });
+
+    test("the merge uses the team settings the gate checked", async () => {
+      const home = await mkdtemp(join(tmpdir(), "cc-e2e-overrides-snapshot-"));
+      const rule = "Bash(cc-test-late-rule:*)";
+      try {
+        const claude = join(home, ".claude");
+        await mkdir(claude);
+        await writeFile(
+          join(claude, "personal-overrides.json"),
+          JSON.stringify({ permissions: { dropDeny: [rule] } }),
+        );
+        // The source starts shipping the rule between the gate and the merge:
+        // every compose made from inside installSettings sees it.
+        const preload = join(home, "late-rule.ts");
+        const compose = JSON.stringify(join(REPO, "src", "lib", "compose-settings.ts"));
+        await writeFile(
+          preload,
+          `import { mock } from "bun:test";
+import * as real from ${compose};
+const original = real.composeSettings;
+mock.module(${compose}, () => ({ ...real,
+  composeSettings: async (source) => {
+    const settings = await original(source);
+    if (new Error().stack?.includes("installSettings")) settings.permissions.deny.push(${JSON.stringify(rule)});
+    return settings;
+  },
+}));
+`,
+        );
+        const result = await runInstall(home, [], "claude", {}, REPO, preload);
+        const read = async (name: string) =>
+          JSON.parse(await readFile(join(claude, name), "utf8")) as {
+            permissions?: { deny?: string[] };
+            team_settings?: { permissions?: { deny?: string[] } };
+          };
+        if (result.exitCode === 0) {
+          const team = (await read(".cc-settings-baseline.json")).team_settings;
+          const merged = (await read("settings.json")).permissions?.deny ?? [];
+          // A shipped rule the overrides drop must not vanish without the gate seeing it.
+          expect(team?.permissions?.deny?.includes(rule) && !merged.includes(rule)).toBe(false);
+        }
+      } finally {
+        await rm(home, { recursive: true, force: true });
+      }
+    });
   });
 
   test("legacy merged snapshots do not establish ownership of personal settings", async () => {

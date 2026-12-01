@@ -517,12 +517,14 @@ async function main(): Promise<number> {
   // Personal overrides apply on the full profile only. --fresh discards the
   // record of the last install, so every override counts as new.
   let personalOverrides: PersonalOverrides | undefined;
+  let checkedTeamSettings: Record<string, unknown> | undefined;
   if (args.profile === "full") {
     personalOverrides = readPersonalOverrides(CLAUDE_DIR);
     const recorded = args.fresh
       ? undefined
       : (await readSettingsBaseline(CLAUDE_DIR))?.personal_overrides;
-    const applied = appliedOverrides(personalOverrides, await composeSettings(args.sourceDir));
+    checkedTeamSettings = await composeSettings(args.sourceDir);
+    const applied = appliedOverrides(personalOverrides, checkedTeamSettings);
     // --migrate-only refreshes the fingerprint without copying src/, so an older
     // installed verify-hooks would never show the user the new set.
     const changes = overrideChanges(recorded, applied);
@@ -752,6 +754,7 @@ async function main(): Promise<number> {
             priorMcpWritten,
             priorSettingsBaseline,
             personalOverrides,
+            checkedTeamSettings,
           ));
         } catch (err) {
           // JsonParseError is the one we want to surface loudly — see lib/json-io.ts.
