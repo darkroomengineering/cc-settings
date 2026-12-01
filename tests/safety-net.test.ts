@@ -990,7 +990,6 @@ describe("TS safety-net — reader file operands remain protected", () => {
 });
 
 describe("TS safety-net — brace expansion stays bounded", () => {
-  // In process, so the time is the analysis alone, not a Bun start.
   async function decide(cmd: string): Promise<{ decision: Decision; ms: number }> {
     const io = captureIO(JSON.stringify({ tool_name: "Bash", tool_input: { command: cmd } }));
     const started = performance.now();
@@ -1004,24 +1003,7 @@ describe("TS safety-net — brace expansion stays bounded", () => {
     }
     return { decision, ms: performance.now() - started };
   }
-  const nested = `${"{".repeat(1000)}${"{a,b}".repeat(6)}`;
-
-  for (const [name, cmd] of [
-    ["one word of unclosed braces", `grep KEY ${nested}`],
-    ["twenty words of unclosed braces", `grep KEY ${Array(20).fill(nested).join(" ")}`],
-    ["a list that makes too many words", `cat ${"{a,b}".repeat(12)}`],
-    // braceExpand serves the push rule and the command word.
-    ["unclosed braces in a push", `git push origin ${nested}`],
-    ["unclosed braces behind a nested git push", `ls git push origin ${nested}`],
-    ["unclosed braces in the command word", `${nested} x`],
-  ] as const) {
-    test(name, async () => {
-      await decide("grep KEY README.md");
-      const { decision, ms } = await decide(cmd);
-      expect(["block", "ask"]).toContain(decision);
-      expect(ms).toBeLessThan(100);
-    });
-  }
+  // The time limits live in safety-net-timing.test.ts, with the log write stubbed.
 
   test("quoted braces do not count toward the limits", async () => {
     expect((await decide(`cat '${"{".repeat(200)}' README.md`)).decision).toBe("allow");
