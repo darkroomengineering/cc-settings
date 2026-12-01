@@ -7,6 +7,7 @@
 
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { FRONTMATTER_RE } from "./frontmatter.ts";
 import { CHECKLIST_ITEM_RE, INPUT_HEADING_RE, parseSections, SETTING_RE } from "./lint-research.ts";
 
 export const DEFAULT_MODEL = "claude-sonnet-5-5";
@@ -113,17 +114,12 @@ export function resolveModel(env: Record<string, string | undefined>, settings: 
 // ---------------------------------------------------------------------------
 // SKILL.md
 
-/** Same split as the SKILL.md awk: a `---` first line opens the frontmatter, the
- *  next `---` closes it, and everything after is the body. */
+/** Splits on the repo's frontmatter parser, which accepts LF and CRLF. The body
+ *  starts on the line after the closing `---`, as in the SKILL.md awk. */
 export function splitFrontmatter(text: string): { frontmatter: string; body: string } {
-  const lines = text.split("\n");
-  if (lines[0] !== "---") return { frontmatter: "", body: text };
-  const close = lines.indexOf("---", 1);
-  if (close === -1) return { frontmatter: text, body: "" };
-  return {
-    frontmatter: lines.slice(0, close + 1).join("\n"),
-    body: lines.slice(close + 1).join("\n"),
-  };
+  const match = FRONTMATTER_RE.exec(text);
+  if (!match) return { frontmatter: "", body: text };
+  return { frontmatter: match[0], body: text.slice(match[0].length).replace(/^[^\n]*\n/, "") };
 }
 
 export function wordCount(body: string): number {

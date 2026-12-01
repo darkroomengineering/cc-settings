@@ -381,6 +381,26 @@ describe("SKILL.md helpers", () => {
     expect(refusal).toContain("changes only skills/demo-skill/SKILL.md");
   });
 
+  test("checkRoundCommit refuses a frontmatter change in a CRLF file", () => {
+    const crlf = (text: string) => text.replaceAll("\n", "\r\n");
+    expect(splitFrontmatter(crlf(SKILL_V1)).frontmatter).toContain("description: Demo.");
+    const refusal = checkRoundCommit({
+      skill: "demo-skill",
+      changedFiles: ["skills/demo-skill/SKILL.md"],
+      before: crlf(SKILL_V1),
+      after: crlf(SKILL_FM),
+    });
+    expect(refusal).toContain("frontmatter");
+    expect(
+      checkRoundCommit({
+        skill: "demo-skill",
+        changedFiles: ["skills/demo-skill/SKILL.md"],
+        before: crlf(SKILL_V1),
+        after: crlf(SKILL_V2),
+      }),
+    ).toBeNull();
+  });
+
   test("checkRoundCommit accepts a body-only commit", () => {
     expect(
       checkRoundCommit({

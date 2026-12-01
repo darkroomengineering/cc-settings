@@ -4,7 +4,7 @@
 // throws on the first error rather than collecting every error like the `yaml`
 // Document API did; for small frontmatter blocks one error at a time is fine.)
 
-const FRONTMATTER_RE = /^---\r?\n([\s\S]*?)\r?\n---/;
+export const FRONTMATTER_RE = /^---\r?\n([\s\S]*?)\r?\n---/;
 
 // Single source of truth for "is this valid kebab-case" — shared by the
 // agent/skill/profile/knowledge `name` field schemas and lint-skills.ts's
