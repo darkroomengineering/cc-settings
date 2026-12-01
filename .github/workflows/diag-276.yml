@@ -1,0 +1,13 @@
+name: diag-276
+on:
+  push:
+    branches: [diag/oss-276-windows]
+jobs:
+  diag:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+      - run: bun install --frozen-lockfile
+      - run: bun diag-276.ts
+      - run: bun test tests/safety-net.test.ts -t "protects repo metadata"
