@@ -2784,28 +2784,68 @@ function rawBraceWords(word: string, budget: { chars: number }): string[] | null
   return words;
 }
 
-// The command's words after brace expansion, decoded, so `grep .{KEY,/.env}` shows
-// `./.env`; null when a list is past a limit. Quoted lists stay a pattern's own text,
-// and commas do not break words here (`cat .{env\\,sample,txt}` names `.env,sample`).
-function braceExpandedWords(text: string): string[] | null {
-  const budget = { chars: 0 };
-  const words: string[] = [];
-  for (const [word] of text.matchAll(RAW_WORD_RE)) {
-    const expanded = word.includes("{") ? rawBraceWords(word, budget) : [word];
-    if (expanded === null) return null;
-    words.push(...expanded);
+const SHELL_WORDS = new Set(["bash", "sh", "zsh", "dash", "ksh"]);
+const MAX_BRACE_NESTING = 3;
+
+// The code bash runs from a command string: every simple command (substitution bodies
+// included, also inside double quotes), the heredoc or here-string a shell reads as its
+// script, and the strings `sh -c` and `eval` run. Other heredoc bodies are data, which
+// bash never brace-expands. Null past MAX_BRACE_NESTING.
+function codeTexts(text: string, depth = 0): string[] | null {
+  if (depth > MAX_BRACE_NESTING) return null;
+  const scan = scanShell(text);
+  if (scan.unterminated) return [text];
+  const texts: string[] = [];
+  for (const seg of scan.segments) {
+    texts.push(seg.clean);
+    const c = parseCommand(seg.clean);
+    const inner: string[] = [];
+    if (SHELL_WORDS.has(c.word)) {
+      const flag = c.args.findIndex((a) => /^-[a-z]*c[a-z]*$/i.test(a));
+      if (flag >= 0) inner.push(c.args[flag + 1] ?? "");
+      else inner.push(...seg.heredocs.map((h) => h.body), ...c.hereStrings);
+    } else if (c.word === "eval") {
+      inner.push(c.args.join(" "));
+    }
+    for (const code of inner) {
+      const more = codeTexts(code, depth + 1);
+      if (more === null) return null;
+      texts.push(...more);
+    }
   }
-  return words
+  return texts;
+}
+
+// The words bash makes of that code after brace expansion, decoded, so
+// `grep .{KEY,/.env}` shows `./.env`. A word past a limit is left out and marks the
+// view unread; the words around it still count. Quoted lists stay a pattern's own
+// text, and commas do not break words here (`cat .{env\\,sample,txt}` names
+// `.env,sample`).
+function braceView(text: string): { words: string[]; unread: boolean } {
+  const codes = codeTexts(text.replace(/\\\r?\n/g, ""));
+  if (codes === null) return { words: [], unread: true };
+  const budget = { chars: 0 };
+  const raw: string[] = [];
+  let unread = false;
+  for (const code of codes) {
+    for (const [word] of code.matchAll(RAW_WORD_RE)) {
+      const expanded = word.includes("{") ? rawBraceWords(word, budget) : [word];
+      if (expanded === null) unread = true;
+      else raw.push(...expanded);
+    }
+  }
+  const words = raw
     .flatMap((w) => shellWords(w))
     .flatMap((w) => w.split(/[\s;|&()<>`=]+/))
     .filter(Boolean);
+  return { words, unread };
 }
 
-// Four views of the string: quotes and backslashes as word breaks (so quoted strings are
-// split again); quotes removed (so `dot"env"x` and `g$'et'` are one word); the shell's
-// own word decoding; and the words after brace expansion. Every `\_` becomes a space
-// (`env -S 'cat\_.env'`), and a backslash before a newline joins the word. Operators,
-// parentheses, backticks, `=` and `,` break words in the first three.
+// Three views of the string: quotes and backslashes as word breaks (so quoted strings are
+// split again); quotes removed (so `dot"env"x` and `g$'et'` are one word); and the shell's
+// own word decoding. Every `\_` becomes a space (`env -S 'cat\_.env'`), and a backslash
+// before a newline joins the word. Operators, parentheses, backticks, `=` and `,` always
+// break words. braceView is the fourth.
 function flatWordLists(text: string): string[][] {
   // A backslash followed by a newline is a continuation, so it joins the word.
   const spaced = text.replace(/\\\r?\n/g, "").replace(/\\_/g, " ");
@@ -2822,7 +2862,6 @@ function flatWordLists(text: string): string[][] {
     shellWords(spaced)
       .flatMap((w) => w.split(breaks))
       .filter(Boolean),
-    braceExpandedWords(spaced) ?? [],
   ];
 }
 
@@ -2832,7 +2871,7 @@ function isSecretEnvWord(word: string): boolean {
 }
 
 function checkFlatWords(cmd: string): void {
-  for (const words of flatWordLists(cmd)) {
+  for (const words of [...flatWordLists(cmd), braceView(cmd).words]) {
     for (const [i, word] of words.entries()) {
       if (!DOTENVX_TOKEN_RE.test(word)) continue;
       let sawRun = false;
@@ -2855,16 +2894,12 @@ function checkFlatWords(cmd: string): void {
     }
   }
   const masked = maskInlineReaderOperands(cmd).replace(OUTPUT_REDIRECT_RE, " ");
-  // Bash never brace-expands a heredoc body, so the limit is checked on the
-  // commands alone (substitutions in an unquoted body are commands too).
-  const scan = scanShell(masked);
-  const commands = scan.unterminated ? masked : scan.segments.map((s) => s.clean).join("\n");
-  const unreadBraces = braceExpandedWords(commands.replace(/\\\r?\n/g, "")) === null;
-  for (const words of flatWordLists(masked)) {
+  const braced = braceView(masked);
+  for (const words of [...flatWordLists(masked), braced.words]) {
     const reader = words.find((w) => SECRET_READERS.has(basename(w).toLowerCase()));
     const file = words.find(isSecretEnvWord);
     if (reader && file) block(`${basename(reader)} would expose the contents of ${file}`, cmd);
-    if (reader && unreadBraces) {
+    if (reader && braced.unread) {
       block(`${basename(reader)} beside a brace list too large to read may open a secret`, cmd);
     }
   }

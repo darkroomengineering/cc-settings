@@ -1041,6 +1041,27 @@ describe("TS safety-net — brace expansion stays bounded", () => {
   test("a brace-built .env inside a heredoc substitution still blocks", async () => {
     expect((await decide("cat <<EOF\n$(cat {x,.env})\nEOF")).decision).toBe("block");
   });
+
+  const wide = "{".repeat(129);
+  for (const [name, cmd] of [
+    // One word past a limit must not discard what the other words expanded to.
+    ["an oversized comment beside a brace-built .env", `cat .{e,}nv #${wide}`],
+    ...["bash", "sh", "zsh", "bash -s"].map((shell) => [
+      `a ${shell} heredoc with an oversized word`,
+      `${shell} <<'EOF'\ncat .{e,}nv\n: ${wide}\nEOF`,
+    ]),
+    ["an oversized list in a shell heredoc", `bash <<'EOF'\ncat ${"{a,b}".repeat(12)}\nEOF`],
+    // Brace lists in nested commands.
+    ["bash -c", "bash -c 'cat .{e,}nv'"],
+    ["sh -c", 'sh -c "cat .{e,}nv"'],
+    ["eval", "eval 'cat .{e,}nv'"],
+    ["a substitution in double quotes", 'echo "$(cat .{e,}nv)"'],
+    ["a backtick substitution in double quotes", 'echo "`cat .{e,}nv`"'],
+  ] as const) {
+    test(`blocks ${name}`, async () => {
+      expect((await decide(cmd)).decision).toBe("block");
+    });
+  }
 });
 
 describe("TS safety-net — secret file readers → BLOCK", () => {
