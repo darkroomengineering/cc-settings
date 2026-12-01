@@ -212,6 +212,16 @@ async function main(): Promise<void> {
 
   const gitStatus = currentDir ? await buildGitStatus(currentDir) : null;
 
+  // What needs the user (same sources as `bun run needs-me`), started here so
+  // its file reads overlap the segments below. PRs come from a 60 s cache
+  // refreshed in the background, so this never waits on `gh`.
+  const needsMeCountsPending = needsMeCounts({
+    sessionId,
+    cwd: currentDir,
+    inRepo: gitStatus !== null,
+    transcriptPath: input.transcript_path,
+  });
+
   // Per-session write: this hot path renders from EVERY concurrent workspace,
   // and each one only ever sees its OWN rate_limits reading in the payload.
   // A flat single-object overwrite here is a last-writer-wins clobber across
@@ -360,16 +370,7 @@ async function main(): Promise<void> {
     parts.push(`${color}⚠ ${reviewQueue.awaiting} review${ageLabel}${palette.reset}`);
   }
 
-  // What needs the user (same sources as `bun run needs-me`). PRs come from a
-  // 60 s cache refreshed in the background, so this never waits on `gh`.
-  const needsMe = formatNeedsMeSegment(
-    await needsMeCounts({
-      sessionId,
-      cwd: currentDir,
-      inRepo: gitStatus !== null,
-      transcriptPath: input.transcript_path,
-    }),
-  );
+  const needsMe = formatNeedsMeSegment(await needsMeCountsPending);
   if (needsMe) parts.push(`${palette.dim}${needsMe}${palette.reset}`);
 
   // cc-settings install staleness — surfaced only when the cached SessionStart

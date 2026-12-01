@@ -318,7 +318,7 @@ function plural(n: number, word: string): string {
 /** Counts for the statusline. Agents are the other live sessions (this
  *  session's subagents already have their own segment); PRs come from the
  *  cache, and only inside a git repo; the question is this session's. Every
- *  source that fails counts as zero. */
+ *  source that fails counts as zero, so this never rejects. */
 export async function needsMeCounts(opts: {
   sessionId?: string;
   cwd: string;
@@ -326,16 +326,14 @@ export async function needsMeCounts(opts: {
   transcriptPath?: string;
 }): Promise<NeedsMeCounts> {
   const [agents, prs, questions] = await Promise.all([
-    readLiveSessions().then(
-      (live) => live.filter((s) => s.sessionId !== opts.sessionId).length,
-      () => 0,
-    ),
+    readLiveSessions()
+      .then((live) => live.filter((s) => s.sessionId !== opts.sessionId).length)
+      .catch(() => 0),
     opts.inRepo && opts.cwd ? cachedPrCount(opts.cwd).catch(() => 0) : 0,
     opts.transcriptPath
-      ? readTranscriptTail(opts.transcriptPath).then(
-          (tail) => (pendingQuestion(tail) ? 1 : 0),
-          () => 0,
-        )
+      ? readTranscriptTail(opts.transcriptPath)
+          .then((tail) => (pendingQuestion(tail) ? 1 : 0))
+          .catch(() => 0)
       : 0,
   ]);
   return { agents, prs, questions };
