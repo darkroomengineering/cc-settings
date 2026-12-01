@@ -1148,27 +1148,37 @@ const GLOB_COMMANDS = ["git", "rm"];
 const GLOB_BRACKET_RE = /^\[[!^]?\]?(?:\[:[a-z]+:\]|\[=[^\]]+=\]|\[\.[^\]]+\.\]|[^\]])*\]/;
 const MAX_GLOB_WORD = 256;
 
-function globCommands(word: string): string[] {
+// The names in `names` a glob in `word` matches, in any letter case.
+function globNames(word: string, names: readonly string[]): string[] {
   if (!/[?*[]/.test(word)) return [];
   // A longer word is not matched: it may name any of them.
-  if (word.length > MAX_GLOB_WORD) return GLOB_COMMANDS;
-  const glob = word.toLowerCase().replace(/\*+/g, "*");
-  return GLOB_COMMANDS.filter((name) => globMatches(glob, name));
+  if (word.length > MAX_GLOB_WORD) return [...names];
+  const glob = word.toLowerCase();
+  return names.filter((name) => globMatches(glob, name));
 }
 
 // Whether a shell glob matches all of `name`. A `[` without its `]` is a
-// literal character, so the test command `[` matches nothing here.
+// literal character, so the test command `[` matches nothing here. The match
+// walks the glob once against every prefix of the name, so a word of many
+// `*` and `?` takes time in proportion to its length, not exponential time.
 function globMatches(glob: string, name: string): boolean {
-  if (glob === "") return name === "";
-  if (glob[0] === "*") {
-    return globMatches(glob.slice(1), name) || (name !== "" && globMatches(glob, name.slice(1)));
+  // reach[j]: the glob read so far matches the first j characters of `name`.
+  let reach = Array.from({ length: name.length + 1 }, (_, j) => j === 0);
+  for (let i = 0; i < glob.length; ) {
+    const char = glob[i] as string;
+    const token = (char === "[" ? glob.slice(i).match(GLOB_BRACKET_RE)?.[0] : undefined) ?? char;
+    i += token.length;
+    const next = reach.map(() => false);
+    for (let j = 0; j <= name.length; j++) {
+      if (token === "*") next[j] = (reach[j] as boolean) || (j > 0 && (next[j - 1] as boolean));
+      else if (j > 0 && reach[j - 1]) {
+        const ch = name[j - 1] as string;
+        next[j] = token === "?" || (token.length > 1 ? inBracket(token, ch) : token === ch);
+      }
+    }
+    reach = next;
   }
-  const ch = name[0];
-  if (ch === undefined) return false;
-  if (glob[0] === "?") return globMatches(glob.slice(1), name.slice(1));
-  const bracket = glob.match(GLOB_BRACKET_RE)?.[0];
-  if (bracket === undefined) return glob[0] === ch && globMatches(glob.slice(1), name.slice(1));
-  return inBracket(bracket, ch) && globMatches(glob.slice(bracket.length), name.slice(1));
+  return reach[name.length] as boolean;
 }
 
 function inBracket(bracket: string, ch: string): boolean {
@@ -1202,7 +1212,57 @@ function literalForms(c: Command): Command[] {
     // A glob with no arguments is a `case` pattern or an array element far
     // more often than a command, and git or rm alone does nothing.
     if (form.args.length === 0) continue;
-    for (const name of globCommands(form.typed)) forms.push(reparse([name, ...form.args], c));
+    for (const name of globNames(form.typed, GLOB_COMMANDS)) {
+      forms.push(reparse([name, ...form.args], c));
+    }
+  }
+  return forms;
+}
+
+// Git subcommands that some rule reads.
+const GUARDED_GIT_SUBCOMMANDS = [
+  "checkout",
+  "commit",
+  "config",
+  "merge",
+  "push",
+  "reset",
+  "restore",
+  "send-pack",
+  "stash",
+  "submodule",
+  "subtree",
+];
+
+// The words a git subcommand written as a glob or a `{a,b}` list may become,
+// one list for each guarded subcommand it may be. The shell matches a glob
+// against file names, so `git pu?h` runs push beside a file named `push`.
+function subcommandWords(word: string): string[][] {
+  if (!/[?*[{]/.test(word)) return [];
+  const braced = braceExpand(word);
+  if (braced === null) return GUARDED_GIT_SUBCOMMANDS.map((name) => [name]);
+  const [first = "", ...more] = braced;
+  const names = /[?*[]/.test(first)
+    ? globNames(first, GUARDED_GIT_SUBCOMMANDS)
+    : more.length > 0 && GUARDED_GIT_SUBCOMMANDS.includes(first)
+      ? [first]
+      : [];
+  return names.map((name) => [name, ...more]);
+}
+
+// Every command a stage may run: each form of its command word, and each git
+// command again with a subcommand written as a glob or a brace list read as
+// each guarded subcommand it may be (`git pu?h`). A command word the hook
+// cannot read may be git (`$G pu?h`).
+function stageForms(c: Command, ctx: ShellCtx, seg: ShellSegment): Command[] {
+  const forms = commandForms(c, ctx, seg);
+  for (const form of [...forms]) {
+    if (form.word !== "git" && !/[$`]/.test(form.typed)) continue;
+    const at = readGitGlobals(form.args).sub;
+    for (const words of subcommandWords(form.args[at] ?? "")) {
+      const args = [...form.args.slice(0, at), ...words, ...form.args.slice(at + 1)];
+      forms.push(reparse(["git", ...args], c));
+    }
   }
   return forms;
 }
@@ -3269,7 +3329,7 @@ function analyzeSegment(
   );
   stages.forEach((typed, i) => {
     if (i > 0) invalidateCheckoutBranches(ctx);
-    const forms = commandForms(typed, ctx, seg);
+    const forms = stageForms(typed, ctx, seg);
     const dirs = dirReadings(ctx);
     for (const c of forms) {
       // The rules that read text have seen the segment as typed, which is not

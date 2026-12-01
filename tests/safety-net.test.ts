@@ -3001,6 +3001,52 @@ describe("TS safety-net — updates of main or master", () => {
     }
   });
 
+  describe("a git subcommand written as a glob or a brace list", () => {
+    const feature = repo("fix/x");
+    const onMain = repo("main");
+    for (const cmd of [
+      "git pu?h origin +HEAD:main",
+      "git p*h origin +HEAD:main",
+      "git [p]ush origin +HEAD:main",
+      "git PU?H origin +HEAD:main",
+      "git -C . pu?h origin +HEAD:main",
+      "git {pu?h,x} origin +HEAD:main",
+      "git pu{sh,} origin +HEAD:main",
+      "git pu?h --force origin fix/x",
+      "git st?sh clear",
+      "git re?et --merge",
+      "git ch?ckout -- .",
+      "git com?it --no-verify -m x",
+      "git c?mmit -n -m x",
+      "git co{mmit,} --no-verify -m x",
+      "git conf?g core.hooksPath /dev/null",
+      "git subm?dule foreach 'git push origin +HEAD:main'",
+      "$G pu?h origin +HEAD:main",
+      "/usr/bin/g?t pu?h origin +HEAD:main",
+    ]) {
+      test(`block: ${cmd}`, () => expectBlock(cmd, feature));
+    }
+    for (const cmd of [
+      "git pu?h origin main",
+      "git pu[s]h origin HEAD:master",
+      "$G pu?h origin main",
+      // `s*` may be send-pack, which without refs updates every ref.
+      "git s*",
+    ]) {
+      test(`ask: ${cmd}`, () => expectAsk(cmd, feature));
+    }
+    test("ask from a main checkout: git pu?h", () => expectAsk("git pu?h", onMain));
+    for (const cmd of [
+      "git l?g -n 5",
+      "git pu?h origin fix/x",
+      "git c?mmit -m x",
+      "git st?sh list",
+      "git [",
+    ]) {
+      test(`allow: ${cmd}`, () => expectAllow(cmd, feature));
+    }
+  });
+
   describe("xargs input the hook cannot read", () => {
     const feature = repo("fix/x");
     for (const cmd of [
