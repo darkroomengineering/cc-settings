@@ -2797,6 +2797,9 @@ function codeTexts(text: string, depth = 0): string[] | null {
   if (scan.unterminated) return [text];
   const texts: string[] = [];
   let previous: { c: Command; seg: ShellSegment } | undefined;
+  // What the earlier stages of the current pipeline may print: heredocs,
+  // here-strings and literal output. `;` keeps a `{ ...; } |` group together.
+  let feeders: string[] = [];
   for (const seg of scan.segments) {
     texts.push(seg.clean);
     const c = parseCommand(seg.clean);
@@ -2809,6 +2812,18 @@ function codeTexts(text: string, depth = 0): string[] | null {
       ...(script === undefined ? [] : [script]),
       ...scriptsRunBy(c, previous?.c, piped),
     ];
+    // `cat <<'EOF' | cat | bash`: a shell reading stdin may run any of it.
+    if (previous && scriptOperands(c, seg)?.stdin) inner.push(...feeders);
+    if (seg.joiner === "|" || seg.joiner === ";") {
+      const output = literalOutput(c, seg);
+      feeders.push(
+        ...seg.heredocs.map((h) => h.body),
+        ...c.hereStrings,
+        ...(output === null ? [] : [output]),
+      );
+    } else {
+      feeders = [];
+    }
     previous = seg.joiner === "|" ? { c, seg } : undefined;
     for (const code of inner) {
       const more = codeTexts(code, depth + 1);
@@ -3453,13 +3468,17 @@ function processSubstitutionOutput(inner: string): string | null {
 // feeding it, a `<( ... )` script operand, or `eval`'s joined arguments.
 const STDIN_PATHS = new Set(["/dev/stdin", "/dev/fd/0", "/proc/self/fd/0"]);
 
-function scriptsRunBy(c: Command, previous: Command | undefined, seg: ShellSegment): string[] {
-  if (c.word === "eval") return [c.args.join(" ")];
+// The scripts a shell, `source` or `.` stage names as `<( ... )` operands, and
+// whether it reads its script from stdin; null for any other command or a `-c`.
+function scriptOperands(
+  c: Command,
+  seg: ShellSegment,
+): { scripts: string[]; stdin: boolean } | null {
   // `source` and `.` run their first operand as a script in the current shell.
   const source = c.word === "source" || c.word === ".";
-  if (!SHELLS.has(c.word) && !source) return [];
+  if (!SHELLS.has(c.word) && !source) return null;
   const hasCommandString = !source && c.args.some((t) => /^-[a-zA-Z]*c[a-zA-Z]*$/.test(t));
-  if (hasCommandString) return [];
+  if (hasCommandString) return null;
 
   const scripts: string[] = [];
   const files: string[] = [];
@@ -3471,7 +3490,16 @@ function scriptsRunBy(c: Command, previous: Command | undefined, seg: ShellSegme
   }
   // Without a script file argument the shell reads its script from stdin, and
   // `/dev/stdin` and its aliases name stdin as the script file.
-  if (files.length === 0 || c.args.includes("-s") || STDIN_PATHS.has(files[0] as string)) {
+  const stdin = files.length === 0 || c.args.includes("-s") || STDIN_PATHS.has(files[0] as string);
+  return { scripts, stdin };
+}
+
+function scriptsRunBy(c: Command, previous: Command | undefined, seg: ShellSegment): string[] {
+  if (c.word === "eval") return [c.args.join(" ")];
+  const operands = scriptOperands(c, seg);
+  if (operands === null) return [];
+  const scripts = [...operands.scripts];
+  if (operands.stdin) {
     for (const word of c.heredocWords) {
       const body = seg.heredocs.find((h) => h.word === word)?.body;
       if (body !== undefined) scripts.push(body);
