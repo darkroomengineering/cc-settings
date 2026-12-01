@@ -2712,11 +2712,23 @@ function maskInlineReaderOperands(cmd: string): string {
   return masked;
 }
 
-// Three views of the string: quotes and backslashes as word breaks (so quoted strings are
-// split again); quotes removed (so `dot"env"x` and `g$'et'` are one word); and the shell's
-// own word decoding. Every `\_` becomes a space (`env -S 'cat\_.env'`), and a backslash
-// before a newline joins the word. Operators, parentheses, backticks, `=` and `,` always
-// break words.
+const RAW_WORD_RE =
+  /(?:\$'(?:\\[\s\S]|[^'\\])*'|\\[\s\S]|"(?:\\[\s\S]|[^"\\])*"|'[^']*'|[^\s;&|()<>"'\\])+/g;
+const QUOTED_RE = /\\[\s\S]|"(?:\\[\s\S]|[^"\\])*"|'[^']*'/g;
+
+// Each word with an unquoted `{a,b}` list becomes the words bash makes of it, so
+// `grep .{KEY,/.env}` shows `./.env`. Quoted lists are a pattern's own text.
+function expandBraceWords(text: string): string {
+  return text.replace(RAW_WORD_RE, (word) =>
+    word.replace(QUOTED_RE, "").includes("{") ? (braceExpand(word)?.join(" ") ?? word) : word,
+  );
+}
+
+// Four views of the string: quotes and backslashes as word breaks (so quoted strings are
+// split again); quotes removed (so `dot"env"x` and `g$'et'` are one word); the shell's
+// own word decoding; and that decoding after brace expansion. Every `\_` becomes a space
+// (`env -S 'cat\_.env'`), and a backslash before a newline joins the word. Operators,
+// parentheses, backticks, `=` and `,` always break words.
 function flatWordLists(text: string): string[][] {
   // A backslash followed by a newline is a continuation, so it joins the word.
   const spaced = text.replace(/\\\r?\n/g, "").replace(/\\_/g, " ");
@@ -2731,6 +2743,9 @@ function flatWordLists(text: string): string[][] {
       .filter(Boolean),
     // The shell's own decoding of ANSI-C quotes: `$'\x67et'`, `$'g\145t'`.
     shellWords(spaced)
+      .flatMap((w) => w.split(breaks))
+      .filter(Boolean),
+    shellWords(expandBraceWords(spaced))
       .flatMap((w) => w.split(breaks))
       .filter(Boolean),
   ];
