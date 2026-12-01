@@ -10,7 +10,7 @@ All notable changes to cc-settings are documented here.
 
 Agents can read X, Reddit, Hacker News, YouTube, LinkedIn and App Store pages through the new `research-sources` skill, and cc-settings is synced with Claude Code v2.1.333 (OSS-261, OSS-271).
 
-- The env var reference covers `CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS` (v2.1.333). SDK and `claude -p` sessions now end background commands once the host is gone, and `"0"` opts out. It stays unset.
+- The env var reference covers `CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS`, which sets how long `claude -p` waits for idle background work before stopping it (10 minutes by default, `"0"` for no limit), and notes that SDK sessions now end background work once the host is gone (v2.1.333). It stays unset.
 - The env var reference notes that `CLAUDE_CODE_STOP_HOOK_BLOCK_CAP` also caps repeated wakes from an `asyncRewake` hook (v2.1.333).
 - The skill guide notes that native `/code-review` follows a repo's root `REVIEW.md` (v2.1.333).
 - Codex v0.172.0 and the Codex app changelog through 2026-11-25 needed no changes.
