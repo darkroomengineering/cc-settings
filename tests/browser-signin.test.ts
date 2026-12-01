@@ -76,11 +76,14 @@ describe("profileLock", () => {
     expect(profileLock(dir, "linux")).toEqual({ state: "free" });
   });
 
-  test("lock held by a live pid is in use", () => {
+  test("lock held by a live pid is in use and names the pid", () => {
     lock(`${hostname()}-${process.pid}`);
     const r = profileLock(dir, "darwin");
     expect(r.state).toBe("in-use");
-    if (r.state === "in-use") expect(r.detail).toContain(String(process.pid));
+    if (r.state === "in-use") {
+      expect(r.detail).toContain(String(process.pid));
+      expect(r.pid).toBe(process.pid);
+    }
   });
 
   test("a SingletonLock that is not a symlink is in use, not free", () => {

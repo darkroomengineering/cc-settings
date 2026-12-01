@@ -19,6 +19,11 @@ hooks:
           command: bun --no-env-file --config="$HOME/.claude/src/bunfig.toml" "$HOME/.claude/src/hooks/browser-guard.ts"
           timeout: 5
           onFailure: block
+  Stop:
+    - hooks:
+        - type: command
+          command: bun --no-env-file --config="$HOME/.claude/src/bunfig.toml" "$HOME/.claude/src/hooks/browser-close.ts"
+          timeout: 10
 maxTurns: 70
 effort: medium
 color: magenta
@@ -40,7 +45,7 @@ shell and cannot edit files.
 - **Write findings after each step**, in `claude-browser/` inside the system temp directory only; `Read`, `Write` and every `filePath` must use that absolute path (on macOS it looks like `/private/var/folders/xx/.../T/claude-browser/`). If you don't know the exact path, your first `Write` to any path is blocked with a message that names it. `Write` replaces a file, so use one file per step (`<job>-01.md`, `<job>-02.md`) or rewrite the whole file. If the brief names a path outside that directory, write inside it and say so.
 - **Never report a number you did not read on the page.** Quote each figure with its URL and the section or element it came from. Say what you could not reach.
 - **Wait with `wait_for`**, not repeated snapshots.
-- If Chrome fails to launch because the profile is in use, report: profile in use by another browser run or the sign-in window; retry after it closes.
+- If Chrome fails to launch because the profile is in use, report: profile in use by another browser run or the sign-in Chrome; retry after it quits (on macOS, closing the sign-in window leaves Chrome running until Cmd+Q).
 
 **Tools**
 

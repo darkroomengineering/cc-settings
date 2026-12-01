@@ -71,6 +71,11 @@ export const CLAUDE_MANIFEST_RECORDS: readonly ClaudeManifestRecord[] = [
     full: { added: ["src/lib/autoresearch.ts", "src/scripts/autoresearch-round.ts"], removed: [] },
     light: { added: ["src/lib/autoresearch.ts", "src/scripts/autoresearch-round.ts"], removed: [] },
   },
+  {
+    version: 59,
+    full: { added: ["src/hooks/browser-close.ts"], removed: [] },
+    light: { added: ["src/hooks/browser-close.ts"], removed: [] },
+  },
 ];
 
 export const CODEX_RUNTIME_MANIFEST_RECORDS: readonly RuntimeManifestRecord[] = [
