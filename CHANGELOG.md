@@ -8,6 +8,7 @@ All notable changes to cc-settings are documented here.
 
 - `/autoresearch` keeps a simplification that holds the score. Once a run has nothing fair left to fix, it switches to shortening the skill, but those changes could never win because every keep needed a score gain. A shorter skill whose score stays within the noise floor and whose held-out score does not drop is now kept (OSS-272).
 - `/autoresearch` rounds take fewer model turns and keep cleaner logs. One script call now runs and scores the samples, decides whether to keep or revert the change, and writes results.tsv and the dashboard, so no row is typed by hand and held-out outputs never reach the model. The skill itself only analyzes, picks the next change, edits and commits (OSS-273).
+- The outside projects cc-settings installs or borrowed ideas from now get the same weekly review as Claude Code and Codex. `upstream/sources.json` lists 19 of them with what we took, where it lives in this repo, and when we last checked. `bun run upstream:scan` reports each one with new commits or releases since then, `bun src/upstream/scan.ts --sources` prints the newest release notes and commit subjects for all of them, or for the ones you name after the flag, and `/cc sync` triages them and moves the review date. Without a signed-in `gh` the scan reads GitHub unauthenticated (or with `GITHUB_TOKEN`), and a source it cannot reach shows as unknown instead of failing the run.
 
 ## [16.8.0] — 2026-12-01
 
