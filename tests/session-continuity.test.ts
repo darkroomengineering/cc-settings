@@ -373,6 +373,198 @@ describe("Continuation — SessionStart(source:compact) surfaces the artifact tr
     }
   });
 
+  test("compact start quotes the user's last 3 messages verbatim, including one typed mid-turn", async () => {
+    const home = await mkdtemp(join(tmpdir(), "cc-cont-home-"));
+    const repo = await makeRepo("cont-prompts");
+    try {
+      const human = { kind: "human" };
+      const prompt = (uuid: string, content: unknown, extra: Record<string, unknown> = {}) =>
+        JSON.stringify({
+          type: "user",
+          uuid,
+          origin: human,
+          message: { role: "user", content },
+          ...extra,
+        });
+      const records = [
+        prompt("u1", "oldest message, must drop"),
+        prompt(
+          "u2",
+          "<command-message>cc</command-message>\n<command-name>/cc</command-name>\n<command-args>sync</command-args>",
+        ),
+        // Not typed by the user: each must be skipped.
+        JSON.stringify({
+          type: "user",
+          uuid: "n1",
+          origin: { kind: "task-notification" },
+          message: { role: "user", content: "<task-notification>done</task-notification>" },
+        }),
+        prompt("m1", "<system-reminder>meta</system-reminder>", { isMeta: true }),
+        JSON.stringify({
+          type: "user",
+          uuid: "c1",
+          isCompactSummary: true,
+          message: { role: "user", content: "This session is being continued" },
+        }),
+        JSON.stringify({
+          type: "user",
+          uuid: "t1",
+          message: {
+            role: "user",
+            content: [{ type: "tool_result", tool_use_id: "x", content: "tool output" }],
+          },
+        }),
+        JSON.stringify({
+          type: "attachment",
+          uuid: "q0",
+          attachment: {
+            type: "queued_command",
+            prompt: "<agent-message>report</agent-message>",
+            origin: { kind: "task-notification" },
+          },
+        }),
+        prompt("u3", "work on\n  274 and 277"),
+        // A resumed session replays records; the duplicate must not show twice.
+        prompt("u3", "work on\n  274 and 277"),
+        JSON.stringify({
+          type: "attachment",
+          uuid: "q1",
+          attachment: {
+            type: "queued_command",
+            prompt: "how does our orchestration compare?",
+            source_uuid: "s1",
+            origin: human,
+          },
+        }),
+        "{not json",
+      ];
+      const transcript = join(home, "transcript.jsonl");
+      await writeFile(transcript, `${records.join("\n")}\n`);
+
+      const { stdout, exit } = await runScript(
+        SESSION_START,
+        [],
+        repo,
+        home,
+        JSON.stringify({
+          session_id: "sess-cont-p",
+          source: "compact",
+          transcript_path: transcript,
+        }),
+      );
+      expect(exit).toBe(0);
+      const quoted = stdout.split("\n").filter((l) => l.startsWith("  > "));
+      expect(quoted).toEqual([
+        "  > /cc sync",
+        "  > work on 274 and 277",
+        "  > how does our orchestration compare?",
+      ]);
+      expect(stdout).toContain("[compact] The user's last messages, word for word (newest last):");
+    } finally {
+      await rm(home, { recursive: true, force: true });
+      await rm(repo, { recursive: true, force: true });
+    }
+  });
+
+  test("compact start finds originless slash commands and shell input past a 4 MiB tail, keeping long questions whole", async () => {
+    const home = await mkdtemp(join(tmpdir(), "cc-cont-home-"));
+    const repo = await makeRepo("cont-prompts-far");
+    try {
+      const user = (uuid: string, content: string, extra: Record<string, unknown> = {}) =>
+        JSON.stringify({ type: "user", uuid, message: { role: "user", content }, ...extra });
+      const longAsk = `${"context ".repeat(150)}so what is the actual question at the end?`;
+      const filler = JSON.stringify({ type: "assistant", message: { content: "x".repeat(1024) } });
+      const records = [
+        // Claude Code writes slash commands and `!` input with no origin.
+        user(
+          "g1",
+          "<command-name>/goal</command-name>\n<command-message>goal</command-message>\n<command-args>clear the board</command-args>",
+        ),
+        user("b1", "<bash-input>git status</bash-input>"),
+        user("h1", longAsk, { origin: { kind: "human" } }),
+        // Not typed by the user.
+        user("o1", "<bash-stdout>clean</bash-stdout>"),
+        user("o2", "<local-command-stdout>Goal set</local-command-stdout>"),
+        user(
+          "tm",
+          'Another Claude session sent a message: <teammate-message teammate_id="x">hi</teammate-message>',
+        ),
+        user("p1", "Reply with exactly: pong"),
+        // Push all of the above more than 4 MiB from the end of the file.
+        ...Array.from({ length: 5 * 1024 }, () => filler),
+        user("h2", "do not decode <command-name>/x</command-name> inside a sentence", {
+          origin: { kind: "human" },
+        }),
+      ];
+      const transcript = join(home, "transcript.jsonl");
+      await writeFile(transcript, `${records.join("\n")}\n`);
+
+      const { stdout, exit } = await runScript(
+        SESSION_START,
+        [],
+        repo,
+        home,
+        JSON.stringify({
+          session_id: "sess-cont-far",
+          source: "compact",
+          transcript_path: transcript,
+        }),
+      );
+      expect(exit).toBe(0);
+      const quoted = stdout.split("\n").filter((l) => l.startsWith("  > "));
+      expect(quoted).toHaveLength(3);
+      expect(quoted[0]).toBe("  > ! git status");
+      expect(quoted[1]).toStartWith("  > context context");
+      expect(quoted[1]).toContain(" … ");
+      expect(quoted[1]).toEndWith("so what is the actual question at the end?");
+      expect(quoted[2]).toBe("  > do not decode <command-name>/x</command-name> inside a sentence");
+
+      // With the newer messages removed, the originless slash command surfaces.
+      await writeFile(transcript, `${records.slice(0, 1).join("\n")}\n${filler}\n`);
+      const again = await runScript(
+        SESSION_START,
+        [],
+        repo,
+        home,
+        JSON.stringify({
+          session_id: "sess-cont-far2",
+          source: "compact",
+          transcript_path: transcript,
+        }),
+      );
+      expect(again.stdout.split("\n").filter((l) => l.startsWith("  > "))).toEqual([
+        "  > /goal clear the board",
+      ]);
+    } finally {
+      await rm(home, { recursive: true, force: true });
+      await rm(repo, { recursive: true, force: true });
+    }
+  });
+
+  test("a missing transcript leaves the compact block without a messages section", async () => {
+    const home = await mkdtemp(join(tmpdir(), "cc-cont-home-"));
+    const repo = await makeRepo("cont-no-transcript");
+    try {
+      const { stdout, exit } = await runScript(
+        SESSION_START,
+        [],
+        repo,
+        home,
+        JSON.stringify({
+          session_id: "sess-cont-q",
+          source: "compact",
+          transcript_path: join(home, "gone.jsonl"),
+        }),
+      );
+      expect(exit).toBe(0);
+      expect(stdout).toContain("[compact] Context was compacted");
+      expect(stdout).not.toContain("last messages");
+    } finally {
+      await rm(home, { recursive: true, force: true });
+      await rm(repo, { recursive: true, force: true });
+    }
+  });
+
   test("a non-compact start (source:startup) emits no [compact] lines at all", async () => {
     const home = await mkdtemp(join(tmpdir(), "cc-cont-home-"));
     const repo = await makeRepo("cont-startup");

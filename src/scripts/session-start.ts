@@ -10,6 +10,7 @@ import { existsSync } from "node:fs";
 import {
   appendFile,
   mkdir,
+  open,
   readdir,
   readFile,
   rename,
@@ -178,6 +179,7 @@ async function autoWarmEngine(eng: EngineDescriptor): Promise<void> {
 const hookInput = await readHookInput<{
   session_id?: string;
   source?: string;
+  transcript_path?: string;
 }>();
 const sessionId = hookInput.session_id;
 const startSource = hookInput.source ?? "";
@@ -194,8 +196,129 @@ const startSource = hookInput.source ?? "";
  *  this block exists to protect. What the summary cannot carry is the exact
  *  artifact trail, so that is what goes here, hard-capped at COMPACT_MAX_LINES.
  */
-const COMPACT_MAX_LINES = 15;
+const COMPACT_MAX_LINES = 19;
 const COMPACT_MAX_FILES = 8;
+const COMPACT_MAX_PROMPTS = 3;
+const PROMPT_HEAD_CHARS = 600;
+const PROMPT_TAIL_CHARS = 400;
+const TRANSCRIPT_CHUNK_BYTES = 4 * 1024 * 1024;
+// SHORTCUT: the backward scan stops after this many bytes of transcript.
+// ceiling: a session whose last three user messages sit more than 64 MiB back shows fewer
+// upgrade: index user-message offsets in the session ledger if notices start coming up short
+const TRANSCRIPT_SCAN_MAX_BYTES = 64 * 1024 * 1024;
+
+/** The text of a slash command or `!` shell input, when the record is one. */
+function commandText(text: string): string | null {
+  const trimmed = text.trimStart();
+  if (/^<command-(name|message)>/.test(trimmed)) {
+    const name = /<command-name>([^<]*)<\/command-name>/.exec(trimmed)?.[1];
+    if (!name) return null;
+    const args = /<command-args>([\s\S]*?)<\/command-args>/.exec(trimmed)?.[1] ?? "";
+    return `${name} ${args}`;
+  }
+  if (trimmed.startsWith("<bash-input>")) {
+    const cmd = /^<bash-input>([\s\S]*?)<\/bash-input>/.exec(trimmed)?.[1];
+    return cmd === undefined ? null : `! ${cmd}`;
+  }
+  return null;
+}
+
+/** The user's own text from one transcript record, or null for anything else.
+ *  `origin.kind === "human"` marks a typed prompt, both a normal one (a `user`
+ *  record) and one typed mid-turn (a `queued_command` attachment, which the
+ *  compaction summary can drop). Slash commands and `!` shell input are typed
+ *  too but carry no origin, so they are recognized by their envelope. Task
+ *  notifications, teammate messages, tool results, command output and the
+ *  compaction summary are none of these. */
+function humanText(rec: Record<string, unknown>): { id: string; text: string } | null {
+  let text: unknown;
+  let origin: unknown;
+  let id: unknown = rec.uuid;
+  if (rec.type === "user" && !rec.isMeta && !rec.isCompactSummary) {
+    origin = rec.origin;
+    const content = (rec.message as { content?: unknown } | undefined)?.content;
+    text = Array.isArray(content)
+      ? content
+          .filter((b) => (b as { type?: unknown })?.type === "text")
+          .map((b) => (b as { text?: unknown }).text)
+          .join(" ")
+      : content;
+  } else if (rec.type === "attachment") {
+    const att = rec.attachment as Record<string, unknown> | undefined;
+    if (att?.type !== "queued_command") return null;
+    origin = att.origin;
+    text = att.prompt;
+    id = att.source_uuid ?? rec.uuid;
+  } else {
+    return null;
+  }
+  if (typeof text !== "string" || typeof id !== "string") return null;
+  const human = (origin as { kind?: unknown } | undefined)?.kind === "human";
+  const command = origin === undefined || human ? commandText(text) : null;
+  if (!human && command === null) return null;
+  const flat = (command ?? text).replace(/\s+/g, " ").trim();
+  if (!flat) return null;
+  return {
+    id,
+    text:
+      flat.length > PROMPT_HEAD_CHARS + PROMPT_TAIL_CHARS
+        ? `${flat.slice(0, PROMPT_HEAD_CHARS)} … ${flat.slice(-PROMPT_TAIL_CHARS)}`
+        : flat,
+  };
+}
+
+/** The user's last few messages, oldest first. Reads the transcript backwards
+ *  in chunks until it has COMPACT_MAX_PROMPTS distinct messages. */
+async function lastHumanMessages(path: string): Promise<string[]> {
+  const handle = await open(path, "r");
+  const seen = new Set<string>();
+  const newestFirst: string[] = [];
+  try {
+    const { size } = await handle.stat();
+    const floor = Math.max(0, size - TRANSCRIPT_SCAN_MAX_BYTES);
+    let end = size;
+    let carry = Buffer.alloc(0);
+    while (end > floor && newestFirst.length < COMPACT_MAX_PROMPTS) {
+      const start = Math.max(floor, end - TRANSCRIPT_CHUNK_BYTES);
+      const buf = Buffer.alloc(end - start);
+      await handle.read(buf, 0, buf.length, start);
+      const joined = Buffer.concat([buf, carry]);
+      // Split on bytes so a multi-byte character cut at the chunk edge stays whole.
+      let cut = start > floor ? joined.indexOf(10) : -1;
+      if (start > floor && cut < 0) cut = joined.length;
+      carry = start > floor ? joined.subarray(0, cut) : Buffer.alloc(0);
+      const lines = joined
+        .subarray(cut + 1)
+        .toString("utf8")
+        .split("\n");
+      for (let i = lines.length - 1; i >= 0 && newestFirst.length < COMPACT_MAX_PROMPTS; i--) {
+        const line = lines[i] ?? "";
+        if (
+          !line.includes('"human"') &&
+          !line.includes("<command-name>") &&
+          !line.includes("<bash-input>")
+        )
+          continue;
+        let rec: unknown;
+        try {
+          rec = JSON.parse(line);
+        } catch {
+          continue;
+        }
+        if (typeof rec !== "object" || rec === null) continue;
+        const msg = humanText(rec as Record<string, unknown>);
+        // Resumed sessions replay records, so the same message can appear twice.
+        if (!msg || seen.has(msg.id)) continue;
+        seen.add(msg.id);
+        newestFirst.push(msg.text);
+      }
+      end = start;
+    }
+  } finally {
+    await handle.close();
+  }
+  return newestFirst.reverse();
+}
 
 async function compactRecoveryLines(): Promise<string[]> {
   const digest = await readDigest(sessionId);
@@ -210,6 +333,13 @@ async function compactRecoveryLines(): Promise<string[]> {
   const handoffDir = join(CLAUDE_DIR, "handoffs", repoRoot ? basename(repoRoot) : PROJECT_NAME);
   const latestMd = join(handoffDir, "latest.md");
   if (existsSync(latestMd)) out.push(`[compact] Full handoff: ${latestMd}`);
+
+  const transcript = hookInput.transcript_path;
+  const prompts = transcript ? await lastHumanMessages(transcript).catch(() => []) : [];
+  if (prompts.length > 0) {
+    out.push("[compact] The user's last messages, word for word (newest last):");
+    for (const p of prompts) out.push(`  > ${p}`);
+  }
 
   if (changed.length > 0) {
     const shown = changed.slice(-COMPACT_MAX_FILES);
