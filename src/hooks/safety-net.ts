@@ -2796,13 +2796,20 @@ function codeTexts(text: string, depth = 0): string[] | null {
   const scan = scanShell(text);
   if (scan.unterminated) return [text];
   const texts: string[] = [];
-  let previous: Command | undefined;
+  let previous: { c: Command; seg: ShellSegment } | undefined;
   for (const seg of scan.segments) {
     texts.push(seg.clean);
     const c = parseCommand(seg.clean);
     const script = shellCommandString(c);
-    const inner = [...(script === undefined ? [] : [script]), ...scriptsRunBy(c, previous, seg)];
-    previous = seg.joiner === "|" ? c : undefined;
+    // `cat <<'EOF' | bash`: the heredoc the shell reads belongs to the stage before it.
+    const piped = previous
+      ? { ...seg, heredocs: [...previous.seg.heredocs, ...seg.heredocs] }
+      : seg;
+    const inner = [
+      ...(script === undefined ? [] : [script]),
+      ...scriptsRunBy(c, previous?.c, piped),
+    ];
+    previous = seg.joiner === "|" ? { c, seg } : undefined;
     for (const code of inner) {
       const more = codeTexts(code, depth + 1);
       if (more === null) return null;
