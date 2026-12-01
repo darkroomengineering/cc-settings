@@ -4,15 +4,26 @@ import {
   decideOverrideChange,
   overrideChanges,
 } from "../src/lib/personal-overrides.ts";
+import type { PersonalOverrides } from "../src/schemas/personal-overrides.ts";
 
 const allow = (...ids: string[]) => ({ safetyNet: { allow: ids } });
+const team = {
+  permissions: {
+    ask: ["Bash(a)", "Bash(b)", "Bash(git push:*)", "Edit(**/.claude/settings.json)"],
+    deny: ["Bash(c)", "Bash(curl * | sh)"],
+  },
+};
+const applied = (overrides: PersonalOverrides) => appliedOverrides(overrides, team);
 
 describe("applied personal overrides", () => {
-  test("keep known safety-net ids and exact rules, deduplicated and sorted", () => {
+  test("keep known safety-net ids and droppable shipped rules, deduplicated and sorted", () => {
     expect(
-      appliedOverrides({
+      applied({
         safetyNet: { allow: ["git-stash-clear", "made-up", "git-push-main", "git-stash-clear"] },
-        permissions: { dropAsk: ["Bash(b)", "Bash(a)", "Bash(b)"], dropDeny: ["Bash(c)"] },
+        permissions: {
+          dropAsk: ["Bash(b)", "Bash(a)", "Bash(b)", "Bash(not shipped)"],
+          dropDeny: ["Bash(c)", "Bash(curl * | sh)"],
+        },
       }),
     ).toEqual({
       safetyNet: { allow: ["git-push-main", "git-stash-clear"] },
@@ -21,32 +32,38 @@ describe("applied personal overrides", () => {
   });
 
   test("an empty or missing file applies nothing", () => {
-    expect(appliedOverrides({})).toEqual({
+    expect(applied({})).toEqual({
       safetyNet: { allow: [] },
       permissions: { dropAsk: [], dropDeny: [] },
     });
+  });
+
+  test("protected rules are never applied drops", () => {
+    expect(
+      applied({ permissions: { dropAsk: ["Edit(**/.claude/settings.json)"] } }).permissions,
+    ).toEqual({ dropAsk: [], dropDeny: [] });
   });
 });
 
 describe("override changes since the last install", () => {
   test("no record and no overrides is no change", () => {
-    expect(overrideChanges(undefined, {})).toEqual([]);
+    expect(overrideChanges(undefined, applied({}))).toEqual([]);
   });
 
   test("a first install with overrides lists every entry as added", () => {
     expect(
-      overrideChanges(undefined, {
-        ...allow("git-push-main"),
-        permissions: { dropAsk: ["Bash(git push:*)"] },
-      }),
+      overrideChanges(
+        undefined,
+        applied({ ...allow("git-push-main"), permissions: { dropAsk: ["Bash(git push:*)"] } }),
+      ),
     ).toEqual(["+ safety-net allow git-push-main", '+ dropAsk "Bash(git push:*)"']);
   });
 
   test("the same overrides in another order and with unknown ids is no change", () => {
     expect(
       overrideChanges(
-        appliedOverrides(allow("git-push-main", "git-stash-clear")),
-        allow("git-stash-clear", "made-up", "git-push-main"),
+        applied(allow("git-push-main", "git-stash-clear")),
+        applied(allow("git-stash-clear", "made-up", "git-push-main")),
       ),
     ).toEqual([]);
   });
@@ -54,13 +71,23 @@ describe("override changes since the last install", () => {
   test("additions and removals are both changes", () => {
     expect(
       overrideChanges(
-        appliedOverrides({ ...allow("git-stash-clear"), permissions: { dropDeny: ["Bash(x)"] } }),
-        allow("git-push-main"),
+        applied({ ...allow("git-stash-clear"), permissions: { dropDeny: ["Bash(c)"] } }),
+        applied(allow("git-push-main")),
       ),
     ).toEqual([
       "+ safety-net allow git-push-main",
       "- safety-net allow git-stash-clear",
-      '- dropDeny "Bash(x)"',
+      '- dropDeny "Bash(c)"',
+    ]);
+  });
+
+  test("a drop that starts matching a newly shipped rule is a change", () => {
+    const file = { permissions: { dropDeny: ["Bash(rm -rf build)"] } };
+    const recorded = applied(file);
+    expect(recorded.permissions.dropDeny).toEqual([]);
+    const shipsIt = { permissions: { deny: [...team.permissions.deny, "Bash(rm -rf build)"] } };
+    expect(overrideChanges(recorded, appliedOverrides(file, shipsIt))).toEqual([
+      '+ dropDeny "Bash(rm -rf build)"',
     ]);
   });
 });
@@ -71,9 +98,9 @@ describe("confirming changed overrides", () => {
   };
 
   test("unchanged overrides never prompt", async () => {
-    const prior = appliedOverrides(allow("git-push-main"));
+    const prior = applied(allow("git-push-main"));
     expect(
-      await decideOverrideChange(prior, allow("git-push-main"), {
+      await decideOverrideChange(prior, applied(allow("git-push-main")), {
         accept: false,
         interactive: false,
         confirm: never,
@@ -83,7 +110,7 @@ describe("confirming changed overrides", () => {
 
   test("non-interactive without the flag refuses and names the change", async () => {
     expect(
-      await decideOverrideChange(undefined, allow("git-push-main"), {
+      await decideOverrideChange(undefined, applied(allow("git-push-main")), {
         accept: false,
         interactive: false,
         confirm: never,
@@ -98,7 +125,7 @@ describe("confirming changed overrides", () => {
   test("the flag accepts without prompting, on a terminal or not", async () => {
     for (const interactive of [false, true]) {
       expect(
-        await decideOverrideChange(undefined, allow("git-push-main"), {
+        await decideOverrideChange(undefined, applied(allow("git-push-main")), {
           accept: true,
           interactive,
           confirm: never,
@@ -110,7 +137,7 @@ describe("confirming changed overrides", () => {
   test("a terminal prompt shows the changes and follows the answer", async () => {
     for (const answer of [true, false]) {
       const shown: string[][] = [];
-      const decision = await decideOverrideChange(undefined, allow("git-push-main"), {
+      const decision = await decideOverrideChange(undefined, applied(allow("git-push-main")), {
         accept: false,
         interactive: true,
         confirm: async (changes) => {

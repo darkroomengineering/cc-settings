@@ -163,7 +163,8 @@ export async function installSettings(
   );
   if (accounting) printMergeAccounting(accounting, { interactive, personalOverrides });
   // Named on every install so a planted personal-overrides.json cannot take effect unseen.
-  const lifted = appliedOverrides(personalOverrides).safetyNet.allow;
+  const applied = appliedOverrides(personalOverrides, settingsForMerge);
+  const lifted = applied.safetyNet.allow;
   if (lifted.length > 0) {
     warn(`personal-overrides.json lifts these safety-net checks: ${lifted.join(", ")}`);
   }
@@ -192,7 +193,7 @@ export async function installSettings(
     version,
     mergedReadBack as Record<string, unknown>,
     settingsForMerge,
-    appliedOverrides(personalOverrides),
+    applied,
   );
   // teamMcp is post-engine-rewrite, so the tldr entry recorded here is the
   // resolved engine's — same value the old tldr-only branch reconstructed.

@@ -22,6 +22,11 @@ export const SAFETY_NET_ALLOW_IDS = new Set([
   "gh-pr-create-unknown-owner",
 ]);
 
+/** Known ids only, deduplicated and sorted: the list setup bakes into the hook command. */
+export function knownSafetyNetIds(ids: string[] = []): string[] {
+  return [...new Set(ids.filter((id) => SAFETY_NET_ALLOW_IDS.has(id)))].sort();
+}
+
 export function safetyNetAllow(value: string | undefined): string[] {
   if (!value || /^[a-z-]+(,[a-z-]+)*$/.exec(value)?.[0] !== value) return [];
   return value.split(",").filter((id) => SAFETY_NET_ALLOW_IDS.has(id));

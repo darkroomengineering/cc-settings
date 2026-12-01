@@ -967,10 +967,10 @@ mock.module("node:fs/promises", () => ({ ...original,
           overridesPath,
           JSON.stringify({
             safetyNet: { allow: ["git-push-main"] },
-            permissions: { dropAsk: ["Bash(git push:*)"] },
+            permissions: { dropAsk: ["Bash(brew install:*)"] },
           }),
         );
-        await refused(home, '+ dropAsk "Bash(git push:*)"');
+        await refused(home, '+ dropAsk "Bash(brew install:*)"');
         await rm(overridesPath);
         await refused(home, "- safety-net allow git-push-main");
       } finally {

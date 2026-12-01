@@ -22,6 +22,7 @@ import { debug, info, success } from "./colors.ts";
 import {
   isManagedHookCommand,
   iterCommandHooks,
+  knownSafetyNetIds,
   MANAGED_BUN_PREFIX,
   parseHookCommand,
 } from "./hook-command.ts";
@@ -36,7 +37,6 @@ import {
   unionByKey,
   uniqueByKey,
 } from "./merge-keyed.ts";
-import { appliedOverrides } from "./personal-overrides.ts";
 import { promptYn } from "./prompts.ts";
 
 type StringArray = string[] | undefined;
@@ -368,6 +368,32 @@ const NON_DROPPABLE_DENY_RULES = new Set([
   "Bash(curl * | sh)",
 ]);
 
+function droppable(rule: string, protectedRules: ReadonlySet<string>): boolean {
+  return !NON_DROPPABLE_PERMISSION_PATH_RE.test(rule) && !protectedRules.has(rule);
+}
+
+/** The requested drops the merge applies against these team settings: exact
+ *  shipped rules that are not protected. */
+export function effectiveDrops(
+  overrides: PersonalOverrides,
+  teamSettings: Record<string, unknown>,
+): { dropAsk: string[]; dropDeny: string[] } {
+  const team = asRecord(teamSettings.permissions);
+  const pick = (
+    requested: string[] | undefined,
+    shipped: StringArray,
+    guard: ReadonlySet<string>,
+  ) => (requested ?? []).filter((rule) => shipped?.includes(rule) && droppable(rule, guard));
+  return {
+    dropAsk: pick(overrides.permissions?.dropAsk, stringArrayField(team, "ask"), new Set()),
+    dropDeny: pick(
+      overrides.permissions?.dropDeny,
+      stringArrayField(team, "deny"),
+      NON_DROPPABLE_DENY_RULES,
+    ),
+  };
+}
+
 function dropPermissionRules(
   rules: string[] | undefined,
   shipped: string[] | undefined,
@@ -378,7 +404,7 @@ function dropPermissionRules(
   if (!rules || !requested?.length) return rules;
   const drops = new Set(
     requested.filter((rule) => {
-      if (NON_DROPPABLE_PERMISSION_PATH_RE.test(rule) || protectedRules.has(rule)) {
+      if (!droppable(rule, protectedRules)) {
         console.error(
           `⚠ cc-settings: ignoring a personal override for non-droppable permission rule ${JSON.stringify(rule)}.`,
         );
@@ -1039,7 +1065,7 @@ export async function mergeSettings(
   opts: MergeOptions = {},
 ): Promise<MergeAccounting | null> {
   teamSettings = structuredClone(teamSettings);
-  const allow = appliedOverrides(opts.personalOverrides ?? {}).safetyNet.allow.join(",");
+  const allow = knownSafetyNetIds(opts.personalOverrides?.safetyNet?.allow).join(",");
   for (const entry of iterCommandHooks(teamSettings)) {
     if (entry.event !== "PreToolUse" || !/\/hooks\/dispatch\.ts"? PreToolUse$/.test(entry.command))
       continue;

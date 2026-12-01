@@ -1,8 +1,9 @@
 import { lstatSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { type PersonalOverrides, PersonalOverridesSchema } from "../schemas/personal-overrides.ts";
-import { SAFETY_NET_ALLOW_IDS } from "./hook-command.ts";
+import { knownSafetyNetIds } from "./hook-command.ts";
 import { claudePath } from "./platform.ts";
+import { effectiveDrops } from "./settings-merge.ts";
 
 export function readPersonalOverrides(claudeDir?: string): PersonalOverrides {
   const path = claudeDir
@@ -26,21 +27,23 @@ export function readPersonalOverrides(claudeDir?: string): PersonalOverrides {
 
 const sortedUnique = (values: string[] = []): string[] => [...new Set(values)].sort();
 
-/** The overrides an install applies: known safety-net ids and the requested
- *  rule drops, deduplicated and sorted. Setup records this set and compares the
- *  next install's set against it. */
-export function appliedOverrides(overrides: PersonalOverrides): {
+export interface AppliedOverrides {
   safetyNet: { allow: string[] };
   permissions: { dropAsk: string[]; dropDeny: string[] };
-} {
+}
+
+/** The overrides an install applies against these team settings: known
+ *  safety-net ids, and the drops that remove a shipped rule, deduplicated and
+ *  sorted. A drop that matches nothing today is left out, so it counts as a
+ *  change on the install where a shipped rule starts to match it. */
+export function appliedOverrides(
+  overrides: PersonalOverrides,
+  teamSettings: Record<string, unknown>,
+): AppliedOverrides {
+  const drops = effectiveDrops(overrides, teamSettings);
   return {
-    safetyNet: {
-      allow: sortedUnique(overrides.safetyNet?.allow?.filter((id) => SAFETY_NET_ALLOW_IDS.has(id))),
-    },
-    permissions: {
-      dropAsk: sortedUnique(overrides.permissions?.dropAsk),
-      dropDeny: sortedUnique(overrides.permissions?.dropDeny),
-    },
+    safetyNet: { allow: knownSafetyNetIds(overrides.safetyNet?.allow) },
+    permissions: { dropAsk: sortedUnique(drops.dropAsk), dropDeny: sortedUnique(drops.dropDeny) },
   };
 }
 
@@ -48,10 +51,15 @@ export function appliedOverrides(overrides: PersonalOverrides): {
  *  No record counts as an empty set. */
 export function overrideChanges(
   recorded: PersonalOverrides | undefined,
-  current: PersonalOverrides,
+  after: AppliedOverrides,
 ): string[] {
-  const before = appliedOverrides(recorded ?? {});
-  const after = appliedOverrides(current);
+  const before = {
+    safetyNet: { allow: sortedUnique(recorded?.safetyNet?.allow) },
+    permissions: {
+      dropAsk: sortedUnique(recorded?.permissions?.dropAsk),
+      dropDeny: sortedUnique(recorded?.permissions?.dropDeny),
+    },
+  };
   const lists: [string, string[], string[], (v: string) => string][] = [
     ["safety-net allow", before.safetyNet.allow, after.safetyNet.allow, (v) => v],
     ["dropAsk", before.permissions.dropAsk, after.permissions.dropAsk, (v) => JSON.stringify(v)],
@@ -73,7 +81,7 @@ export type OverrideDecision =
  *  person confirms on a terminal or passes --accept-overrides. */
 export async function decideOverrideChange(
   recorded: PersonalOverrides | undefined,
-  current: PersonalOverrides,
+  current: AppliedOverrides,
   opts: {
     accept: boolean;
     interactive: boolean;

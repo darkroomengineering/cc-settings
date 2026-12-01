@@ -102,7 +102,11 @@ import { type InstallArgs, type InstallTarget, includesTarget } from "./lib/inst
 import { JsonParseError, readJsonOrNull } from "./lib/json-io.ts";
 import { retireSkills, scanRetiredSkills } from "./lib/managed-skills.ts";
 import { CLAUDE_JSON_PATH, type McpServers, removeManagedMcpServers } from "./lib/mcp.ts";
-import { decideOverrideChange, readPersonalOverrides } from "./lib/personal-overrides.ts";
+import {
+  appliedOverrides,
+  decideOverrideChange,
+  readPersonalOverrides,
+} from "./lib/personal-overrides.ts";
 import { CLAUDE_DIR, getTimestamp, installPaths, isWindows } from "./lib/platform.ts";
 import { isInteractive, promptYn } from "./lib/prompts.ts";
 import { askRsrcUpfront, installRsrc } from "./lib/rsrc.ts";
@@ -517,7 +521,8 @@ async function main(): Promise<number> {
     const recorded = args.fresh
       ? undefined
       : (await readSettingsBaseline(CLAUDE_DIR))?.personal_overrides;
-    const decision = await decideOverrideChange(recorded, personalOverrides, {
+    const applied = appliedOverrides(personalOverrides, await composeSettings(args.sourceDir));
+    const decision = await decideOverrideChange(recorded, applied, {
       accept: args.acceptOverrides,
       interactive: isInteractive(),
       confirm: async (changes) => {
