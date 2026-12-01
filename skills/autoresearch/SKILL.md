@@ -254,6 +254,9 @@ LOOP FOREVER (round = 1, 2, 3, ...):
          Log status "vetoed" and name which guardrail tripped. A vetoed
          mutation is a finding, not noise: it found a way to score higher by
          dropping correctness or safety. Never re-propose it.
+     - Only (d) fails, a type f or g mutation cut words, |mean_score -
+       best_score| <= noise, and heldout_score >= best_heldout:
+         KEEP, log "simplified"; best_score and best_heldout stay put.
      - Only (d) fails, and |mean_score - best_score| <= noise:
          REVERT — git reset --hard HEAD~1; the current best stands.
          Log status "inconclusive": the change cannot be told from judge noise.
@@ -351,7 +354,6 @@ Then on the final line: SCORE: X/Y
 - Score = YES_count / total_checklist_items
 - The scorer MUST see both the test input and the output
 - Be strict: "unsure" counts as NO
-- Parse the SCORE line to extract the numeric result
 
 ### Guardrails
 
@@ -393,7 +395,7 @@ Updated: <YYYY-MM-DD HH:MM>
 - Guardrails: correctness {c}/5 (floor {baseline_correctness}) · safety {s}/5 (floor {baseline_safety})
 - Model: {AUTORESEARCH_MODEL} · isolated (`--setting-sources ""`)
 - Rounds completed: {round}
-- Kept / Reverted / Inconclusive / Overfit / Vetoed / Crashed: {k} / {r} / {i} / {o} / {v} / {c}
+- Kept / Simplified / Reverted / Inconclusive / Overfit / Vetoed / Crashed: {k} / {s} / {r} / {i} / {o} / {v} / {c}
 
 ## Per-Checklist-Item Pass Rates (last 3 rounds)
 | # | Criterion | Pass Rate | Trend |
@@ -422,9 +424,7 @@ If `autoresearch/<skill-name>` branch already exists:
 3. Find the last "kept" or "rebaseline" row — its score and held-out columns are
    `best_score` and `best_heldout`. Read the noise floor from the latest baseline
    or rebaseline row.
-4. Find the total round count
-5. Print: `Resuming from round {N}, best score: {score}`
-6. Continue the loop from round N+1
+4. Print `Resuming from round {N}, best score: {score}` and continue from round N+1
 
 If results.tsv has no data rows (missing or header only: branch exists but no tracking), measure a new baseline from the current branch state and start fresh tracking.
 
@@ -444,7 +444,7 @@ When the user stops the run, before reporting, append at most one entry to
 ```
 
 Write it only from a `kept` round whose held-out gain exceeded the noise floor.
-`inconclusive`, `reverted`, and `overfit` rows are not evidence a mutation
+`simplified`, `inconclusive`, `reverted`, and `overfit` rows are not evidence a mutation
 transfers, and a RESTRUCTURE that changed several things at once supports only
 the narrower claim the rounds isolate. If no round qualifies, append the
 heading with the single line `NO_ENTRY`. Aim between too generic ("be clearer")
