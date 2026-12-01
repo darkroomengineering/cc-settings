@@ -45,9 +45,13 @@ export const MAX_CHECKLIST = 7;
 // surfacing as an un-parseable seed (e.g. `samples: TBD`).
 const NUMERIC_SETTINGS = new Set(["samples", "min_improvement", "stall_rounds"]);
 
+export const INPUT_HEADING_RE = /^###\s+/;
+export const CHECKLIST_ITEM_RE = /^\s*-\s*\[[ xX]?\]/;
+export const SETTING_RE = /^\s*-\s*([a-z_]+)\s*:\s*(.+?)\s*$/i;
+
 /** Group lines under their `## <heading>` (H2). H3+ (`### …`) stay as section
  *  content, so `### Test N:` lines are counted inside `## Test Inputs`. */
-function parseSections(text: string): Map<string, string[]> {
+export function parseSections(text: string): Map<string, string[]> {
   const sections = new Map<string, string[]>();
   let current: string | null = null;
   for (const line of text.split(/\r?\n/)) {
@@ -77,7 +81,7 @@ export function lintResearchText(label: string, text: string): ResearchFinding[]
   if (testLines === undefined) {
     push("error", "missing-test-inputs", "no `## Test Inputs` section");
   } else {
-    const count = testLines.filter((l) => /^###\s+/.test(l)).length;
+    const count = testLines.filter((l) => INPUT_HEADING_RE.test(l)).length;
     if (count < MIN_TEST_INPUTS) {
       push(
         "error",
@@ -98,7 +102,7 @@ export function lintResearchText(label: string, text: string): ResearchFinding[]
       "missing-held-out",
       "no `## Held-out Inputs` section; /autoresearch derives them at setup, and without them a gain cannot be told apart from overfitting",
     );
-  } else if (!heldOutLines.some((l) => /^###\s+/.test(l))) {
+  } else if (!heldOutLines.some((l) => INPUT_HEADING_RE.test(l))) {
     push("error", "empty-held-out", "`## Held-out Inputs` has no `### …` inputs");
   }
 
@@ -107,7 +111,7 @@ export function lintResearchText(label: string, text: string): ResearchFinding[]
   if (checklistLines === undefined) {
     push("error", "missing-checklist", "no `## Checklist` section");
   } else {
-    const count = checklistLines.filter((l) => /^\s*-\s*\[[ xX]?\]/.test(l)).length;
+    const count = checklistLines.filter((l) => CHECKLIST_ITEM_RE.test(l)).length;
     if (count < MIN_CHECKLIST) {
       push(
         "error",
@@ -127,7 +131,7 @@ export function lintResearchText(label: string, text: string): ResearchFinding[]
   const settingsLines = sections.get("settings");
   if (settingsLines) {
     for (const line of settingsLines) {
-      const kv = line.match(/^\s*-\s*([a-z_]+)\s*:\s*(.+?)\s*$/i);
+      const kv = line.match(SETTING_RE);
       const rawKey = kv?.[1];
       const rawValue = kv?.[2];
       if (rawKey === undefined || rawValue === undefined) continue;
