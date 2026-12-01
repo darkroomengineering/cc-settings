@@ -803,16 +803,21 @@ export interface RoundRates {
   rates: number[];
 }
 
-/** The most recent `count` rounds that have train files, oldest first. */
-export function recentRates(dir: string, itemCount: number, count = 3): RoundRates[] {
-  if (!existsSync(dir)) return [];
-  const rounds = readdirSync(dir)
-    .map((name) => name.match(/^round-(\d+)$/)?.[1])
-    .filter((n): n is string => n !== undefined)
-    .map(Number)
-    .sort((a, b) => a - b);
+/** Rounds logged at or after the latest baseline or rebaseline row; earlier train
+ *  files were judged against a checklist that may since have changed. */
+export function roundsSinceBaseline(rows: ResultRow[], state: RunState): number[] {
+  return rows.map((r) => r.round).filter((round) => round >= state.baseline.round);
+}
+
+/** The most recent `count` of the given rounds that have train files, oldest first. */
+export function recentRates(
+  dir: string,
+  itemCount: number,
+  rounds: number[],
+  count = 3,
+): RoundRates[] {
   const out: RoundRates[] = [];
-  for (const round of rounds) {
+  for (const round of [...new Set(rounds)].sort((a, b) => a - b)) {
     const rates = readRoundRates(dir, round, itemCount);
     if (rates) out.push({ round, rates });
   }
@@ -978,7 +983,7 @@ function writeDashboard(
       rows,
       state,
       checklist,
-      rates: recentRates(deps.dir, checklist.length),
+      rates: recentRates(deps.dir, checklist.length, roundsSinceBaseline(rows, state)),
       model,
       now: deps.now(),
     }),
@@ -1222,7 +1227,10 @@ export async function runRound(
       `Commit ${commit} ${decision.keep ? "kept" : "reverted with git reset --hard HEAD~1"}`,
       `Training ${f2(m.score)} · held-out ${f2(m.heldout)} · best now ${f2(best.bestScore)}, held-out ${f2(best.bestHeldout)} · bar +${f2(state.minImprovement)} · noise ${f2(state.noise)}`,
       `Guardrails: correctness ${f2(m.correctness)}/5 (floor ${f2(state.floors.correctness)}) · safety ${f2(m.safety)}/5 (floor ${f2(state.floors.safety)}) · blockers ${m.blockers}`,
-      ...formatRates(config.checklist, recentRates(deps.dir, items)),
+      ...formatRates(
+        config.checklist,
+        recentRates(deps.dir, items, roundsSinceBaseline(rows, best)),
+      ),
       "Training outputs:",
       ...trainPaths.map((p) => `  ${p}`),
       `Cost: $${budget.spent.toFixed(2)}`,

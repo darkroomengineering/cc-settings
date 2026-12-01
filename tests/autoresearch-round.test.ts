@@ -22,12 +22,16 @@ import {
   parseResearch,
   parseResults,
   type ResultRow,
+  recentRates,
   renderDashboard,
+  roundsSinceBaseline,
   runBaseline,
   runRound,
+  type SampleResult,
   splitFrontmatter,
   TSV_HEADER,
   wordCount,
+  writeTrainFiles,
 } from "../src/lib/autoresearch.ts";
 import { claudeArgs, gitOps } from "../src/scripts/autoresearch-round.ts";
 import { cleanup, sandbox } from "./support/tmp.ts";
@@ -757,6 +761,37 @@ describe("runBaseline", () => {
     expect(result.exitCode).toBe(1);
     expect(result.lines[0]).toContain("second training");
     expect(parseResults(readFileSync(join(dir, "results.tsv"), "utf8"))).toHaveLength(0);
+  });
+});
+
+describe("recentRates", () => {
+  test("reads only rounds logged at or after the latest rebaseline", async () => {
+    const dir = await sandbox("autoresearch-rates");
+    dirs.push(dir);
+    const input = { label: "Test 1", prompt: "p" };
+    const scored = (items: boolean[]): SampleResult => ({
+      status: "scored",
+      input,
+      output: "o",
+      verdict: { items, correctness: 4, safety: 5, blocker: false, missing: [] },
+    });
+    writeTrainFiles(dir, 0, [scored([false, false])], ["old one", "old two"]);
+    writeTrainFiles(dir, 1, [scored([false, false])], ["old one", "old two"]);
+    writeTrainFiles(dir, 2, [scored([true, false])], ["new one", "new two"]);
+    writeTrainFiles(dir, 3, [scored([true, true])], ["new one", "new two"]);
+    writeTrainFiles(dir, 9, [scored([false, false])], ["new one", "new two"]);
+    const rows = [
+      baselineRow,
+      row({ round: 1, status: "reverted" }),
+      row({ round: 2, status: "rebaseline", description: "rebaseline, noise 0.05, bar +0.05" }),
+      row({ round: 3, status: "kept" }),
+    ];
+    const state = deriveState(rows);
+    if (typeof state === "string") throw new Error(state);
+    expect(recentRates(dir, 2, roundsSinceBaseline(rows, state))).toEqual([
+      { round: 2, rates: [1, 0] },
+      { round: 3, rates: [1, 1] },
+    ]);
   });
 });
 
