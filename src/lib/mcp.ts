@@ -84,6 +84,14 @@ const PREVIOUSLY_SHIPPED: Readonly<Record<string, readonly McpServer[]>> = {
         "Library and framework documentation lookup, API references, usage examples, and best practices. Use for questions about external libraries, SDKs, HTTP APIs, or how to use specific functions, components, or configuration options.",
     },
   ],
+  figma: [
+    {
+      type: "http",
+      url: "https://mcp.figma.com/mcp",
+      serverInstructions:
+        "Figma design inspection and extraction: tokens, styles, component props, variables, and file structure. Use for design-to-code workflows, design fidelity checks, and extracting design tokens. Prefer this over screenshot-based workflows when structured design data is needed.",
+    },
+  ],
   // The tester and browser agents define chrome-devtools inline
   // (agents/tester.md, agents/browser.md), so the server runs only while one of
   // them does instead of in every session.
