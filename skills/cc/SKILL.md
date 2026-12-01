@@ -13,13 +13,12 @@ project's `CLAUDE.md` into `AGENTS.md` so every coding agent reads one file.
 
 ## Mode: sync
 
-Audit cc-settings against the Claude Code changelog, the Codex CLI release
-notes, and the Codex app and IDE extension changelog (schemas, config, hooks, agents,
-docs, Codex installer surfaces); identify features to adopt and native duplication to remove; stops for approval.
+Audit cc-settings against the Claude Code, Codex CLI, and Codex app changelogs
+and the outside projects in `upstream/sources.json`; identify features to adopt
+and native duplication to remove; stops for approval.
 
-This is run on a weekly cadence. The mechanical parts are scripted; the
-judgment calls (which features to adopt, what counts as duplication) require
-human review at the gate.
+Run it by hand each week; no scheduled job runs it. Detection is scripted;
+what to adopt and what counts as duplication are calls made at the Phase 4 gate.
 
 ### Before you start
 
@@ -31,8 +30,7 @@ pwd  # should end in /cc-settings
 git status  # tree must be clean before starting
 ```
 
-If the tree is dirty, ask the user to commit or stash first. Sync work needs a
-clean baseline so the diff is reviewable.
+If it is dirty, ask the user to commit or stash first so the diff is reviewable.
 
 ### Phase 1 — Detect drift
 
@@ -40,12 +38,9 @@ clean baseline so the diff is reviewable.
 bun run upstream:scan
 ```
 
-This compares `upstream/claude-code-manifest.json` against the live
-`@anthropic-ai/claude-code` npm version and `upstream/codex-manifest.json`
-against the live `@openai/codex` npm version. Each upstream has two outcomes:
-
-- **No drift** — manifest matches live. Nothing to sync for that upstream.
-- **Drift detected** — capture both versions. Format: `manifest=A → live=B`.
+This compares `upstream/claude-code-manifest.json` and `upstream/codex-manifest.json`
+against the live `@anthropic-ai/claude-code` and `@openai/codex` npm versions.
+Drift prints as `manifest=A → live=B`; capture both versions.
 
 The Codex desktop app and IDE extension ship on their own version line
 (Codex app 26.x) with no npm package. The scan reads their changelog feed
@@ -54,9 +49,13 @@ instead and reports every non-iOS entry dated after `appChangelogLastScan` as
 prints `<unknown — feed unreachable>`; say so in the plan rather than treating
 it as no drift.
 
+The scan also lists each outside project in `upstream/sources.json` with
+commits or releases after its `lastReviewed.date`, or `<unknown — reason>`
+when GitHub cannot answer; name an unknown one in the plan.
+
 If nothing drifts, tell the user "already in sync at Claude Code v<X>, Codex
-v<Y>, Codex app changelog through <date>" and end. If only some sources drift,
-run the remaining phases for those alone and say which in the plan.
+v<Y>, Codex app changelog through <date>, outside sources" and end. If only
+some sources drift, run the remaining phases for those alone and say which.
 
 ### Phase 2 — Fetch the upstream changelog
 
@@ -69,8 +68,7 @@ prompt: Extract entries for versions <A+1> through <B> verbatim. List each
         version's bullet points exactly as written.
 ```
 
-Do not paraphrase. Quote the upstream bullets verbatim — the user needs to see
-exactly what was said upstream to validate your categorization.
+Quote upstream bullets verbatim so the user can check your categorization.
 
 #### Codex
 
@@ -101,6 +99,12 @@ dropped. Triage them like CLI notes; the ones that matter name `AGENTS.md`,
 skills, plugins, hooks, `config.toml`, sandboxing, or a model the bridge pins.
 A ChatGPT-only entry is a SKIP.
 
+#### Outside sources
+
+If Phase 1 lists changed outside sources, `bun src/upstream/scan.ts --sources`
+(or `--sources owner/name ...`) prints their newest release notes and commit
+subjects. Triage them like CLI notes; an ADOPT names the `where` paths it touches.
+
 ### Phase 3 — Cross-reference cc-settings
 
 For each upstream change, decide which bucket it falls into. Read these files
@@ -117,6 +121,7 @@ to inform the decision (use parallel tool calls):
 | Agent frontmatter | `agents/*.md` (currently uses `tools`, `disallowedTools`, `maxTurns`, `permissionMode`, `effort`, `isolation`, `hooks`, `mcpServers`, `initialPrompt`) |
 | Slash commands | `docs/skills.md`, `skills/*/SKILL.md` triggers |
 | User-facing docs | `MANUAL.md`, `CLAUDE-FULL.md`, `docs/settings-reference.md`, `docs/hooks-reference.md` |
+| Outside sources | `upstream/sources.json`, then the entry's `where` paths |
 
 For Codex changes, cross-reference these surfaces instead. There is no zod
 schema for any of them; `upstream/codex-manifest.json` `knownConfigSurfaces`
@@ -145,8 +150,6 @@ Bucket each change as one of:
   didn't have, etc.). Briefly say why.
 
 #### Common DEDUPE patterns to look for
-
-Watch for these patterns:
 
 - A new built-in hook event subsumes a custom hook script.
 - A new tool replaces a wrapper we maintain.
@@ -208,6 +211,8 @@ upstream/codex-manifest.json
   - lastScan: <today ISO>
   - appChangelogLastScan: <today YYYY-MM-DD>
   - notes: append one entry; add any new surface to knownConfigSurfaces
+upstream/sources.json, each source you reviewed
+  - lastReviewed: { date: <today YYYY-MM-DD>, commit: <its default-branch head SHA> }
 package.json, .claude-plugin/plugin.json, plugin.json (Codex), src/setup.ts (VERSION)
   - bump all three together (minor for new features, patch for fixes-only)
 CHANGELOG.md
@@ -228,7 +233,7 @@ CHANGELOG entry structure (mirror the latest sync entries):
 ```bash
 bun run typecheck
 bun test
-bun run upstream:scan   # should now show "no drift detected" for all three sources
+bun run upstream:scan   # should now show "no drift detected" for every source
 bun run compose | head  # spot-check that new fields surface in settings.json
 ```
 
@@ -257,18 +262,14 @@ repo.
 a one-paragraph summary, and Adopted / Deletions lists. Commit and PR mechanics
 follow `~/.claude/rules/git.md`; read it first if present.
 
-Work on a branch: main rejects direct pushes and requires the org
-`ci-gate` workflow, which runs only on a PR, plus one approving review. Merge
-the PR once both are in; `darky/review` is not required. Use conventional commit prefix `feat(v<X.Y.Z>):` so the
-version stands out in git log. Do not push if anything in Phase 7 is failing.
+Work on a branch: main rejects direct pushes and requires the org `ci-gate`
+workflow, which runs only on a PR, plus one approving review. Merge the PR once
+both are in; `darky/review` is not required. Do not push if Phase 7 fails.
 
 ### What this mode does NOT do
 
 - It does not edit user-installed `~/.claude/settings.json`. cc-settings is the
   source — users get the changes by re-running `setup.sh`.
-- It does not run on a schedule. A cron could only bump the version number,
-  never triage the changelog, so `bun run upstream:scan` is the manual drift
-  detector and this skill is the only sync path.
 - It does not bump dependencies. That's a separate concern.
 
 ---
