@@ -36,6 +36,7 @@ import {
   removedCases,
 } from "../lib/eval-gate.ts";
 import { evalCaseTags } from "../lib/lint-skills.ts";
+import { measurementEnv } from "../lib/process-tree.ts";
 import {
   checkTriggers,
   descriptionChanged,
@@ -128,7 +129,7 @@ interface Arm {
   report: EvalReport;
 }
 
-function runArm(
+export function runArm(
   plugin: string,
   targets: string[],
   maxCost: string,
@@ -150,6 +151,7 @@ function runArm(
       out,
     ],
     cwd: plugin,
+    env: measurementEnv(),
     stdout: "pipe",
     stderr: "pipe",
   });

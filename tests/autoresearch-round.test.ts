@@ -34,7 +34,9 @@ import {
   wordCount,
   writeTrainFiles,
 } from "../src/lib/autoresearch.ts";
-import { claudeArgs, gitOps } from "../src/scripts/autoresearch-round.ts";
+import { measurementEnv } from "../src/lib/process-tree.ts";
+import { claudeArgs, claudeRunner, gitOps } from "../src/scripts/autoresearch-round.ts";
+import { recordedEnv, stubClaude, withStubOnPath } from "./support/stub-claude.ts";
 import { cleanup, sandbox } from "./support/tmp.ts";
 
 const dirs: string[] = [];
@@ -458,6 +460,34 @@ describe("claude -p plumbing", () => {
     expect(reply).toMatchObject({ text: null, costUsd: 0.5, budgetHit: true });
     expect(parseClaudeOutput("not json")).toMatchObject({ text: null, costUsd: null });
   });
+
+  test("measurementEnv sets the Programa bypass over a copy of the base env", () => {
+    const base = { KEEP: "x", PROGRAMA_CLAUDE_HOOKS_DISABLED: "0" };
+    expect(measurementEnv(base)).toEqual({ KEEP: "x", PROGRAMA_CLAUDE_HOOKS_DISABLED: "1" });
+    expect(base.PROGRAMA_CLAUDE_HOOKS_DISABLED).toBe("0");
+  });
+
+  test.skipIf(process.platform === "win32")(
+    "samples and judges spawn claude with the Programa bypass and the caller's env",
+    async () => {
+      const dir = await sandbox("autoresearch-env");
+      dirs.push(dir);
+      const stub = stubClaude(dir);
+      const saved = process.env.CLAUDECODE;
+      process.env.CLAUDECODE = "1";
+      try {
+        const req = { prompt: "hi", tools: [], model: "m", maxBudgetUsd: 1 };
+        await withStubOnPath(stub.path, () => claudeRunner(dir)(req));
+      } finally {
+        if (saved === undefined) delete process.env.CLAUDECODE;
+        else process.env.CLAUDECODE = saved;
+      }
+      const env = recordedEnv(stub.dump);
+      expect(env?.PROGRAMA_CLAUDE_HOOKS_DISABLED).toBe("1");
+      expect(env?.CC_STUB_MARKER).toBe("kept");
+      expect(env?.CLAUDECODE).toBeUndefined();
+    },
+  );
 
   test("Budget keeps spend plus reservations under the ceiling", () => {
     const budget = new Budget(3, 3);

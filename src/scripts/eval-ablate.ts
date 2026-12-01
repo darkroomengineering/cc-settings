@@ -35,6 +35,7 @@ import {
 } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { basename, join } from "node:path";
+import { measurementEnv } from "../lib/process-tree.ts";
 
 const ROOT = join(import.meta.dir, "..", "..");
 const JUDGE_MODEL = "claude-fable-5-2";
@@ -341,6 +342,16 @@ function reportAa(
   return incomplete.length === 0;
 }
 
+export function runEval(plugin: string, cmd: string[]) {
+  return Bun.spawnSync({
+    cmd,
+    cwd: plugin,
+    env: measurementEnv(),
+    stdout: "pipe",
+    stderr: "inherit",
+  });
+}
+
 function main(): void {
   if (process.argv.includes("--help") || process.argv.includes("-h")) {
     console.log(HELP);
@@ -395,12 +406,7 @@ function main(): void {
         pairOrder(pair).forEach((arm, i) => {
           const out = join(plugin, `report-${pair}-${arm}.json`);
           outs.push(out);
-          const proc = Bun.spawnSync({
-            cmd: evalCmd(plugin, out, "none", "1", maxCost),
-            cwd: plugin,
-            stdout: "pipe",
-            stderr: "inherit",
-          });
+          const proc = runEval(plugin, evalCmd(plugin, out, "none", "1", maxCost));
           exitCode = proc.exitCode;
           const r = readReport(out);
           const parsed = aaRows(arm, pair, i === 0 ? 1 : 2, r);
@@ -416,12 +422,7 @@ function main(): void {
     } else {
       const out = join(plugin, "report.json");
       outs.push(out);
-      const proc = Bun.spawnSync({
-        cmd: evalCmd(plugin, out, "with-without", runs, maxCost),
-        cwd: plugin,
-        stdout: "pipe",
-        stderr: "inherit",
-      });
+      const proc = runEval(plugin, evalCmd(plugin, out, "with-without", runs, maxCost));
       exitCode = proc.exitCode;
       report = readReport(out);
     }

@@ -26,6 +26,7 @@ import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
 import { parseFrontmatter } from "../lib/frontmatter.ts";
+import { measurementEnv } from "../lib/process-tree.ts";
 
 const ROOT = join(import.meta.dir, "..", "..");
 const DEFAULT_MODEL = "claude-sonnet-5-5";
@@ -218,7 +219,7 @@ export function checkTriggers(opts: CheckOptions): TriggerOutcome {
   }
   if (!Bun.which("claude")) return skip("claude CLI not found");
 
-  const env = { ...process.env };
+  const env = measurementEnv();
   // Claude Code refuses to start inside another session while this is set.
   delete env.CLAUDECODE;
   // Claude Code sends the prompt before the skill listing and hook context, and

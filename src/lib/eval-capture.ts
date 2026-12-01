@@ -10,6 +10,7 @@ import { chmodSync, copyFileSync, existsSync, readdirSync, readFileSync, rmSync 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
+import { measurementEnv } from "./process-tree.ts";
 
 export const CAPTURE_FILE = "capture.json";
 export const HISTORY_FILE = "history.jsonl";
@@ -122,6 +123,7 @@ export function capture(plugin: string, c: CaptureCase, evalFlags: string[]): Ca
       out,
     ],
     cwd: plugin,
+    env: measurementEnv(),
     stdout: "pipe",
     stderr: "pipe",
   });

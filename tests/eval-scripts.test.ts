@@ -14,7 +14,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { captureCases, keptDir, usableCaptureCost } from "../src/lib/eval-capture.ts";
+import { capture, captureCases, keptDir, usableCaptureCost } from "../src/lib/eval-capture.ts";
 import {
   type CaseRuns,
   gate,
@@ -27,6 +27,7 @@ import {
   caseNoise,
   judgeFor,
   pairOrder,
+  runEval,
   spread,
   withinNoise,
 } from "../src/scripts/eval-ablate.ts";
@@ -36,6 +37,7 @@ import {
   classifyArms,
   flag,
   mirrorPlugin,
+  runArm,
   splitCost,
 } from "../src/scripts/eval-changed.ts";
 import {
@@ -46,6 +48,7 @@ import {
   parseRun,
   scoreTriggers,
 } from "../src/scripts/eval-triggers.ts";
+import { recordedEnv, stubClaude, withStubOnPath } from "./support/stub-claude.ts";
 
 const ROOT = resolve(import.meta.dir, "..");
 const SRC = resolve(ROOT, "src", "scripts");
@@ -596,6 +599,77 @@ describe("eval-triggers", () => {
       expect(bad.reason).toContain("malformed");
     } finally {
       rmSync(root, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("measurement runs bypass the Programa claude wrapper", () => {
+  const windows = process.platform === "win32";
+  const BYPASS = "PROGRAMA_CLAUDE_HOOKS_DISABLED";
+
+  async function spawnedEnv(run: (plugin: string) => unknown) {
+    const dir = mkdtempSync(join(tmpdir(), "eval-env-"));
+    try {
+      const stub = stubClaude(dir);
+      await withStubOnPath(stub.path, () => run(dir));
+      return recordedEnv(stub.dump);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  test.skipIf(windows)("eval-changed runArm", async () => {
+    const env = await spawnedEnv((plugin) => runArm(plugin, ["fix"], "1", "env", "1"));
+    expect(env?.[BYPASS]).toBe("1");
+    expect(env?.CC_STUB_MARKER).toBe("kept");
+  });
+
+  test.skipIf(windows)("eval-capture capture", async () => {
+    const env = await spawnedEnv((plugin) => {
+      mkdirSync(join(plugin, "evals", "resumed"), { recursive: true });
+      return capture(plugin, { name: "resumed", from: "source" }, []);
+    });
+    expect(env?.[BYPASS]).toBe("1");
+    expect(env?.CC_STUB_MARKER).toBe("kept");
+  });
+
+  test.skipIf(windows)("eval-ablate runEval", async () => {
+    const env = await spawnedEnv((plugin) => runEval(plugin, ["claude", "plugin", "eval"]));
+    expect(env?.[BYPASS]).toBe("1");
+    expect(env?.CC_STUB_MARKER).toBe("kept");
+  });
+
+  test.skipIf(windows)("eval-triggers", () => {
+    // checkTriggers reads the installed skill under homedir() and finds claude with
+    // Bun.which, neither of which follows an in-process env change, so it runs as a
+    // child with its own HOME and PATH.
+    const dir = mkdtempSync(join(tmpdir(), "eval-env-"));
+    try {
+      const stub = stubClaude(dir);
+      const installed = join(dir, "home", ".claude", "skills", "fix");
+      mkdirSync(installed, { recursive: true });
+      writeFileSync(
+        join(installed, "SKILL.md"),
+        readFileSync(join(ROOT, "skills", "fix", "SKILL.md"), "utf8"),
+      );
+      const proc = Bun.spawnSync({
+        cmd: ["bun", resolve(SRC, "eval-triggers.ts"), "fix", "--runs", "1"],
+        env: {
+          ...process.env,
+          HOME: join(dir, "home"),
+          PATH: stub.path,
+          CC_STUB_MARKER: "kept",
+          [BYPASS]: undefined,
+        },
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      expect(new TextDecoder().decode(proc.stderr)).toContain("did not list fix");
+      const env = recordedEnv(stub.dump);
+      expect(env?.[BYPASS]).toBe("1");
+      expect(env?.CC_STUB_MARKER).toBe("kept");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 });
