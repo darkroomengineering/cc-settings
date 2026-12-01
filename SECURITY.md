@@ -207,7 +207,9 @@ Two things make it visible instead:
 
 - Setup records the applied set in `~/.claude/.cc-settings-baseline.json`:
   known `safetyNet.allow` IDs, and the `dropAsk` and `dropDeny` entries that
-  remove a shipped rule, deduplicated and sorted. A drop that matches nothing
+  remove a shipped rule, deduplicated and sorted. It records what the merge
+  actually wrote (an interactive merge can decline the hook group that carries
+  the flag), and the merge uses the same team settings the check read. A drop that matches nothing
   shipped is not recorded, so it counts as a change on the install where a new
   shipped rule starts to match it. When the set adds an entry to that record,
   setup lists each added and removed entry and asks on a terminal, defaulting
@@ -230,7 +232,8 @@ Two things make it visible instead:
   hook output field Claude Code's schema describes as "Warning message shown to
   the user". The IDs come from every `--safety-net-allow=` word of every hook
   command in the installed settings.json, however the command reaches the
-  script. A dropped rule leaves nothing in settings.json, so the rules come from
+  script. A flag whose value is not a plain ID list (`$X`), or whose name is
+  built at run time, is named as `unreadable "<word>"`. A dropped rule leaves nothing in settings.json, so the rules come from
   the applied set recorded in the baseline. Its other warnings stay model
   context. The schema text was checked in the Claude Code 2.1.333 binary; how
   the message renders was not checked in a live session.
@@ -537,9 +540,12 @@ safety-net uses. The permission prompt and the deny-list remain the boundary.
   scan reads lists the way bash does: quoted or escaped braces and commas are
   text (`grep '{KEY,.env}' README.md`, `cat .{env\,sample,txt}`). It reads
   the code bash runs: every command and substitution (also inside double
-  quotes), the string `sh -c` or `eval` runs (three levels deep), and a heredoc
-  or here-string that a shell reads as its script (`bash <<'EOF'`). Other
-  heredoc bodies are data, which bash never brace-expands, so they are left out.
+  quotes), and the script a shell (bash, sh, zsh, dash, ksh, csh, tcsh, fish)
+  or `eval` runs, three levels deep: its `-c` string after any options, a
+  heredoc or here-string it reads as its script (`bash <<'EOF'`), or the text
+  the stage piped into it prints (`cat <<'EOF' | bash`). Other heredoc bodies,
+  including one fed to a named script (`bash deploy.sh <<'EOF'`), are data,
+  which bash never brace-expands, so they are left out.
   A word past a limit (more than 128 bare `{`, more than 1024 words from one
   word, or 256 KiB of expanded text) is skipped while the words around it still
   count, and a reader anywhere in the command then blocks. The main-push rule
