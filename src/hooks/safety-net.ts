@@ -910,8 +910,9 @@ interface ShellCtx {
    *  may hold. An added reading only: the variable itself stays unread. */
   guesses: Map<string, string>;
   /** Every text an `alias NAME=TEXT` on the line may have given NAME: a command
-   *  word of that name may run any of them. */
-  aliases: Map<string, string[]>;
+   *  word of that name may run any of them. Null once NAME has more texts than
+   *  the hook reads. */
+  aliases: Map<string, string[] | null>;
 }
 
 // Variables whose value the hook does not trust anywhere on the line, because
@@ -1433,8 +1434,10 @@ function trackAliases(c: Command, ctx: ShellCtx, depth: number): void {
       if (!m) continue;
       const name = m[1] as string;
       const text = m[2] as string;
-      const texts = ctx.aliases.get(name) ?? [];
-      if (!texts.includes(text)) ctx.aliases.set(name, [...texts, text]);
+      const texts = ctx.aliases.get(name);
+      if (texts === null || texts?.includes(text)) continue;
+      const next = [...(texts ?? []), text];
+      ctx.aliases.set(name, next.length > MAX_ADDED_READINGS ? null : next);
     }
   } else if (c.typed === "eval" && depth < MAX_DEPTH) {
     for (const seg of scanShell(c.args.join(" ")).segments) {
@@ -3309,11 +3312,12 @@ function unwrapShellStage(
     inner.elseDirs = [];
     scripts.push(foreach);
   }
-  const aliasTexts = ctx.aliases.get(c.typed) ?? [];
+  const aliasTexts = ctx.aliases.get(c.typed);
   // The shell does not expand an alias again inside its own text.
   inner.aliases.delete(c.typed);
-  if (aliasTexts.length > MAX_ADDED_READINGS) pendingAsks.push(UNREAD_COMMAND_ASK);
-  for (const alias of aliasTexts.slice(0, MAX_ADDED_READINGS)) {
+  // Any text left unread may be the one that runs, so this does not ask.
+  if (aliasTexts === null) block(`alias ${c.typed} has too many definitions to analyze`, c.word);
+  for (const alias of aliasTexts ?? []) {
     // The script quotes each argument, which hides a flag from the rules that
     // read text (`alias r=rm`, then `r -rf ~`).
     checkSegmentText([alias, ...c.args].join(" "), seg.subs);

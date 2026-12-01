@@ -3095,6 +3095,8 @@ describe("TS safety-net — updates of main or master", () => {
 
   describe("an alias defined through eval or a command word held in a variable", () => {
     const feature = repo("fix/x");
+    const echoAliases = (n: number): string =>
+      Array.from({ length: n }, (_, i) => `alias p='echo ${i}'`).join("\n");
     for (const cmd of [
       `eval "alias p='git push origin +HEAD:main'"\np`,
       `eval "alias p='git push origin +HEAD:main'"; p`,
@@ -3110,6 +3112,10 @@ describe("TS safety-net — updates of main or master", () => {
       // A definition the hook cannot place last adds a text and keeps the others.
       "alias p='git push origin +HEAD:main'\n$X p=true\np",
       `alias p='git push origin +HEAD:main'\neval "false && alias p=true"\np`,
+      // Past 16 texts for one name the command is not read: it blocks.
+      `${echoAliases(16)}\nalias p='git push origin +HEAD:main'\np`,
+      `alias p='git push origin +HEAD:main'\n${echoAliases(16)}\np`,
+      `${echoAliases(17)}\np\ngit status`,
     ]) {
       test(`block: ${JSON.stringify(cmd)}`, () => expectBlock(cmd, feature));
     }
@@ -3124,6 +3130,7 @@ describe("TS safety-net — updates of main or master", () => {
       "A=alias; $A ll='ls -la'\nll",
       "$RUNNER FOO=bar build",
       `eval "alias p='git push origin fix/x'"\np`,
+      `${echoAliases(16)}\np`,
     ]) {
       test(`allow: ${JSON.stringify(cmd)}`, () => expectAllow(cmd, feature));
     }
