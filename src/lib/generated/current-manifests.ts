@@ -76,6 +76,17 @@ export const CLAUDE_MANIFEST_RECORDS: readonly ClaudeManifestRecord[] = [
     full: { added: ["src/hooks/browser-close.ts"], removed: [] },
     light: { added: ["src/hooks/browser-close.ts"], removed: [] },
   },
+  {
+    version: 60,
+    full: {
+      added: ["src/lib/needs-me.ts", "src/lib/prose-question.ts", "src/scripts/needs-me.ts"],
+      removed: [],
+    },
+    light: {
+      added: ["src/lib/needs-me.ts", "src/lib/prose-question.ts", "src/scripts/needs-me.ts"],
+      removed: [],
+    },
+  },
 ];
 
 export const CODEX_RUNTIME_MANIFEST_RECORDS: readonly RuntimeManifestRecord[] = [
@@ -113,6 +124,11 @@ export const CODEX_RUNTIME_MANIFEST_RECORDS: readonly RuntimeManifestRecord[] = 
   {
     version: 45,
     added: ["src/lib/autoresearch.ts", "src/scripts/autoresearch-round.ts"],
+    removed: [],
+  },
+  {
+    version: 46,
+    added: ["src/lib/needs-me.ts", "src/lib/prose-question.ts", "src/scripts/needs-me.ts"],
     removed: [],
   },
 ];
