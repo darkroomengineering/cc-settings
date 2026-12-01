@@ -3063,6 +3063,12 @@ describe("TS safety-net — updates of main or master", () => {
       "git {-P,-p} {commit,--no-verify} -m x",
       "git {-P,-p} {config,core.hooksPath} /dev/null",
       "git {-P,-p} {checkout,--} .",
+      // bash matches a glob after it fills in variables and substitutions.
+      // biome-ignore lint/suspicious/noTemplateCurlyInString: a shell expansion
+      "S=st; git ${S}a?h clear",
+      "git $(echo st)a?h clear",
+      // biome-ignore lint/suspicious/noTemplateCurlyInString: a shell expansion
+      "C=co; git ${C}m?it --no-verify -m x",
       // A word with a space stays one word in the text the rules read.
       'git -C "/tmp/x stash" {-P,-p} {stash,clear}',
       'git -C "/tmp/x stash" -P{,} stash clear',

@@ -1306,8 +1306,12 @@ function stageForms(c: Command, ctx: ShellCtx, seg: ShellSegment): Command[] {
   }
   for (const form of [...forms]) {
     if (form.word !== "git") continue;
-    for (const args of globSubcommandReadings(form.args))
-      forms.push(reparse(["git", ...args], form));
+    // bash matches a glob after it fills in variables and substitutions
+    // (`S=st; git ${S}a?h clear`).
+    for (const filled of [form.args, ...subcommandReadings(form.args, ctx, seg)]) {
+      for (const args of globSubcommandReadings(filled))
+        forms.push(reparse(["git", ...args], form));
+    }
   }
   return forms;
 }
