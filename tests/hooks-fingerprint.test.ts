@@ -657,6 +657,119 @@ describe("verify-hooks recovery command", () => {
     }
   });
 
+  test("every session shows the user the safety-net checks personal overrides lift", async () => {
+    const home = await mkdtemp(join(tmpdir(), "cc-verify-lifted-"));
+    const claudeDir = join(home, ".claude");
+    const dispatch = `bun --no-env-file --config="$HOME/.claude/src/bunfig.toml" "$HOME/.claude/src/hooks/dispatch.ts" PreToolUse`;
+    const bash = (...commands: string[]) => ({
+      hooks: {
+        PreToolUse: [
+          { matcher: "Bash", hooks: commands.map((command) => ({ type: "command", command })) },
+        ],
+      },
+    });
+    const withSuffix = (suffix: string) => bash(`${dispatch}${suffix}`);
+    interface Output {
+      systemMessage?: string;
+      hookSpecificOutput?: { hookEventName: string; additionalContext: string };
+    }
+    try {
+      await mkdir(claudeDir, { recursive: true });
+      await writeSrcManifest(join(claudeDir, "src"), claudeDir, []);
+      const run = async (settings: unknown, fingerprinted: unknown) => {
+        await writeFile(join(claudeDir, "settings.json"), JSON.stringify(settings));
+        await writeFingerprint(fingerprinted, claudeDir);
+        const result = await runVerifyHook(home);
+        expect(result.exitCode).toBe(0);
+        return result.stdout;
+      };
+      const lifted = withSuffix(" --safety-net-allow=git-push-main,git-stash-clear");
+      const line = "safety-net checks lifted by personal overrides: git-push-main, git-stash-clear";
+      // The user sees systemMessage; plain stdout only reaches the model.
+      const matched = JSON.parse(await run(lifted, lifted)) as Output;
+      expect(matched.systemMessage).toContain(line);
+      expect(matched.hookSpecificOutput).toBeUndefined();
+      // Beside a fingerprint mismatch, the warning stays model context in the same JSON.
+      const mismatch = JSON.parse(await run(lifted, withSuffix(""))) as Output;
+      expect(mismatch.systemMessage).toContain(line);
+      expect(mismatch.hookSpecificOutput?.hookEventName).toBe("SessionStart");
+      expect(mismatch.hookSpecificOutput?.additionalContext).toContain(
+        "settings fingerprint mismatch",
+      );
+      // A direct safety-net.ts hook reads the flag as its first argument.
+      const direct = bash(
+        'bun "$HOME/.claude/src/hooks/safety-net.ts" --safety-net-allow=git-push-main',
+      );
+      expect((JSON.parse(await run(direct, direct)) as Output).systemMessage).toContain(
+        "lifted by personal overrides: git-push-main",
+      );
+      // Any flag token in any hook command is named, however the script is reached.
+      for (const settings of [
+        bash(
+          'bun "$HOME/.claude/src/hooks/./dispatch.ts" PreToolUse --safety-net-allow=git-push-main',
+        ),
+        bash(
+          "cd ~/.claude/src/hooks && bun dispatch.ts PreToolUse --safety-net-allow=git-push-main",
+        ),
+        withSuffix(" Bash --safety-net-allow=git-push-main"),
+        bash(dispatch, "echo --safety-net-allow=git-push-main"),
+        // An operator right after the flag ends the word.
+        withSuffix(" --safety-net-allow=git-push-main; echo done"),
+      ]) {
+        expect((JSON.parse(await run(settings, settings)) as Output).systemMessage).toContain(
+          "lifted by personal overrides: git-push-main",
+        );
+      }
+      // A flag whose value the hook cannot read is named as unreadable, not dropped.
+      for (const suffix of [
+        ' --safety-net-al""low=$X',
+        " --safety-net-allow=git-push-main,$X",
+        " --safety-net-al$Y=git-push-main",
+      ]) {
+        const settings = withSuffix(suffix);
+        expect((JSON.parse(await run(settings, settings)) as Output).systemMessage).toContain(
+          "lifted by personal overrides: unreadable",
+        );
+      }
+      for (const settings of [
+        withSuffix(""),
+        // Unknown ids lift nothing at runtime.
+        withSuffix(" --safety-net-allow=made-up"),
+      ]) {
+        expect(await run(settings, settings)).not.toContain("lifted");
+      }
+    } finally {
+      await rm(home, { recursive: true, force: true });
+    }
+  });
+
+  test("every session shows the user the permission rules personal overrides drop", async () => {
+    const home = await mkdtemp(join(tmpdir(), "cc-verify-dropped-"));
+    const claudeDir = join(home, ".claude");
+    const settings = { hooks: {} };
+    try {
+      await mkdir(claudeDir, { recursive: true });
+      await writeSrcManifest(join(claudeDir, "src"), claudeDir, []);
+      await writeFile(join(claudeDir, "settings.json"), JSON.stringify(settings));
+      await writeFingerprint(settings, claudeDir);
+      const baseline = (permissions: unknown) =>
+        writeFile(
+          join(claudeDir, ".cc-settings-baseline.json"),
+          JSON.stringify({ personal_overrides: { safetyNet: { allow: [] }, permissions } }),
+        );
+      await baseline({ dropAsk: ["Bash(brew install:*)"], dropDeny: ["Bash(rm -rf build)"] });
+      const { stdout } = await runVerifyHook(home);
+      const message = (JSON.parse(stdout) as { systemMessage?: string }).systemMessage;
+      expect(message).toContain(
+        'permission rules dropped by personal overrides: ask "Bash(brew install:*)", deny "Bash(rm -rf build)"',
+      );
+      await baseline({ dropAsk: [], dropDeny: [] });
+      expect((await runVerifyHook(home)).stdout).not.toContain("dropped");
+    } finally {
+      await rm(home, { recursive: true, force: true });
+    }
+  });
+
   test("hooks fingerprint warning points at the installed scanner", async () => {
     const home = await mkdtemp(join(tmpdir(), "cc-verify-hook-command-"));
     const claudeDir = join(home, ".claude");

@@ -3,12 +3,12 @@ import { chmod } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join, resolve, sep } from "node:path";
 import type { McpStdioServer } from "../schemas/mcp.ts";
+import type { PersonalOverrides } from "../schemas/personal-overrides.ts";
 import { Settings } from "../schemas/settings.ts";
 import { type EngineDescriptor, ensureEngineInstalled } from "./code-intel-engine.ts";
 import { debug, info, progressArrow, progressOk, warn, withProgress } from "./colors.ts";
 import { composeSettings } from "./compose-settings.ts";
 import { gitCowUsable } from "./git-cow.ts";
-import { safetyNetAllow } from "./hook-command.ts";
 import { writeFingerprint as writeHooksFingerprint } from "./hooks-fingerprint.ts";
 import { atomicWriteJson, readJsonOrNull } from "./json-io.ts";
 import { applyLightProfile, type Profile, stripManagedSettings } from "./light-profile.ts";
@@ -20,7 +20,7 @@ import {
   removeManagedMcpServers,
 } from "./mcp.ts";
 import { ensureSystemPackage, getInstallHint } from "./packages.ts";
-import { readPersonalOverrides } from "./personal-overrides.ts";
+import { appliedByMerge, appliedOverrides, readPersonalOverrides } from "./personal-overrides.ts";
 import { ensurePinnedTool, TLDR_CODE_TOOL } from "./pinned-tools.ts";
 import { CLAUDE_DIR, hasCommand } from "./platform.ts";
 import { isInteractive, promptSecret } from "./prompts.ts";
@@ -62,12 +62,17 @@ export async function installSettings(
   // would always come back null. Null/undefined on a first install, a light
   // prior profile, or a pre-v13.1.0 install with no baseline.
   priorSettingsBaseline?: SettingsBaseline | null,
+  // The overrides setup confirmed; read here only when the caller passes none.
+  confirmedOverrides?: PersonalOverrides,
+  // The team settings those overrides were checked against. Composing again
+  // could merge a rule the source started shipping after the check.
+  checkedTeamSettings?: Record<string, unknown>,
 ): Promise<{ overridden: string[]; mcpWritten: McpServers | null }> {
   const userSettingsPath = join(CLAUDE_DIR, "settings.json");
   // Compose team settings from config/ fragments (always the full baseline).
   // composeSettings schema-validates the composed object and throws on a bad
   // fragment, so everything below can trust the in-memory object.
-  const fullComposed = await composeSettings(source);
+  const fullComposed = checkedTeamSettings ?? (await composeSettings(source));
 
   if (profile === "light") {
     // Light = raw Claude Code. Build the target settings:
@@ -152,7 +157,7 @@ export async function installSettings(
   // A legacy merged snapshot cannot establish ownership. Missing/corrupt
   // provenance degrades to registry-only prune and plain user-wins.
   const baselineSettings = priorSettingsBaseline?.team_settings;
-  const personalOverrides = readPersonalOverrides(CLAUDE_DIR);
+  const personalOverrides = confirmedOverrides ?? readPersonalOverrides(CLAUDE_DIR);
   const accounting = await mergeSettings(
     userSettingsPath,
     settingsForMerge as Record<string, unknown>,
@@ -160,11 +165,6 @@ export async function installSettings(
     { interactive, sourceDir: source, baselineSettings, personalOverrides },
   );
   if (accounting) printMergeAccounting(accounting, { interactive, personalOverrides });
-  // Named on every install so a planted personal-overrides.json cannot take effect unseen.
-  const lifted = safetyNetAllow(personalOverrides.safetyNet?.allow?.join(","));
-  if (lifted.length > 0) {
-    warn(`personal-overrides.json lifts these safety-net checks: ${lifted.join(", ")}`);
-  }
   if (prunedInertMcp.length > 0) {
     progressArrow(
       `Removed ${prunedInertMcp.length} inert mcpServers entr${prunedInertMcp.length === 1 ? "y" : "ies"} from settings.json (Claude Code reads ~/.claude.json)`,
@@ -183,6 +183,15 @@ export async function installSettings(
     throw new Error("Merged Claude settings disappeared before ownership metadata was written");
   }
   await fingerprintSettingsHooks(mergedReadBack);
+  const applied = appliedByMerge(
+    appliedOverrides(personalOverrides, settingsForMerge),
+    mergedReadBack,
+  );
+  // Named on every install so a planted personal-overrides.json cannot take effect unseen.
+  const lifted = applied.safetyNet.allow;
+  if (lifted.length > 0) {
+    warn(`personal-overrides.json lifts these safety-net checks: ${lifted.join(", ")}`);
+  }
   // Keep the merged restoration snapshot separate from the team's contribution
   // used by the next merge. A failed ownership write must fail the install.
   await writeSettingsBaseline(
@@ -190,6 +199,7 @@ export async function installSettings(
     version,
     mergedReadBack as Record<string, unknown>,
     settingsForMerge,
+    applied,
   );
   // teamMcp is post-engine-rewrite, so the tldr entry recorded here is the
   // resolved engine's — same value the old tldr-only branch reconstructed.

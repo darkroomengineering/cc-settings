@@ -1,0 +1,49 @@
+// Time limits for the safety net's brace reading, in process so the time is the
+// analysis alone: no Bun start, and the blocked-command log is stubbed out so a
+// slow disk cannot fail the test.
+
+import { describe, expect, mock, test } from "bun:test";
+import * as fs from "node:fs/promises";
+
+const original = { ...fs };
+mock.module("node:fs/promises", () => ({ ...original, appendFile: async () => {} }));
+
+const { main: safetyNetMain } = await import("../src/hooks/safety-net.ts");
+const { captureIO, HookBlocked } = await import("../src/lib/hook-runtime.ts");
+
+type Decision = "allow" | "ask" | "block";
+
+async function decide(cmd: string): Promise<{ decision: Decision; ms: number }> {
+  const io = captureIO(JSON.stringify({ tool_name: "Bash", tool_input: { command: cmd } }));
+  const started = performance.now();
+  let decision: Decision = "allow";
+  try {
+    await safetyNetMain(io);
+    if (io.asks.length > 0) decision = "ask";
+  } catch (error) {
+    if (!(error instanceof HookBlocked)) throw error;
+    decision = "block";
+  }
+  return { decision, ms: performance.now() - started };
+}
+
+describe("TS safety-net — brace expansion stays bounded in time", () => {
+  const nested = `${"{".repeat(1000)}${"{a,b}".repeat(6)}`;
+
+  for (const [name, cmd] of [
+    ["one word of unclosed braces", `grep KEY ${nested}`],
+    ["twenty words of unclosed braces", `grep KEY ${Array(20).fill(nested).join(" ")}`],
+    ["a list that makes too many words", `cat ${"{a,b}".repeat(12)}`],
+    // braceExpand serves the push rule and the command word.
+    ["unclosed braces in a push", `git push origin ${nested}`],
+    ["unclosed braces behind a nested git push", `ls git push origin ${nested}`],
+    ["unclosed braces in the command word", `${nested} x`],
+  ] as const) {
+    test(name, async () => {
+      await decide("grep KEY README.md");
+      const { decision, ms } = await decide(cmd);
+      expect(["block", "ask"]).toContain(decision);
+      expect(ms).toBeLessThan(100);
+    });
+  }
+});

@@ -469,7 +469,7 @@ Every handler still runs as its own script (`bun src/hooks/<name>.ts < payload.j
 
 | Script | Purpose | Async |
 |--------|---------|-------|
-| `verify-hooks.ts` | Validates the hooks-block fingerprint on session start; warns on tampering | No |
+| `verify-hooks.ts` | Validates the hooks-block fingerprint on session start; warns on tampering. Names the safety-net checks personal overrides lift and the permission rules they drop in a `systemMessage` shown to the user; the tampering warnings stay model context | No |
 | `session-start.ts` | Surfaces auto-memory pointer, auto-warms TLDR index, and prints one `Git push:` line for a GitHub origin: SSH when an agent has a key loaded, the gh login (git over HTTPS with gh's token) otherwise, or a request to log in. It reads exit codes of `ssh-add -l` and `gh auth token` only, never a credential, and mentions 1Password only on macOS when its agent socket exists. `bun ~/.claude/src/scripts/git-transport.ts` prints the same line for the current directory. | No |
 | `codex-verify.ts` | Cheap Codex CLI availability check (`codex login status`) for the statusline badge; persists the verdict to `~/.claude/tmp/codex-verdict.json`. Silent on success and error, fail-open | Yes |
 
@@ -521,7 +521,12 @@ sorted, known `safetyNet.allow` IDs into the Bash dispatcher's
 never reads the overrides file or accepts an allow list from the environment.
 The hooks fingerprint covers the installed argument; hook auditing flags
 malformed arguments and unknown IDs. An empty list leaves the shipped command
-unchanged, and reinstalling replaces the configured suffix.
+unchanged, and reinstalling replaces the configured suffix. When the file adds
+an override to what the last install applied, setup asks on a terminal and
+stops when run non-interactively unless given `--accept-overrides`; removals
+alone apply without asking, and `--migrate-only` refuses an addition.
+`verify-hooks.ts` names the lifted checks and dropped rules to the user at every
+session start, as a top-level `systemMessage`.
 
 <!-- BEGIN AUTOGEN:hooks PreToolUse:Bash -->
 

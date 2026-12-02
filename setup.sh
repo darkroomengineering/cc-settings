@@ -17,6 +17,7 @@
 #   --light           smaller product-specific profile; see docs/install.md
 #   --typesafe-key=<key>  TypeSafe key for verbatim Jev compaction (prompted when interactive)
 #   --fresh           reinstall as if from scratch; see docs/install.md
+#   --accept-overrides  apply changed personal-overrides.json without asking
 #   --rollback[=TS]   restore newest backup (or a timestamp match)
 #   --uninstall       remove cc-settings-managed files from selected target
 #   --dry-run         print planned actions only

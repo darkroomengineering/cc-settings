@@ -18,6 +18,8 @@ export type InstallArgs = {
   /** TypeSafe API key from --typesafe-key=<key>; stored through the
    *  fast-jev-compaction plugin's sensitive option, never in a managed file. */
   typesafeKey: string | null;
+  /** --accept-overrides: apply changed personal overrides without a prompt. */
+  acceptOverrides: boolean;
   errors: string[];
 };
 

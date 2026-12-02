@@ -2183,12 +2183,17 @@ const MAX_BRACE_WORDS = 64;
 function braceExpand(word: string): string[] | null {
   if (!word.includes("{")) return [word];
   if (word.length > MAX_BRACE_WORD) return null;
+  // braceList scans from every `{`, so many unclosed ones cost seconds.
+  if ((word.match(/\{/g)?.length ?? 0) > MAX_BRACE_WORDS) return null;
   const words = [word];
-  for (;;) {
-    const at = words.findIndex((w) => braceList(w) !== null);
-    if (at < 0) break;
+  // Words before `at` hold no list, so each word is read once.
+  for (let at = 0; at < words.length; ) {
     const w = words[at] as string;
-    const list = braceList(w) as BraceList;
+    const list = braceList(w);
+    if (list === null) {
+      at++;
+      continue;
+    }
     if (words.length + list.parts.length - 1 > MAX_BRACE_WORDS) return null;
     const head = w.slice(0, list.at);
     const tail = w.slice(list.end);
@@ -2712,11 +2717,153 @@ function maskInlineReaderOperands(cmd: string): string {
   return masked;
 }
 
+const RAW_WORD_RE =
+  /(?:\$'(?:\\[\s\S]|[^'\\])*'|\\[\s\S]|"(?:\\[\s\S]|[^"\\])*"|'[^']*'|[^\s;&|()<>"'\\])+/g;
+
+// The scan's own brace reader, separate from braceExpand: it reads raw words, where
+// quotes and backslashes decide what is structure. Every limit ends in a block.
+const MAX_SCAN_BRACES = 128; // bare `{` in one word
+const MAX_SCAN_BRACE_WORDS = 1024; // words from one word
+const MAX_SCAN_BRACE_CHARS = 256 * 1024; // characters expanded across the command
+
+// The leftmost `{a,b}` list of a raw word, the one bash expands first, in one pass.
+// Quoted text and escaped characters are literal, and `${...}` is a parameter.
+function rawBraceList(word: string): BraceList | null {
+  const open: { at: number; commas: number[]; param: boolean }[] = [];
+  let found: { at: number; end: number; commas: number[] } | null = null;
+  let dollar = -2;
+  for (let i = 0; i < word.length; i++) {
+    const ch = word[i];
+    if (ch === "\\") i++;
+    else if (ch === "'" && dollar === i - 1) {
+      for (i++; i < word.length && word[i] !== "'"; i += word[i] === "\\" ? 2 : 1);
+    } else if (ch === "'") {
+      const end = word.indexOf("'", i + 1);
+      i = end < 0 ? word.length : end;
+    } else if (ch === '"') {
+      for (i++; i < word.length && word[i] !== '"'; i += word[i] === "\\" ? 2 : 1);
+    } else if (ch === "$" && word[i + 1] === "$") i++;
+    else if (ch === "$") dollar = i;
+    else if (ch === "{") open.push({ at: i, commas: [], param: dollar === i - 1 });
+    else if (ch === ",") open.at(-1)?.commas.push(i);
+    else if (ch === "}") {
+      const list = open.pop();
+      if (list && !list.param && list.commas.length > 0 && (!found || list.at < found.at)) {
+        found = { at: list.at, end: i + 1, commas: list.commas };
+      }
+    }
+  }
+  if (!found) return null;
+  const cuts = [found.at, ...found.commas, found.end - 1];
+  const parts = cuts.slice(1).map((cut, k) => word.slice((cuts[k] as number) + 1, cut));
+  return { at: found.at, end: found.end, parts };
+}
+
+// The words bash makes of one raw word; null past a limit. Each word is read once.
+function rawBraceWords(word: string, budget: { chars: number }): string[] | null {
+  // Quoted braces are text (a long jq program), so only bare ones count.
+  const bare = word.replace(/\\[\s\S]|"(?:\\[\s\S]|[^"\\])*"|'[^']*'/g, "");
+  if ((bare.match(/\{/g)?.length ?? 0) > MAX_SCAN_BRACES) return null;
+  const words: string[] = [];
+  const queue = [word];
+  for (let next = queue.pop(); next !== undefined; next = queue.pop()) {
+    const list = rawBraceList(next);
+    if (!list) {
+      words.push(next);
+      continue;
+    }
+    if (words.length + queue.length + list.parts.length > MAX_SCAN_BRACE_WORDS) return null;
+    const head = next.slice(0, list.at);
+    const tail = next.slice(list.end);
+    for (const part of list.parts) {
+      const made = `${head}${part}${tail}`;
+      budget.chars += made.length;
+      if (budget.chars > MAX_SCAN_BRACE_CHARS) return null;
+      queue.push(made);
+    }
+  }
+  return words;
+}
+
+const MAX_BRACE_NESTING = 3;
+
+// The code bash runs from a command string: every simple command (substitution bodies
+// included, also inside double quotes), the script a shell or `eval` stage runs (picked
+// as unwrapShellStage picks it), recursively. Other heredoc bodies are data, which bash
+// never brace-expands. Null past MAX_BRACE_NESTING.
+function codeTexts(text: string, depth = 0): string[] | null {
+  if (depth > MAX_BRACE_NESTING) return null;
+  const scan = scanShell(text);
+  if (scan.unterminated) return [text];
+  const texts: string[] = [];
+  let previous: { c: Command; seg: ShellSegment } | undefined;
+  // What the earlier stages of the current pipeline may print: heredocs,
+  // here-strings and literal output. `;` keeps a `{ ...; } |` group together.
+  let feeders: string[] = [];
+  for (const seg of scan.segments) {
+    texts.push(seg.clean);
+    const c = parseCommand(seg.clean);
+    const script = shellCommandString(c);
+    // `cat <<'EOF' | bash`: the heredoc the shell reads belongs to the stage before it.
+    const piped = previous
+      ? { ...seg, heredocs: [...previous.seg.heredocs, ...seg.heredocs] }
+      : seg;
+    const inner = [
+      ...(script === undefined ? [] : [script]),
+      ...scriptsRunBy(c, previous?.c, piped),
+    ];
+    // `cat <<'EOF' | cat | bash`: a shell reading stdin may run any of it.
+    if (previous && scriptOperands(c, seg)?.stdin) inner.push(...feeders);
+    if (seg.joiner === "|" || seg.joiner === ";") {
+      const output = literalOutput(c, seg);
+      feeders.push(
+        ...seg.heredocs.map((h) => h.body),
+        ...c.hereStrings,
+        ...(output === null ? [] : [output]),
+      );
+    } else {
+      feeders = [];
+    }
+    previous = seg.joiner === "|" ? { c, seg } : undefined;
+    for (const code of inner) {
+      const more = codeTexts(code, depth + 1);
+      if (more === null) return null;
+      texts.push(...more);
+    }
+  }
+  return texts;
+}
+
+// The words bash makes of that code after brace expansion, decoded, so
+// `grep .{KEY,/.env}` shows `./.env`. A word past a limit is left out and marks the
+// view unread; the words around it still count. Quoted lists stay a pattern's own
+// text, and commas do not break words here (`cat .{env\\,sample,txt}` names
+// `.env,sample`).
+function braceView(text: string): { words: string[]; unread: boolean } {
+  const codes = codeTexts(text.replace(/\\\r?\n/g, ""));
+  if (codes === null) return { words: [], unread: true };
+  const budget = { chars: 0 };
+  const raw: string[] = [];
+  let unread = false;
+  for (const code of codes) {
+    for (const [word] of code.matchAll(RAW_WORD_RE)) {
+      const expanded = word.includes("{") ? rawBraceWords(word, budget) : [word];
+      if (expanded === null) unread = true;
+      else raw.push(...expanded);
+    }
+  }
+  const words = raw
+    .flatMap((w) => shellWords(w))
+    .flatMap((w) => w.split(/[\s;|&()<>`=]+/))
+    .filter(Boolean);
+  return { words, unread };
+}
+
 // Three views of the string: quotes and backslashes as word breaks (so quoted strings are
 // split again); quotes removed (so `dot"env"x` and `g$'et'` are one word); and the shell's
 // own word decoding. Every `\_` becomes a space (`env -S 'cat\_.env'`), and a backslash
 // before a newline joins the word. Operators, parentheses, backticks, `=` and `,` always
-// break words.
+// break words. braceView is the fourth.
 function flatWordLists(text: string): string[][] {
   // A backslash followed by a newline is a continuation, so it joins the word.
   const spaced = text.replace(/\\\r?\n/g, "").replace(/\\_/g, " ");
@@ -2742,7 +2889,7 @@ function isSecretEnvWord(word: string): boolean {
 }
 
 function checkFlatWords(cmd: string): void {
-  for (const words of flatWordLists(cmd)) {
+  for (const words of [...flatWordLists(cmd), braceView(cmd).words]) {
     for (const [i, word] of words.entries()) {
       if (!DOTENVX_TOKEN_RE.test(word)) continue;
       let sawRun = false;
@@ -2764,12 +2911,15 @@ function checkFlatWords(cmd: string): void {
       }
     }
   }
-  for (const words of flatWordLists(
-    maskInlineReaderOperands(cmd).replace(OUTPUT_REDIRECT_RE, " "),
-  )) {
+  const masked = maskInlineReaderOperands(cmd).replace(OUTPUT_REDIRECT_RE, " ");
+  const braced = braceView(masked);
+  for (const words of [...flatWordLists(masked), braced.words]) {
     const reader = words.find((w) => SECRET_READERS.has(basename(w).toLowerCase()));
     const file = words.find(isSecretEnvWord);
     if (reader && file) block(`${basename(reader)} would expose the contents of ${file}`, cmd);
+    if (reader && braced.unread) {
+      block(`${basename(reader)} beside a brace list too large to read may open a secret`, cmd);
+    }
   }
 }
 
@@ -3284,7 +3434,7 @@ function analyzeFullString(cmd: string): void {
   checkInterpreterOneliners(cmd, 0);
 }
 
-const SHELLS = new Set(["bash", "sh", "zsh", "dash", "ksh"]);
+const SHELLS = new Set(["bash", "sh", "zsh", "dash", "ksh", "csh", "tcsh", "fish"]);
 
 // What a command writes to stdout when that is plain text we can read:
 // `echo '...'`, `printf '...'`, `cat <<'EOF'`, `cat <<< '...'`.
@@ -3316,22 +3466,40 @@ function processSubstitutionOutput(inner: string): string | null {
 // Scripts a shell or `eval` stage will run that are not on its command line:
 // a heredoc or here-string on its stdin, the literal output of the pipe stage
 // feeding it, a `<( ... )` script operand, or `eval`'s joined arguments.
-function scriptsRunBy(c: Command, previous: Command | undefined, seg: ShellSegment): string[] {
-  if (c.word === "eval") return [c.args.join(" ")];
-  if (!SHELLS.has(c.word)) return [];
-  const hasCommandString = c.args.some((t) => /^-[a-zA-Z]*c[a-zA-Z]*$/.test(t));
-  if (hasCommandString) return [];
+const STDIN_PATHS = new Set(["/dev/stdin", "/dev/fd/0", "/proc/self/fd/0"]);
+
+// The scripts a shell, `source` or `.` stage names as `<( ... )` operands, and
+// whether it reads its script from stdin; null for any other command or a `-c`.
+function scriptOperands(
+  c: Command,
+  seg: ShellSegment,
+): { scripts: string[]; stdin: boolean } | null {
+  // `source` and `.` run their first operand as a script in the current shell.
+  const source = c.word === "source" || c.word === ".";
+  if (!SHELLS.has(c.word) && !source) return null;
+  const hasCommandString = !source && c.args.some((t) => /^-[a-zA-Z]*c[a-zA-Z]*$/.test(t));
+  if (hasCommandString) return null;
 
   const scripts: string[] = [];
   const files: string[] = [];
-  for (const t of positionals(c.args, ["-o", "-O", "+o", "+O"])) {
+  for (const t of positionals(c.args, source ? [] : ["-o", "-O", "+o", "+O"])) {
     const sub = t.match(PROCESS_SUBSTITUTION_RE);
     const output = sub ? processSubstitutionOutput(seg.subs[Number(sub[1])] ?? "") : null;
     if (output !== null) scripts.push(output);
     else if (!sub) files.push(t);
   }
-  // Without a script file argument the shell reads its script from stdin.
-  if (files.length === 0 || c.args.includes("-s")) {
+  // Without a script file argument the shell reads its script from stdin, and
+  // `/dev/stdin` and its aliases name stdin as the script file.
+  const stdin = files.length === 0 || c.args.includes("-s") || STDIN_PATHS.has(files[0] as string);
+  return { scripts, stdin };
+}
+
+function scriptsRunBy(c: Command, previous: Command | undefined, seg: ShellSegment): string[] {
+  if (c.word === "eval") return [c.args.join(" ")];
+  const operands = scriptOperands(c, seg);
+  if (operands === null) return [];
+  const scripts = [...operands.scripts];
+  if (operands.stdin) {
     for (const word of c.heredocWords) {
       const body = seg.heredocs.find((h) => h.word === word)?.body;
       if (body !== undefined) scripts.push(body);
@@ -3354,6 +3522,21 @@ function submoduleCommand(c: Command): string {
   return args.slice(at).join(" ");
 }
 
+// The script a shell's `-c` runs: the first operand after the options, as in
+// `bash -c -- '...'`, `bash -c -e '...'`, `bash -c -o pipefail '...'`.
+function shellCommandString(c: Command): string | undefined {
+  if (!SHELLS.has(c.word)) return undefined;
+  const at = c.args.findIndex((t) => /^-[a-zA-Z]*c[a-zA-Z]*$/.test(t));
+  if (at < 0) return undefined;
+  let j = at + 1;
+  while (j < c.args.length && /^[-+]/.test(c.args[j] as string)) {
+    const t = c.args[j] as string;
+    j += /^[-+][oO]$/.test(t) ? 2 : 1;
+    if (t === "--") break;
+  }
+  return c.args[j];
+}
+
 // `HUSKY=0 bash -c '...'`: the script runs with the assignments in front.
 function unwrapShellStage(
   c: Command,
@@ -3364,19 +3547,8 @@ function unwrapShellStage(
 ): void {
   const inner: ShellCtx = cloneCtx({ ...ctx, env: { ...ctx.env, ...c.env } });
   const scripts: string[] = [];
-  if (SHELLS.has(c.word)) {
-    const at = c.args.findIndex((t) => /^-[a-zA-Z]*c[a-zA-Z]*$/.test(t));
-    // The script is the first operand after the options: `bash -c -- '...'`,
-    // `bash -c -e '...'`, `bash -c -o pipefail '...'`.
-    let j = at + 1;
-    while (at >= 0 && j < c.args.length && /^[-+]/.test(c.args[j] as string)) {
-      const t = c.args[j] as string;
-      j += /^[-+][oO]$/.test(t) ? 2 : 1;
-      if (t === "--") break;
-    }
-    const script = at >= 0 ? c.args[j] : undefined;
-    if (script) scripts.push(script);
-  }
+  const script = shellCommandString(c);
+  if (script) scripts.push(script);
   scripts.push(...scriptsRunBy(c, previous, seg));
   const foreach = submoduleCommand(c);
   if (foreach) {

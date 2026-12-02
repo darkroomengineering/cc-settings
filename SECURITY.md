@@ -201,6 +201,72 @@ non-droppable in Read, Edit, Write, and Bash. Editing the overrides file alone
 cannot change a running session's allow list; it takes effect on the next
 `bash setup.sh`.
 
+An agent can write the overrides file and run setup itself, and setup then
+refreshes the hooks fingerprint, so the fingerprint cannot flag the change.
+Two things make it visible instead:
+
+- Setup records the applied set in `~/.claude/.cc-settings-baseline.json`:
+  known `safetyNet.allow` IDs, and the `dropAsk` and `dropDeny` entries that
+  remove a shipped rule, deduplicated and sorted. It records what the merge
+  actually wrote (an interactive merge can decline the hook group that carries
+  the flag), and the merge uses the same team settings the check read. A drop that matches nothing
+  shipped is not recorded, so it counts as a change on the install where a new
+  shipped rule starts to match it. When the set adds an entry to that record,
+  setup lists each added and removed entry and asks on a terminal, defaulting
+  to no. A non-interactive run (an agent's Bash tool, CI, the scheduled
+  auto-update) stops before changing anything and names the entries and the
+  flag. A set that only removes entries applies without asking, since it only
+  restores protection; the scheduled auto-update keeps running when upstream
+  stops shipping a rule the user drops.
+  `--accept-overrides` applies the new set without asking; it is meant for
+  automation a person set up. A first install with overrides, a record written
+  before this check existed, and `--fresh` all count as changed.
+  `--migrate-only` refuses a set that adds an entry, even with the flag: it refreshes the
+  fingerprint without copying `src/`, so an older installed `verify-hooks.ts`
+  could not show the new set. A declined or refused run leaves settings.json,
+  the sentinel, the baseline and the fingerprint as they were.
+- At every session start, `verify-hooks.ts` names the lifted checks
+  (`ℹ cc-settings: safety-net checks lifted by personal overrides: <ids>`) and
+  the dropped permission rules (`permission rules dropped by personal
+  overrides: ask "<rule>", deny "<rule>"`) in a top-level `systemMessage`, the
+  hook output field Claude Code's schema describes as "Warning message shown to
+  the user". The IDs come from every `--safety-net-allow=` word of every hook
+  command in the installed settings.json, however the command reaches the
+  script. A flag whose value is not a plain ID list (`$X`), or whose name is
+  built at run time, is named as `unreadable "<word>"`. A dropped rule leaves nothing in settings.json, so the rules come from
+  the applied set recorded in the baseline. Its other warnings stay model
+  context. The schema text was checked in the Claude Code 2.1.333 binary; how
+  the message renders was not checked in a live session.
+
+Residuals:
+
+- The record lives in `~/.claude`. An agent that can run setup can also pass
+  `--accept-overrides`, edit the record, or answer the prompt through a pseudo
+  terminal (`script`). The confirmation stops an agent that runs setup without
+  knowing about the check; the session-start message is the signal left when
+  it does know. It names lifted checks from the installed hook commands, which
+  the fingerprint covers, but it names dropped rules from the record, so an
+  agent that edits the record after setup can hide a drop from it.
+- `--rollback` restores an archived settings.json
+  whose hook command carries the override set of that earlier install,
+  without asking. The session-start message names that set afterwards only
+  when the restored backup has this check; a backup from an earlier release
+  restores a `verify-hooks.ts` that does not print it.
+- Known gaps, left open on purpose. The brace scan does not read fish's
+  `--command=` or `-C` scripts. The lifted-check notice misses a flag inside a
+  hook wrapped in `bash -c '...'` or a flag name built from a variable; both
+  need a direct settings.json edit, which the deny list and the hooks
+  fingerprint catch. An interactive setup where you decline the hook group that
+  carries the flag asks again on every run, because nothing was applied or
+  recorded; that is the safe direction. Stdin paths match exact spellings
+  only, so `bash /dev/./stdin`, `//dev/stdin` or `/proc/$$/fd/0` count as a
+  named script and the heredoc is not read. A script written to a file first
+  (`cat <<'EOF' > x.sh; bash x.sh`) is not read. Each shell stage re-reads
+  every earlier heredoc, so a very long chain of shell stages can hit the
+  hook's 5-second timeout, which blocks the command. Pipe feeders carry across
+  `;`, so `cat > d.json <<'EOF'; echo x | bash` reads the data heredoc as code;
+  that can only add a block.
+
 ## The auto-update launchd job — a persistence surface outside the four layers
 
 `setup.sh` can register a macOS `launchd` job (`com.darkroom.cc-settings-autoupdate`,
@@ -478,10 +544,30 @@ safety-net uses. The permission prompt and the deny-list remain the boundary.
 - Interpreter one-liners that read secrets (`python3 -c`, `node -e`,
   `bun -e`), `grep -r` over a directory that holds a secret file, and paths
   built at runtime, including globs in the command word (`dotenv? get K`).
-- Brace expansion, `xargs` stdin, and a variable passed as an argument
-  (`cat {.en,}v`, `echo .env | xargs cat`, `f=.env; cat "$f"`). The
-  main-push rule is the exception: a push whose command word, destination,
-  branch or repository it cannot read asks instead of passing (see below).
+- Brace expansion, `xargs` stdin, and a variable passed as an argument that
+  build a home secret path (`cat ~/.{ssh,x}/id_rsa`,
+  `echo ~/.ssh/id_rsa | xargs cat`, `f=~/.ssh/id_rsa; cat "$f"`), and a
+  `.env` name that a `{a..b}` sequence spells (`cat .e{n..n}v`). A `.env` word
+  next to a reader blocks when it is typed, held in a variable, piped to
+  `xargs`, or made by a `{a,b}` list (`cat {.en,}v`, `grep .{KEY,/.env}`,
+  `grep KEY .{e,'}'x}nv`, `echo .env | xargs cat`, `f=.env; cat "$f"`). The
+  scan reads lists the way bash does: quoted or escaped braces and commas are
+  text (`grep '{KEY,.env}' README.md`, `cat .{env\,sample,txt}`). It reads
+  the code bash runs: every command and substitution (also inside double
+  quotes), and the script a shell (bash, sh, zsh, dash, ksh, csh, tcsh, fish)
+  or `eval` runs, three levels deep: its `-c` string after any options, a
+  heredoc or here-string it reads as its script (`bash <<'EOF'`,
+  `bash /dev/stdin <<'EOF'`), and any heredoc, here-string or literal output
+  of the earlier stages of its pipeline (`cat <<'EOF' | cat | bash`,
+  `{ cat <<'EOF'; } | bash`). `source` and `.` count as shells for their first
+  operand (`source /dev/stdin <<'EOF'`, `source <(echo '...')`). Other heredoc
+  bodies, including one fed to a named script (`bash deploy.sh <<'EOF'`), are
+  data, which bash never brace-expands, so they are left out.
+  A word past a limit (more than 128 bare `{`, more than 1024 words from one
+  word, or 256 KiB of expanded text) is skipped while the words around it still
+  count, and a reader anywhere in the command then blocks. The main-push rule
+  is the exception: a push whose command word, destination, branch or
+  repository it cannot read asks instead of passing (see below).
 - A push of main from inside a script file, a git alias or a git hook, and
   the submodule pushes that `push.recurseSubmodules=on-demand` or
   `submodule.recurse=true` in git config adds (only the
@@ -719,8 +805,8 @@ a nameref or sources a file (either can set `IFS`), a command word
   removed the quotes by then, so quoted braces and quoted variables are
   expanded too. That can add an ask and removes none, because the arguments
   as typed are checked as well. A word longer than 2000 characters that holds
-  a `{`, a list that makes more than 64 words, and a `{a..b}` sequence are
-  not expanded: the push asks.
+  a `{`, a word with more than 64 `{`, a list that makes more than 64 words,
+  and a `{a..b}` sequence are not expanded: the push asks.
 - **Caps.** Each cap above (16 added readings, eight `git` words behind
   another command, 2000 characters or 64 words of a brace list) ends in an
   ask. A forced push to main that sits past a cap therefore asks; it does not

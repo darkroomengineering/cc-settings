@@ -8,6 +8,7 @@
 
 import { join } from "node:path";
 import { z } from "zod";
+import { type PersonalOverrides, PersonalOverridesSchema } from "../schemas/personal-overrides.ts";
 import { atomicWriteJson, readJsonOrNull } from "./json-io.ts";
 
 /**
@@ -30,6 +31,9 @@ export const SettingsBaselineSchema = z.looseObject({
   settings: z.record(z.string(), z.unknown()).optional().catch(undefined),
   /** Team contribution before merging, excluding preserved personal values. */
   team_settings: z.record(z.string(), z.unknown()).optional().catch(undefined),
+  /** The personal overrides this install applied (see appliedOverrides). The
+   *  next install asks before applying a different set. */
+  personal_overrides: PersonalOverridesSchema.optional().catch(undefined),
 });
 
 export type SettingsBaseline = z.infer<typeof SettingsBaselineSchema>;
@@ -77,12 +81,14 @@ export async function writeSettingsBaseline(
   version: string,
   settings: Record<string, unknown>,
   teamSettings: Record<string, unknown>,
+  personalOverrides?: PersonalOverrides,
 ): Promise<void> {
   const record: SettingsBaseline = {
     version,
     written_at: new Date().toISOString(),
     settings,
     team_settings: teamSettings,
+    ...(personalOverrides ? { personal_overrides: personalOverrides } : {}),
   };
   // The merged settings can carry TYPESAFE_API_KEY, so the baseline is owner-only.
   await atomicWriteJson(join(claudeDir, BASELINE_FILENAME), record, 0o600);

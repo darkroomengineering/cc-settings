@@ -9,7 +9,9 @@ import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { main as safetyNetMain } from "../src/hooks/safety-net.ts";
 import { parseShellCommand, type ShellScan, scanShell } from "../src/lib/hook-command.ts";
+import { captureIO, HookBlocked } from "../src/lib/hook-runtime.ts";
 
 const SAFETY_NET_TS = resolve(import.meta.dir, "..", "src", "hooks", "safety-net.ts");
 const GITCONFIG_DIR = mkdtempSync(join(tmpdir(), "cc-safety-gitconfig-"));
@@ -884,6 +886,11 @@ describe("TS safety-net — reader programs and patterns are not file operands",
     ["explicit sed program", "sed -n -e '/.env/p' README.md"],
     ["awk program", "awk '/.env/ {print}' README.md"],
     ["explicit awk program", "awk -e '/.env/ {print}' README.md"],
+    ["quoted brace list in a grep pattern", "grep '{KEY,.env}' README.md"],
+    ["double-quoted brace list in a grep pattern", 'grep "{a,.env}" src'],
+    ["quoted regex interval", 'grep -E "a{1,3}" README.md'],
+    ["unquoted brace list without a secret word", "grep a{1,3} README.md"],
+    ["escaped comma keeps one brace element", "cat .{env\\,sample,txt}"],
     [
       "secret-shaped pattern is not input to a later reader",
       "grep -e 'process\\.env' README.md | head -c 300",
@@ -900,6 +907,25 @@ describe("TS safety-net — reader file operands remain protected", () => {
     ["ripgrep empty brace operand", "rg {KEY,.env,}"],
     ["grep env-local brace operand", "grep -h {KEY,.env.production,} src"],
     ["grep explicit brace pattern", "grep -e {KEY,.env,} README.md"],
+    ["grep prefixed brace operand", "grep .{KEY,/.env}"],
+    ["ripgrep prefixed brace operand", "rg .{KEY,/.env}"],
+    ["grep nested brace operand", "grep {KEY,{x,.env}}"],
+    ["grep explicit nested brace pattern", "grep -e {KEY,{x,.env}} README.md"],
+    ["grep brace product operand", "grep {a,b}{KEY,/.env}"],
+    ["grep brace file after pattern", "grep FOO .{x,/.env}"],
+    ["grep brace with a quoted element", "grep {KEY,'.env'}"],
+    ["cat brace operand", "cat {x,.env}"],
+    ["cat brace that spells env", "cat {.en,}v"],
+    ["brace operand beside a substitution", "grep .{KEY,/.env} $(echo x)"],
+    ["brace sequence beside an env element", "cat {a..a}/{x,.env}"],
+    ["single-quoted closing brace inside an element", "grep KEY .{e,'}'x}nv"],
+    ["escaped closing brace inside an element", "grep KEY .{e,\\}x}nv"],
+    ["single-quoted opening brace inside an element", "grep KEY .{e,'{'x}nv"],
+    ["double-quoted closing brace inside an element", 'grep KEY .{e,"}"}nv'],
+    [
+      "brace list past the expansion cap",
+      `cat {.env,${Array.from({ length: 64 }, (_, i) => `a${i}`).join(",")}}`,
+    ],
     ["ripgrep second brace pattern", "rg -e KEY -e {x,.env,}"],
     ["clobber redirect keeps operand roles", "cat >| grep {x,.env,}"],
     ["fd redirect keeps operand roles", "cat x >& grep {a,.env,b}"],
@@ -960,6 +986,89 @@ describe("TS safety-net — reader file operands remain protected", () => {
     ["secret input redirect after a safe program", "grep -e FOO < .env"],
   ] as const) {
     test(name, () => expectBlock(cmd));
+  }
+});
+
+describe("TS safety-net — brace expansion stays bounded", () => {
+  async function decide(cmd: string): Promise<{ decision: Decision; ms: number }> {
+    const io = captureIO(JSON.stringify({ tool_name: "Bash", tool_input: { command: cmd } }));
+    const started = performance.now();
+    let decision: Decision = "allow";
+    try {
+      await safetyNetMain(io);
+      if (io.asks.length > 0) decision = "ask";
+    } catch (error) {
+      if (!(error instanceof HookBlocked)) throw error;
+      decision = "block";
+    }
+    return { decision, ms: performance.now() - started };
+  }
+  // The time limits live in safety-net-timing.test.ts, with the log write stubbed.
+
+  test("quoted braces do not count toward the limits", async () => {
+    expect((await decide(`cat '${"{".repeat(200)}' README.md`)).decision).toBe("allow");
+  });
+
+  test("ordinary brace lists and heredoc JSON beside a reader stay allowed", async () => {
+    const objects = Array.from({ length: 20 }, (_, i) => `{"a":${i},"b":2}`).join(",");
+    for (const cmd of [
+      "cat packages/{a,b,c,d}/src/{x,y,z}/{index,types,utils}.{ts,tsx}",
+      `cat > out.json <<'EOF'\n[${objects}]\nEOF`,
+      `cat > out.json <<EOF\n[${objects}]\nEOF`,
+    ]) {
+      expect((await decide(cmd)).decision).toBe("allow");
+    }
+  });
+
+  test("a heredoc fed to a named script is that script's input, not shell code", async () => {
+    const big = `{${Array.from({ length: 20 }, (_, i) => `a${i}`).join(",")}}`.repeat(3);
+    expect((await decide(`bash deploy.sh <<'EOF'\ncat ${big}\nEOF`)).decision).toBe("allow");
+  });
+
+  test("a brace-built .env inside a heredoc substitution still blocks", async () => {
+    expect((await decide("cat <<EOF\n$(cat {x,.env})\nEOF")).decision).toBe("block");
+  });
+
+  const wide = "{".repeat(129);
+  for (const [name, cmd] of [
+    // One word past a limit must not discard what the other words expanded to.
+    ["an oversized comment beside a brace-built .env", `cat .{e,}nv #${wide}`],
+    ...["bash", "sh", "zsh", "bash -s"].map((shell) => [
+      `a ${shell} heredoc with an oversized word`,
+      `${shell} <<'EOF'\ncat .{e,}nv\n: ${wide}\nEOF`,
+    ]),
+    ["an oversized list in a shell heredoc", `bash <<'EOF'\ncat ${"{a,b}".repeat(12)}\nEOF`],
+    // Brace lists in nested commands.
+    ["bash -c", "bash -c 'cat .{e,}nv'"],
+    ["sh -c", 'sh -c "cat .{e,}nv"'],
+    ["eval", "eval 'cat .{e,}nv'"],
+    ["bash -c with an option after -c", "bash -c -e 'cat .{e,}nv'"],
+    ["bash -c with -- after -c", "bash -c -- 'cat .{e,}nv'"],
+    ["bash -c after -o pipefail", "bash -o pipefail -c 'cat .{e,}nv'"],
+    ["a script piped into a shell", "echo 'cat .{e,}nv' | bash"],
+    ["a heredoc piped into a shell", "cat <<'EOF' | bash\ncat .{e,}nv\nEOF"],
+    // Earlier stages of the pipeline can pass a script through.
+    ["a heredoc piped through cat into a shell", "cat <<'EOF' | cat | bash\ncat .{e,}nv\nEOF"],
+    ["an echo piped through cat into a shell", "echo 'cat .{e,}nv' | cat | bash"],
+    ["a grouped heredoc piped into a shell", "{ cat <<'EOF'; } | bash\ncat .{e,}nv\nEOF"],
+    // A stdin path is not a script file.
+    ...["/dev/stdin", "/dev/fd/0", "/proc/self/fd/0", "-"].map((path) => [
+      `bash ${path} with a heredoc`,
+      `bash ${path} <<'EOF'\ncat .{e,}nv\nEOF`,
+    ]),
+    // `source` and `.` run their script in the current shell.
+    ["source /dev/stdin", "source /dev/stdin <<'EOF'\ncat .{e,}nv\nEOF"],
+    [". /dev/stdin", ". /dev/stdin <<'EOF'\ncat .{e,}nv\nEOF"],
+    ["source of an echo substitution", "source <(echo 'cat .{e,}nv')"],
+    ...["csh", "tcsh", "fish"].map((shell) => [`${shell} -c`, `${shell} -c 'cat .{e,}nv'`]),
+    ["a substitution in double quotes", 'echo "$(cat .{e,}nv)"'],
+    ["a backtick substitution in double quotes", 'echo "`cat .{e,}nv`"'],
+    // `$$` is the pid, so the quote after it is a plain single quote.
+    ["a pid before a quote", "cat $$'/\\'/.{e,}nv"],
+  ] as const) {
+    test(`blocks ${name}`, async () => {
+      expect((await decide(cmd)).decision).toBe("block");
+    });
   }
 });
 

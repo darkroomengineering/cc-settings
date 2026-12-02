@@ -162,12 +162,13 @@ Without a terminal (CI, the auto-update job), it prints plain lines and uses the
 | `--dry-run` | Print the planned operation without changing product state. |
 | `--light` | Install or switch to the light profile. Omit for full. |
 | `--fresh` | Reinstall as if from scratch: removes settings.json, prior-install state, and the repo's local approvals, then installs the full baseline. Login, history, and memory untouched. Recover with --rollback. |
+| `--accept-overrides` | Apply `~/.claude/personal-overrides.json` without asking when its safety-net allow list or dropped rules differ from the last install. Without it a terminal asks first and a non-interactive run stops before changing anything. |
 | `--status` | Report installed versus packaged health for the selected target. |
 | `--rollback[=TIMESTAMP]` | Restore the newest eligible backup or the named backup. |
 | `--uninstall` | Remove managed state for the selected target and keep backups. |
 | `--auto-update=on|off` | Enable or disable the macOS daily update job. |
 | `--interactive` | Prompt on supported Claude settings conflicts instead of using non-interactive merge defaults. `CC_INTERACTIVE=1` is equivalent. |
-| `--migrate-only` | Run only the Claude settings migration and sentinel path. Codex rejects it; `both` skips Codex. |
+| `--migrate-only` | Run only the Claude settings migration and sentinel path. Codex rejects it; `both` skips Codex. It stops when personal overrides add an entry since the last install; run a full setup for those. |
 | `--help`, `-h` | Show public wrapper usage and every supported flag. |
 
 ## Side effects and ownership

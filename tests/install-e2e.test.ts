@@ -898,6 +898,147 @@ mock.module("node:fs/promises", () => ({ ...original,
     }
   });
 
+  describe("personal overrides gate", () => {
+    const state = [
+      "settings.json",
+      ".cc-settings-version",
+      ".cc-settings-baseline.json",
+      ".cc-settings-hooks-fingerprint",
+    ];
+    const snapshot = (claude: string) =>
+      Promise.all(state.map((name) => readFile(join(claude, name), "utf8")));
+    const refused = async (home: string, expected: string, args: string[] = []) => {
+      const claude = join(home, ".claude");
+      const before = await snapshot(claude);
+      const result = await runInstall(home, args);
+      const output = `${result.stdout}\n${result.stderr}`;
+      expect(result.exitCode).not.toBe(0);
+      expect(output).toContain(expected);
+      expect(await snapshot(claude)).toEqual(before);
+      return output;
+    };
+
+    test("new overrides stop a non-interactive install until --accept-overrides", async () => {
+      const home = await mkdtemp(join(tmpdir(), "cc-e2e-overrides-new-"));
+      try {
+        const claude = join(home, ".claude");
+        expect((await runInstall(home)).exitCode).toBe(0);
+        await writeFile(
+          join(claude, "personal-overrides.json"),
+          JSON.stringify({ safetyNet: { allow: ["git-push-main"] } }),
+        );
+        // A refusal comes before any other write, such as the backup of an edited CLAUDE.md.
+        await writeFile(join(claude, "CLAUDE.md"), "edited by hand\n");
+        expect(await refused(home, "+ safety-net allow git-push-main")).toContain(
+          "--accept-overrides",
+        );
+        expect(
+          (await readdir(join(claude, "backups")).catch(() => [])).filter((name) =>
+            name.includes(".user-edit-"),
+          ),
+        ).toEqual([]);
+        // migrate-only keeps an older installed verify-hooks, which cannot show the change.
+        await refused(home, "run a full setup", ["--migrate-only", "--accept-overrides"]);
+
+        const accepted = await runInstall(home, ["--accept-overrides"]);
+        expect(accepted.exitCode, accepted.stderr).toBe(0);
+        const settings = JSON.parse(await readFile(join(claude, "settings.json"), "utf8")) as {
+          hooks: { PreToolUse: { matcher: string; hooks: { command: string }[] }[] };
+        };
+        const dispatch = settings.hooks.PreToolUse.filter((g) => g.matcher === "Bash")
+          .flatMap((g) => g.hooks.map((h) => h.command))
+          .filter((c) => c.includes("dispatch.ts"));
+        expect(dispatch).not.toEqual([]);
+        expect(dispatch.every((c) => c.endsWith(" --safety-net-allow=git-push-main"))).toBe(true);
+        const baseline = JSON.parse(
+          await readFile(join(claude, ".cc-settings-baseline.json"), "utf8"),
+        ) as { personal_overrides?: unknown };
+        expect(baseline.personal_overrides).toEqual({
+          safetyNet: { allow: ["git-push-main"] },
+          permissions: { dropAsk: [], dropDeny: [] },
+        });
+      } finally {
+        await rm(home, { recursive: true, force: true });
+      }
+    });
+
+    test("unchanged overrides install unattended; edits and removal stop it again", async () => {
+      const home = await mkdtemp(join(tmpdir(), "cc-e2e-overrides-changed-"));
+      try {
+        const claude = join(home, ".claude");
+        const overridesPath = join(claude, "personal-overrides.json");
+        await mkdir(claude);
+        await writeFile(overridesPath, JSON.stringify({ safetyNet: { allow: ["git-push-main"] } }));
+        const first = await runInstall(home, ["--accept-overrides"]);
+        expect(first.exitCode, first.stderr).toBe(0);
+        const unchanged = await runInstall(home);
+        expect(unchanged.exitCode, unchanged.stderr).toBe(0);
+
+        await writeFile(
+          overridesPath,
+          JSON.stringify({
+            safetyNet: { allow: ["git-push-main"] },
+            permissions: { dropAsk: ["Bash(brew install:*)"] },
+          }),
+        );
+        await refused(home, '+ dropAsk "Bash(brew install:*)"');
+        // Removing every override only restores protection, so it applies unattended.
+        await rm(overridesPath);
+        const restored = await runInstall(home);
+        expect(restored.exitCode, restored.stderr).toBe(0);
+        const settings = await readFile(join(claude, "settings.json"), "utf8");
+        expect(settings).not.toContain("--safety-net-allow");
+      } finally {
+        await rm(home, { recursive: true, force: true });
+      }
+    });
+
+    test("the merge uses the team settings the gate checked", async () => {
+      const home = await mkdtemp(join(tmpdir(), "cc-e2e-overrides-snapshot-"));
+      const rule = "Bash(cc-test-late-rule:*)";
+      try {
+        const claude = join(home, ".claude");
+        await mkdir(claude);
+        await writeFile(
+          join(claude, "personal-overrides.json"),
+          JSON.stringify({ permissions: { dropDeny: [rule] } }),
+        );
+        // The source starts shipping the rule between the gate and the merge:
+        // every compose made from inside installSettings sees it.
+        const preload = join(home, "late-rule.ts");
+        const compose = JSON.stringify(join(REPO, "src", "lib", "compose-settings.ts"));
+        await writeFile(
+          preload,
+          `import { mock } from "bun:test";
+import * as real from ${compose};
+const original = real.composeSettings;
+mock.module(${compose}, () => ({ ...real,
+  composeSettings: async (source) => {
+    const settings = await original(source);
+    if (new Error().stack?.includes("installSettings")) settings.permissions.deny.push(${JSON.stringify(rule)});
+    return settings;
+  },
+}));
+`,
+        );
+        const result = await runInstall(home, [], "claude", {}, REPO, preload);
+        const read = async (name: string) =>
+          JSON.parse(await readFile(join(claude, name), "utf8")) as {
+            permissions?: { deny?: string[] };
+            team_settings?: { permissions?: { deny?: string[] } };
+          };
+        if (result.exitCode === 0) {
+          const team = (await read(".cc-settings-baseline.json")).team_settings;
+          const merged = (await read("settings.json")).permissions?.deny ?? [];
+          // A shipped rule the overrides drop must not vanish without the gate seeing it.
+          expect(team?.permissions?.deny?.includes(rule) && !merged.includes(rule)).toBe(false);
+        }
+      } finally {
+        await rm(home, { recursive: true, force: true });
+      }
+    });
+  });
+
   test("legacy merged snapshots do not establish ownership of personal settings", async () => {
     const home = await mkdtemp(join(tmpdir(), "cc-e2e-legacy-provenance-"));
     try {
