@@ -518,6 +518,10 @@ describe("TS safety-net — a git subcommand is read without its quotes", () => 
     "S=stash; git $S clear",
     // bash reads `$"..."` as the quoted text.
     'git $"stash" clear',
+    // A quoted push gets the decision of the unquoted one, which the generic
+    // force check blocks before `--dry-run` is read.
+    'git "push" --dry-run --force origin main',
+    "git push --dry-run --force origin main",
     // A quote or backslash ends a variable name: `$S'ash'` is `$S` then `ash`.
     'S=st; git "$S"ash clear',
     "S=st; git $S'ash' clear",
