@@ -1590,11 +1590,26 @@ const ANY_ALIAS = "$";
 const ALIAS_TABLE_RE = /^(?:BASH_ALIASES|aliases)\[(.*?)\](\+?)=(.*)$/s;
 
 // The names an alias name word may give: each word a `{a,b}` list in it makes,
-// with its variables filled in, or ANY_ALIAS when one cannot be read.
+// with its variables filled in, or ANY_ALIAS when one cannot be read. A value
+// with whitespace is split by bash (`N='p q'; alias $N=...` defines q).
 function aliasNames(word: string, ctx: ShellCtx): string[] {
   return (braceExpand(word) ?? [ANY_ALIAS])
     .map((name) => (/[$`]/.test(name) ? (expandCommandWord(name, ctx) ?? ANY_ALIAS) : name))
+    .map((name) => (/[\s$`]/.test(name) ? ANY_ALIAS : name))
     .filter(Boolean);
+}
+
+// The `NAME=TEXT` definitions one `alias` argument makes. A `{a,b}` list that
+// opens before the first `=` may span the `=` (`alias {p=x,q=y}`), so the
+// whole argument is expanded before it is split.
+function aliasDefinitions(arg: string): Array<[string, string]> {
+  const eq = arg.indexOf("=");
+  if (eq < 0) return [];
+  const words = arg.slice(0, eq).includes("{") ? (braceExpand(arg) ?? [arg]) : [arg];
+  return words.flatMap((word) => {
+    const m = word.match(/^([^=\s]+)=(.*)$/s);
+    return m ? [[m[1] as string, m[2] as string] as [string, string]] : [];
+  });
 }
 
 // Records the aliases a command may define: `alias NAME=TEXT`; each one an
@@ -1628,9 +1643,9 @@ function trackAliases(c: Command, ctx: ShellCtx, depth: number, stage?: string):
     }
   } else if (c.typed === "alias" || /[$`]/.test(c.typed)) {
     for (const t of c.args) {
-      const m = t.match(/^([^=\s]+)=(.*)$/s);
-      if (!m) continue;
-      for (const name of aliasNames(m[1] as string, ctx)) record(name, m[2] as string);
+      for (const [word, text] of aliasDefinitions(t)) {
+        for (const name of aliasNames(word, ctx)) record(name, text);
+      }
     }
   } else if (c.typed === "eval" && depth < MAX_DEPTH) {
     // bash and zsh take `eval -- script`.

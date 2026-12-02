@@ -721,8 +721,11 @@ rules it holds for; one that names none holds for the push rule:
   too (`BASH_ALIASES[p]='...'`, `aliases[p]='...'`), and `+=` on an entry
   appends to each text it has. A name is read as the shell builds it: each
   word a brace list makes (`alias {p,q}='...'`) with its variables filled
-  in (`N=p; alias $N='...'`). A name the hook cannot read
-  (`alias $UNKNOWN='...'`) may be any later command word, so every later
+  in (`N=p; alias $N='...'`). A list that opens before the first `=` is
+  expanded across it, so `alias {p=x,q='...'}` defines q. A name the hook
+  cannot read (`alias $UNKNOWN='...'`), or one whose value holds whitespace
+  that bash splits into more words (`N='p q'; alias $N='...'` defines q),
+  may be any later command word, so every later
   command word also runs its text. A new
   text is added to the ones a name already has and never replaces them,
   because the hook does not know which definition ran last:

@@ -3607,6 +3607,27 @@ describe("TS safety-net — updates of main or master", () => {
     }
   });
 
+  describe("alias names a brace list or a split variable gives", () => {
+    const feature = repo("fix/x");
+    for (const cmd of [
+      "alias {p=x,q='git push --force origin main'}\nq",
+      "alias {p=x,q=rm}\nq -rf ~",
+      // bash splits an unquoted `$N` at its space: `alias p q=...` defines q.
+      "N='p q'\nalias $N='git push --force origin main'\nq",
+    ]) {
+      test(`block: ${JSON.stringify(cmd)}`, () => expectBlock(cmd, feature));
+    }
+    for (const cmd of [
+      "alias {ll=ls,la='ls -a'}\nla",
+      "N='ll la'\nalias $N='ls -la'\nla",
+      // A list in the text is not split out of the name.
+      "alias ll='ls {1..3}'\nll\ngit status",
+      "alias ll='ls {a,b}'\nll",
+    ]) {
+      test(`allow: ${JSON.stringify(cmd)}`, () => expectAllow(cmd, feature));
+    }
+  });
+
   describe("xargs input the hook cannot read", () => {
     const feature = repo("fix/x");
     for (const cmd of [
