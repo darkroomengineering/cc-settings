@@ -3307,6 +3307,51 @@ describe("TS safety-net — updates of main or master", () => {
     }
   });
 
+  describe("a zsh glob group or qualifier in a git subcommand or command word", () => {
+    const feature = repo("fix/x");
+    for (const cmd of [
+      "git (push|x) --force origin main",
+      "git pu(s)h --force origin main",
+      "git pu?h(N) --force origin main",
+      "git (push|x)(N) --force origin main",
+      "git pu(s|x)h --force origin main",
+      "git ((pu|x)sh|y) --force origin main",
+      "git -C . pu(s)h origin +HEAD:main",
+      "git c(o|x)mmit --no-verify -m x",
+      "/bin/r(m) -rf ~",
+      "bash -c 'git pu(s)h --force origin main'",
+    ]) {
+      test(`block: ${cmd}`, () => expectBlock(cmd, feature));
+    }
+    for (const cmd of [
+      "git (push|x) origin main",
+      // A group longer than the hook reads is not read.
+      `git pu(s|${"x".repeat(300)})h --force origin main`,
+    ]) {
+      test(`ask: ${cmd.slice(0, 60)}`, () => expectAsk(cmd, feature));
+    }
+    for (const cmd of [
+      'git commit -m "fix (a|b)"',
+      'git commit -m "fix(safety-net): x (OSS-295)"',
+      'git log --grep="(a|b)"',
+      "git log --oneline -5",
+      "git push origin fix/x",
+      "git (push|x) origin fix/x",
+      "git add src/(a|b).ts",
+      "f() { echo hi; }; f",
+      "(cd /tmp && ls)",
+      "echo $((1+2))",
+      "arr=(a b); echo $arr",
+      "diff <(ls a) <(ls b)",
+      "case x in (a|b) echo y;; esac",
+      "if (true); then echo ok; fi",
+      "echo hi && (git status)",
+      "ls *(N)",
+    ]) {
+      test(`allow: ${cmd}`, () => expectAllow(cmd, feature));
+    }
+  });
+
   describe("a command word written with zsh's =cmd expansion", () => {
     const feature = repo("fix/x");
     for (const cmd of [

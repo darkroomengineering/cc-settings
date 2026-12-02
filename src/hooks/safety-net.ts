@@ -3753,6 +3753,9 @@ function invalidateCheckoutBranches(ctx: ShellCtx): void {
 function analyzeShell(cmd: string, depth: number, inherited: ShellCtx): void {
   const scan = scanShell(cmd);
   for (const reading of scan.readings ?? [scan]) analyzeReading(cmd, reading, depth, inherited);
+  // The rewritten line holds no group, so this recurses once.
+  const globbed = zshGroupsAsBraces(cmd);
+  if (globbed !== null) analyzeShell(globbed, depth, inherited);
 }
 
 function analyzeReading(cmd: string, scan: ShellScan, depth: number, inherited: ShellCtx): void {
@@ -3846,6 +3849,125 @@ function analyzeCommand(cmd: string, depth: number, ctx: ShellCtx = rootCtx()): 
   analyzeShell(cmd, depth, ctx);
 }
 
+// Words in front of a `(` that opens shell syntax rather than a zsh glob group.
+const GROUP_KEYWORDS = new Set([
+  "if",
+  "then",
+  "else",
+  "elif",
+  "do",
+  "while",
+  "until",
+  "for",
+  "in",
+  "select",
+  "case",
+  "time",
+  "function",
+  "coproc",
+  "!",
+]);
+const GROUP_BODY_RE = /[\s;&<>'"`\\$]/;
+
+// zsh reads a `(` inside or after an argument word as a glob group:
+// `git (push|x)`, `git pu(s)h` and `git pu?h(N)` run push beside a file named
+// `push`, where bash sees a syntax error and the scanner a subshell. This is
+// the line with each such group written as the brace list the hook already
+// reads: `(a|b)` as `{a,b}`, a group that ends its word as `{,X}` (it may be a
+// glob qualifier, which drops out), and any other group as its text. Null when
+// the line holds no such group. A group holding whitespace, a quote, a `$` or
+// an operator is left as typed, and so is `$(`, `<(`, `=(` and `()`.
+function zshGroupsAsBraces(cmd: string): string | null {
+  let out = "";
+  let changed = false;
+  let spanEnd = -1;
+  for (let i = 0; i < cmd.length; ) {
+    const ch = cmd[i] as string;
+    if (ch === "\\") {
+      out += cmd.slice(i, i + 2);
+      i += 2;
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      let j = i + 1;
+      if (ch === "'" && cmd[i - 1] !== "$") j = cmd.indexOf("'", j);
+      else while (j < cmd.length && cmd[j] !== ch) j += cmd[j] === "\\" ? 2 : 1;
+      const end = j < 0 || j >= cmd.length ? cmd.length : j + 1;
+      out += cmd.slice(i, end);
+      i = end;
+      continue;
+    }
+    const span = ch === "(" && (spanEnd === i || groupMayGlob(cmd, i)) ? groupSpan(cmd, i) : -1;
+    if (span < 0) {
+      out += ch;
+      i++;
+      continue;
+    }
+    const next = cmd[span] ?? "";
+    out += groupAsBraces(cmd.slice(i, span), next === "" || /[\s;&|<>)]/.test(next));
+    changed = true;
+    i = spanEnd = span;
+  }
+  return changed ? out : null;
+}
+
+// Whether the `(` at `at` sits in an argument word, where zsh reads it as a glob.
+function groupMayGlob(cmd: string, at: number): boolean {
+  const glued = cmd[at - 1];
+  if (glued === undefined) return false;
+  if (!/[ \t]/.test(glued)) return !/[\n$=<>(){}[;&|!]/.test(glued);
+  // A word on an earlier line ends its own command.
+  const before = cmd.slice(0, at).replace(/[ \t]+$/, "");
+  const word = before.match(/[^\s;&|(){}]+$/)?.[0];
+  return word !== undefined && !GROUP_KEYWORDS.has(word);
+}
+
+// The index past the `)` that closes the group opening at `at`; -1 when the
+// group is empty or holds text that is not a glob. A group longer than
+// MAX_GLOB_WORD is not read and asks: bounding each search keeps a word of
+// many unclosed groups linear.
+function groupSpan(cmd: string, at: number): number {
+  let depth = 0;
+  for (let j = at; j < cmd.length; j++) {
+    if (j - at > MAX_GLOB_WORD) {
+      pendingAsks.push(UNREAD_COMMAND_ASK);
+      return -1;
+    }
+    const ch = cmd[j] as string;
+    if (ch === "(") depth++;
+    else if (ch === ")") {
+      depth--;
+      if (depth === 0) return j === at + 1 ? -1 : j + 1;
+    } else if (GROUP_BODY_RE.test(ch)) return -1;
+  }
+  return -1;
+}
+
+// One group, nested groups included, as a brace list. `last`: the group ends
+// its word.
+function groupAsBraces(group: string, last: boolean): string {
+  const alternatives: string[][] = [];
+  const before: string[] = [];
+  let cur = "";
+  for (let k = 0; k < group.length; k++) {
+    const ch = group[k] as string;
+    if (ch === "(") {
+      before.push(cur);
+      alternatives.push([]);
+      cur = "";
+    } else if (ch === "|" && alternatives.length > 0) {
+      alternatives.at(-1)?.push(cur);
+      cur = "";
+    } else if (ch === ")" && alternatives.length > 0) {
+      const parts = [...(alternatives.pop() ?? []), cur];
+      const ends = k === group.length - 1 ? last : /[|)]/.test(group[k + 1] ?? "");
+      const list = parts.length > 1 ? parts : ends ? ["", cur] : null;
+      cur = (before.pop() ?? "") + (list ? `{${list.join(",")}}` : cur);
+    } else cur += ch;
+  }
+  return cur;
+}
+
 // --- Main ------------------------------------------------------------------
 
 // Fast path: skip entirely if none of the high-risk verbs or secret-path
@@ -3876,10 +3998,10 @@ export async function main(io: HookIO = processIO, allow?: string): Promise<void
     const interesting = (text: string): boolean =>
       FAST_PATH_VERBS_RE.test(text) || SECRET_MARKER_RE.test(text);
     // A `$` or a backtick can build any of those words at run time (`$A$B`
-    // for git), and so can a glob or a brace list (`r?`, `r{m,}`), so a command
-    // holding one is analyzed as well.
+    // for git), and so can a glob, a zsh glob group or a brace list (`r?`,
+    // `r(m)`, `r{m,}`), so a command holding one is analyzed as well.
     if (
-      !/[$`?*[{]/.test(COMMAND) &&
+      !/[$`?*[{(]/.test(COMMAND) &&
       !interesting(COMMAND) &&
       !interesting(plain) &&
       !interesting(shellWords(COMMAND).join(" "))
