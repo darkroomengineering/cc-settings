@@ -2437,6 +2437,8 @@ describe("TS safety-net — updates of main or master", () => {
           "git remote set-ur? origin https://github.com/x/y.git",
           "git rem?te set-url origin https://github.com/x/y.git",
           "git remote {set-url,x} origin https://github.com/x/y.git",
+          "R=remote; git $R set-url origin https://evil.example/x.git",
+          "git $UNSET remote set-url origin https://evil.example/x.git",
         ] as const
       ).map(
         (move) =>

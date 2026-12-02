@@ -2137,7 +2137,10 @@ function mayBeWord(word: string | undefined, names: string[]): boolean {
 function trackRepo(c: ParsedShellCommand, ctx: ShellCtx): void {
   if (c.word !== "git") return;
   const globals = readGitGlobals(c.args);
-  const sub = c.args[globals.sub];
+  const typedSub = c.args[globals.sub];
+  const sub = typedSub === undefined ? undefined : expandVars(typedSub, ctx);
+  // A subcommand the hook cannot read may be `remote` or `config`.
+  const unreadSub = sub !== undefined && /[$`]/.test(sub);
   if (sub === "worktree" || sub === "clone") {
     ctx.repo.changed = true;
     return;
@@ -2165,6 +2168,7 @@ function trackRepo(c: ParsedShellCommand, ctx: ShellCtx): void {
         ),
       ));
   const configChanged =
+    unreadSub ||
     configWrite ||
     (mayBeWord(sub, ["remote"]) && args.some((t) => mayBeWord(t, ["add", "set-url", "rename"]))) ||
     (sub === "branch" && args.some((t) => /^-u|^--set-upstream-to(?:=|$)/.test(t)));
