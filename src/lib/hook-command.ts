@@ -590,7 +590,11 @@ function run(cmd: string, shared: Shared, startScope: number): void {
       } else if (ch === "#" && escapedUntil !== i && (cur === "" || /\s$/.test(cur))) {
         // A comment runs to the end of the line.
         while (i < n && cmd[i] !== "\n" && cmd[i] !== "\r") i++;
-      } else if (ch === "<" && cmd[i + 1] === "<" && cmd[i + 2] !== "<" && !shiftHere()) {
+      } else if (ch === "<" && cmd[i + 1] === "<" && cmd[i + 2] === "<") {
+        // A here-string, read whole so its last two `<` do not open a heredoc.
+        cur += "<<<";
+        i += 3;
+      } else if (ch === "<" && cmd[i + 1] === "<" && !shiftHere()) {
         const strip = cmd[i + 2] === "-";
         let j = i + (strip ? 3 : 2);
         while (cmd[j] === " " || cmd[j] === "\t") j++;

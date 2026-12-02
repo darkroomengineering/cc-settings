@@ -3570,6 +3570,18 @@ describe("TS safety-net — updates of main or master", () => {
     }
   });
 
+  describe("a here-string hides no later line", () => {
+    const feature = repo("fix/x");
+    for (const cmd of [
+      "cat <<< x\nrm -rf ~",
+      "cat <<< 'x'\nrm -rf ~",
+      "cat <<<x\ngit push --force origin main",
+    ]) {
+      test(`block: ${JSON.stringify(cmd)}`, () => expectBlock(cmd, feature));
+    }
+    test("allow: a here-string before a safe line", () => expectAllow("cat <<< x\nls", feature));
+  });
+
   describe("a zsh glob group holding a quote, a backslash or a $", () => {
     const feature = repo("fix/x");
     for (const cmd of [
