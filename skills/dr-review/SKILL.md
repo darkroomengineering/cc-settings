@@ -142,7 +142,11 @@ Each finding names the tell, quotes the line, and gives a concrete replacement d
 
 ## Variant: Ticket Review
 
-When the user asks to review tickets or user stories ("review these tickets", "are these stories good"), review the ticket text, not a diff. Read the tickets from the tracker (`gh issue view <n> --json title,body`, or the Linear issue and its sub-issues) or from the local `tickets.md`. Read-only: report, never edit a ticket.
+When the user asks to review tickets or user stories ("review these tickets", "are these stories good"), review the ticket text, not a diff. Read-only: report, never edit a ticket. Read the tickets from where the user points:
+
+- **A file** (`tickets.md` or a path they name): read it.
+- **A GitHub issue:** `gh issue view <n> --json title,body,comments`.
+- **A Linear ID** (`OSS-123`): call `mcp__linear-darkroom__get_issue` with `includeRelations: true`, then `mcp__linear-darkroom__list_issues` with `parentId` set to that issue to get its sub-issues, and `get_issue` on each sub-issue the review needs in full. Call `mcp__linear-darkroom__list_comments` on an issue when a finding depends on its discussion, such as the closing comment of a ticket marked done. If these tools are not available (the `linear-darkroom` server is not connected in this session), stop without reviewing: say the Linear tools are missing and ask for the tickets pasted into a file. Never review a Linear ticket from its title or ID alone.
 
 The standard is `~/.claude/skills/stories/SKILL.md` and its `references/ticket.md`. Flag each of these, quoting the ticket and the line:
 

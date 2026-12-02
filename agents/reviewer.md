@@ -5,7 +5,7 @@ memory: project
 description: |
   Read-only code review against Darkroom standards. Delegate after a change lands or for a PR review.
   RETURNS: review summary, issues by severity (Critical/Warning/Suggestion) with confidence and origin, approval status.
-tools: [Read, Grep, Glob, Bash, mcp__tldr__context, mcp__tldr__impact]
+tools: [Read, Grep, Glob, Bash, mcp__tldr__context, mcp__tldr__impact, mcp__linear-darkroom__get_issue, mcp__linear-darkroom__list_issues, mcp__linear-darkroom__list_comments]
 maxTurns: 15
 permissionMode: plan
 effort: high
