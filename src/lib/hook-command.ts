@@ -346,6 +346,53 @@ export function scanShell(cmd: string): ShellScan {
   };
 }
 
+/** Reads the delimiter word after `<<` / `<<-` starting at `j`. Bash removes
+ *  quotes and backslashes from it, as shellWords does for `heredocWords`, and
+ *  any quoting at all (`'EOF'`, `"E"OF`, `E\OF`) leaves the body unexpanded.
+ *  Null when a quote in it never closes, or there is no word. */
+export function readHeredocWord(
+  cmd: string,
+  j: number,
+): { word: string; quoted: boolean; end: number } | null {
+  const n = cmd.length;
+  let word = "";
+  let quoted = false;
+  while (j < n) {
+    const c = cmd[j] as string;
+    if (c === "'" || (c === "$" && cmd[j + 1] === "'")) {
+      const ansi = c === "$";
+      const start = j + (ansi ? 2 : 1);
+      let k = start;
+      while (k < n && cmd[k] !== "'") k += ansi && cmd[k] === "\\" ? 2 : 1;
+      if (k >= n) return null;
+      const body = cmd.slice(start, k);
+      word += ansi ? decodeAnsiC(body) : body;
+      quoted = true;
+      j = k + 1;
+    } else if (c === '"') {
+      let k = j + 1;
+      while (k < n && cmd[k] !== '"') {
+        if (cmd[k] === "\\" && /["\\$`]/.test(cmd[k + 1] ?? "")) k++;
+        word += cmd[k] ?? "";
+        k++;
+      }
+      if (k >= n) return null;
+      quoted = true;
+      j = k + 1;
+    } else if (c === "\\") {
+      word += cmd[j + 1] ?? "";
+      quoted = true;
+      j += 2;
+    } else if (/[\s;&|()<>]/.test(c)) {
+      break;
+    } else {
+      word += c;
+      j++;
+    }
+  }
+  return word === "" && !quoted ? null : { word, quoted, end: j };
+}
+
 // Scans `cmd` into shared.segments, starting in scope `startScope`.
 function run(cmd: string, shared: Shared, startScope: number): void {
   let i = 0;
@@ -433,48 +480,6 @@ function run(cmd: string, shared: Shared, startScope: number): void {
       owner?.heredocs.push({ word, body });
       if (expand) expansionsIn(body);
     }
-  }
-
-  // Reads the delimiter word after `<<` / `<<-` starting at `j`. Bash removes
-  // quotes and backslashes from it, as shellWords does for `heredocWords`, and
-  // any quoting at all (`'EOF'`, `"E"OF`, `E\OF`) leaves the body unexpanded.
-  function readHeredocWord(j: number): { word: string; quoted: boolean; end: number } | null {
-    let word = "";
-    let quoted = false;
-    while (j < n) {
-      const c = cmd[j] as string;
-      if (c === "'" || (c === "$" && cmd[j + 1] === "'")) {
-        const ansi = c === "$";
-        const start = j + (ansi ? 2 : 1);
-        let k = start;
-        while (k < n && cmd[k] !== "'") k += ansi && cmd[k] === "\\" ? 2 : 1;
-        if (k >= n) return null;
-        const body = cmd.slice(start, k);
-        word += ansi ? decodeAnsiC(body) : body;
-        quoted = true;
-        j = k + 1;
-      } else if (c === '"') {
-        let k = j + 1;
-        while (k < n && cmd[k] !== '"') {
-          if (cmd[k] === "\\" && /["\\$`]/.test(cmd[k + 1] ?? "")) k++;
-          word += cmd[k] ?? "";
-          k++;
-        }
-        if (k >= n) return null;
-        quoted = true;
-        j = k + 1;
-      } else if (c === "\\") {
-        word += cmd[j + 1] ?? "";
-        quoted = true;
-        j += 2;
-      } else if (/[\s;&|()<>]/.test(c)) {
-        break;
-      } else {
-        word += c;
-        j++;
-      }
-    }
-    return word === "" && !quoted ? null : { word, quoted, end: j };
   }
 
   // Scans simple commands until the end of input or, when `nested`, the `)`
@@ -589,7 +594,7 @@ function run(cmd: string, shared: Shared, startScope: number): void {
         const strip = cmd[i + 2] === "-";
         let j = i + (strip ? 3 : 2);
         while (cmd[j] === " " || cmd[j] === "\t") j++;
-        const marker = readHeredocWord(j);
+        const marker = readHeredocWord(cmd, j);
         if (marker) {
           heredocs.push({ word: marker.word, strip, expand: !marker.quoted });
           cur += cmd.slice(i, marker.end);

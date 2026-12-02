@@ -3533,6 +3533,43 @@ describe("TS safety-net — updates of main or master", () => {
     }
   });
 
+  describe("a zsh glob group after a comment, a heredoc or a line continuation", () => {
+    const feature = repo("fix/x");
+    for (const cmd of [
+      "# don't\ngit pu(s)h --force origin main",
+      "cat <<EOF\nit's\nEOF\ngit pu(s)h --force origin main",
+      "git \\\n(push|x) --force origin main",
+      // `in` is a keyword only after `for NAME`, `select NAME` or `case WORD`.
+      "git -C in (push|x) --force origin main",
+      "git {(push|x),} --force origin main",
+      // A quote that never closes does not hide the rest of the line.
+      "echo it's\ngit pu(s)h --force origin main",
+      // A comment or a heredoc body with quotes in it hides no later quote.
+      "# don't\ngit pu(s)h --force origin main # it's",
+      "cat <<'EOF'\nit's\nEOF\ngit pu(s)h --force origin main # it's",
+      "cat <<-EOF\n\tit's\n\tEOF\ngit pu(s)h --force origin main # it's",
+      // A `<<` that may be a shift is read both as a shift and as a heredoc.
+      "echo $((1<<2))\ngit pu(s)h --force origin main",
+      "cat x[ <<EOF\nit's\nEOF\ngit pu(s)h --force origin main",
+      // A substitution ends inside its word; the group after it is an argument.
+      "git $(true) (push|x) --force origin main",
+    ]) {
+      test(`block: ${JSON.stringify(cmd)}`, () => expectBlock(cmd, feature));
+    }
+    for (const cmd of [
+      "# a comment\ngit log",
+      "cat <<EOF\n(a|b)\nEOF",
+      "cat <<EOF\nfoo (a|b) it's\nEOF\ngit status",
+      "case x in a) (cd /tmp && ls);; esac",
+      "for (( i=0; i<3; i++ )); do echo $i; done",
+      "{(cd /tmp && ls); }",
+      "echo $(( (1|2) ))",
+      "if true; then (git status); fi",
+    ]) {
+      test(`allow: ${JSON.stringify(cmd)}`, () => expectAllow(cmd, feature));
+    }
+  });
+
   describe("xargs input the hook cannot read", () => {
     const feature = repo("fix/x");
     for (const cmd of [

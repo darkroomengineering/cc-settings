@@ -33,6 +33,7 @@ import {
   type ParsedShellCommand,
   PROCESS_SUBSTITUTION_RE,
   parseShellCommand,
+  readHeredocWord,
   type ShellScan,
   type ShellSegment,
   SUBSTITUTION,
@@ -1615,7 +1616,7 @@ function trackAliases(c: Command, ctx: ShellCtx, depth: number, stage?: string):
   // table entry at any `/` in its value, so the entry is read from the stage.
   const head =
     stage !== undefined && /(?:BASH_ALIASES|aliases)\[/.test(stage)
-      ? (shellWords(stage).find((w) => !GROUP_KEYWORDS.has(w) && w !== "{") ?? c.typed)
+      ? (shellWords(stage).find((w) => !COMMAND_KEYWORDS.has(w)) ?? c.typed)
       : c.typed;
   const entry = head.match(ALIAS_TABLE_RE);
   if (entry) {
@@ -3852,7 +3853,7 @@ function invalidateCheckoutBranches(ctx: ShellCtx): void {
 
 function analyzeShell(cmd: string, depth: number, inherited: ShellCtx): void {
   const scan = scanShell(cmd);
-  const globbed = zshGroupReadings(cmd);
+  const globbed = zshGroupReadings(cmd, scan.readings !== undefined);
   // `repo` and `opaque` are shared by every scope of a line, so each group
   // reading starts from a copy of them taken before the line was read.
   const start = globbed.length > 0 ? forkCtx(inherited) : inherited;
@@ -3952,8 +3953,8 @@ function analyzeCommand(cmd: string, depth: number, ctx: ShellCtx = rootCtx()): 
   analyzeShell(cmd, depth, ctx);
 }
 
-// Words in front of a `(` that opens shell syntax rather than a zsh glob group.
-const GROUP_KEYWORDS = new Set([
+// Keywords in command position that a command follows (`if (true)`).
+const COMMAND_KEYWORDS = new Set([
   "if",
   "then",
   "else",
@@ -3961,15 +3962,14 @@ const GROUP_KEYWORDS = new Set([
   "do",
   "while",
   "until",
-  "for",
-  "in",
-  "select",
-  "case",
   "time",
-  "function",
   "coproc",
   "!",
+  "{",
 ]);
+// Keywords in command position that a name or a word follows (`for ((`,
+// `case x in (a|b)`).
+const NAME_KEYWORDS = new Set(["for", "select", "case", "function"]);
 const GROUP_BODY_RE = /[\s;&<>'"`\\$]/;
 
 // zsh reads a `(` inside or after an argument word as a glob group:
@@ -3981,42 +3981,181 @@ const GROUP_BODY_RE = /[\s;&<>'"`\\$]/;
 // as its text. Empty when the line holds no such group. Past
 // MAX_ADDED_READINGS combinations the rest are not read and the command asks.
 // A group holding whitespace, a quote, a `$` or an operator is not read, and
-// neither is `$(`, `<(`, `=(` or `()`.
-function zshGroupReadings(cmd: string): string[] {
+// neither is `$(`, `<(`, `=(` or `()`. `ambiguous`: the line holds a `<<` that
+// may be a shift (ShellScan.readings), so it is read with heredocs and without.
+function zshGroupReadings(cmd: string, ambiguous: boolean): string[] {
+  // bash and zsh delete a backslash-newline pair before they split words.
+  const joined = cmd.replace(/\\\r?\n/g, "");
+  const withHeredocs = groupReadingsOf(joined, true);
+  // A heredoc whose delimiter line never comes may be one the hook misread.
+  if (!ambiguous && !withHeredocs.unclosed) return withHeredocs.readings;
+  return [...new Set([...withHeredocs.readings, ...groupReadingsOf(joined, false).readings])];
+}
+
+// The words read so far of the command a `(` sits in.
+interface GroupWords {
+  /** The word being read; "" between words. */
+  word: string;
+  count: number;
+  first: string;
+  last: string;
+}
+
+// The readings of `cmd` (see zshGroupReadings). Comments and, when `heredocs`
+// is set, heredoc bodies are copied as they are, and a quote that never closes
+// is read as a character. `unclosed`: a heredoc ran to the end of the line.
+function groupReadingsOf(
+  cmd: string,
+  heredocs: boolean,
+): { readings: string[]; unclosed: boolean } {
   // The line in order: literal text, and the texts each group may match.
   const pieces: Array<string | string[]> = [];
   let text = "";
   let spanEnd = -1;
-  for (let i = 0; i < cmd.length; ) {
+  let unclosed = false;
+  let at: GroupWords = { word: "", count: 0, first: "", last: "" };
+  // One entry per open `(` that is not a group: the words around a `$(`, `<(`
+  // or `x=(`, which its `)` returns to, or null for a subshell.
+  const open: Array<GroupWords | null> = [];
+  const pending: Array<{ word: string; strip: boolean }> = [];
+  let i = 0;
+  const copy = (end: number): string => {
+    const s = cmd.slice(i, end);
+    text += s;
+    i = end;
+    return s;
+  };
+  const endWord = (): void => {
+    const { word } = at;
+    if (word === "") return;
+    at.word = "";
+    if (at.count === 0 && COMMAND_KEYWORDS.has(word)) return;
+    if (at.count === 0) at.first = word;
+    at.count++;
+    at.last = word;
+  };
+  const newCommand = (): void => {
+    at = { word: "", count: 0, first: "", last: "" };
+  };
+  // The index past the `)` that balances the `(` at `from`: `$((...))` and
+  // `((...))` are arithmetic, not commands or groups.
+  const arithmeticEnd = (from: number): number => {
+    let depth = 0;
+    for (let j = from; j < cmd.length; j++) {
+      if (cmd[j] === "(") depth++;
+      else if (cmd[j] === ")" && --depth === 0) return j + 1;
+    }
+    return cmd.length;
+  };
+  // Whether the `(` at `i` sits in or after an argument word.
+  const argumentGroup = (): boolean => {
+    if (spanEnd === i) return true;
+    const glued = cmd[i - 1];
+    if (glued === undefined) return false;
+    if (at.word !== "") {
+      // `{ (` and `{(` open a subshell in a group; `x {(a|b),}` is a list.
+      if (glued === "{") return !(at.count === 0 && at.word === "{") && cmd[i - 2] !== "$";
+      return !/[$=<>(){}[!]/.test(glued);
+    }
+    if (glued !== " " && glued !== "\t") return false;
+    if (at.count === 0) return false;
+    if (at.count === 1 && NAME_KEYWORDS.has(at.first)) return false;
+    // `for x in (a|b)`, `case x in (a|b)`: here `in` is a keyword.
+    return !(at.count === 3 && at.last === "in" && /^(?:for|select|case)$/.test(at.first));
+  };
+  while (i < cmd.length) {
     const ch = cmd[i] as string;
     if (ch === "\\") {
-      text += cmd.slice(i, i + 2);
-      i += 2;
-      continue;
+      at.word += copy(i + 2);
+    } else if (ch === "'" || ch === '"' || (ch === "$" && cmd[i + 1] === "'")) {
+      const quote = ch === '"' ? '"' : "'";
+      let j = i + (ch === "$" ? 2 : 1);
+      if (ch === "'") j = cmd.indexOf("'", j);
+      else while (j < cmd.length && cmd[j] !== quote) j += cmd[j] === "\\" ? 2 : 1;
+      // A quote that never closes is read as a character, so it does not hide
+      // the rest of the line.
+      at.word += j < 0 || j >= cmd.length ? copy(i + 1) : copy(j + 1);
+    } else if (ch === "#" && at.word === "") {
+      let j = i;
+      while (j < cmd.length && cmd[j] !== "\n" && cmd[j] !== "\r") j++;
+      copy(j);
+    } else if (ch === "$" && cmd[i + 1] === "(") {
+      if (cmd[i + 2] === "(") at.word += copy(arithmeticEnd(i + 1));
+      else {
+        open.push({ ...at, word: `${at.word}$()` });
+        newCommand();
+        copy(i + 2);
+      }
+    } else if ((ch === "<" || ch === ">") && cmd[i + 1] === "(") {
+      endWord();
+      open.push({ ...at, word: "<()" });
+      newCommand();
+      copy(i + 2);
+    } else if (ch === "<" && cmd[i + 1] === "<" && cmd[i + 2] === "<") {
+      endWord();
+      copy(i + 3);
+    } else if (ch === "<" && cmd[i + 1] === "<" && heredocs) {
+      endWord();
+      const strip = cmd[i + 2] === "-";
+      let j = i + (strip ? 3 : 2);
+      while (cmd[j] === " " || cmd[j] === "\t") j++;
+      const marker = readHeredocWord(cmd, j);
+      if (marker) pending.push({ word: marker.word, strip });
+      copy(marker ? marker.end : i + 2);
+    } else if (ch === "\n" || ch === "\r") {
+      endWord();
+      newCommand();
+      copy(i + (ch === "\r" && cmd[i + 1] === "\n" ? 2 : 1));
+      // Each heredoc's body starts on the line after its `<<WORD`.
+      for (const doc of pending.splice(0)) {
+        let closed = false;
+        while (i < cmd.length && !closed) {
+          const nl = cmd.indexOf("\n", i);
+          const line = copy(nl < 0 ? cmd.length : nl + 1).replace(/\r?\n$/, "");
+          closed = (doc.strip ? line.replace(/^\t+/, "") : line) === doc.word;
+        }
+        unclosed ||= !closed;
+      }
+    } else if (ch === " " || ch === "\t" || ch === "<" || ch === ">") {
+      endWord();
+      copy(i + 1);
+    } else if (ch === ";" || ch === "&" || ch === "|") {
+      endWord();
+      newCommand();
+      copy(i + 1);
+    } else if (ch === ")") {
+      endWord();
+      // A `)` with nothing open ends a `case` pattern: a command follows.
+      const outer = open.pop();
+      if (outer) at = outer;
+      else newCommand();
+      copy(i + 1);
+    } else if (ch !== "(") {
+      at.word += copy(i + 1);
+    } else if (
+      at.word === "" &&
+      cmd[i + 1] === "(" &&
+      (at.count === 0 || (at.count === 1 && at.first === "for"))
+    ) {
+      at.word += copy(arithmeticEnd(i));
+    } else {
+      const span = argumentGroup() ? groupSpan(cmd, i) : -1;
+      const next = cmd[span] ?? "";
+      const texts =
+        span < 0 ? null : groupTexts(cmd.slice(i, span), next === "" || /[\s;&|<>)]/.test(next));
+      if (texts !== null) {
+        pieces.push(text, texts);
+        text = "";
+        at.word += "()";
+        i = spanEnd = span;
+        continue;
+      }
+      open.push(at.word === "" ? null : { ...at, word: `${at.word}()` });
+      newCommand();
+      copy(i + 1);
     }
-    if (ch === "'" || ch === '"') {
-      let j = i + 1;
-      if (ch === "'" && cmd[i - 1] !== "$") j = cmd.indexOf("'", j);
-      else while (j < cmd.length && cmd[j] !== ch) j += cmd[j] === "\\" ? 2 : 1;
-      const end = j < 0 || j >= cmd.length ? cmd.length : j + 1;
-      text += cmd.slice(i, end);
-      i = end;
-      continue;
-    }
-    const span = ch === "(" && (spanEnd === i || groupMayGlob(cmd, i)) ? groupSpan(cmd, i) : -1;
-    const next = cmd[span] ?? "";
-    const texts =
-      span < 0 ? null : groupTexts(cmd.slice(i, span), next === "" || /[\s;&|<>)]/.test(next));
-    if (texts === null) {
-      text += ch;
-      i++;
-      continue;
-    }
-    pieces.push(text, texts);
-    text = "";
-    i = spanEnd = span;
   }
-  if (pieces.length === 0) return [];
+  if (pieces.length === 0) return { readings: [], unclosed };
   pieces.push(text);
   let readings = [""];
   for (const piece of pieces) {
@@ -4027,21 +4166,7 @@ function zshGroupReadings(cmd: string): string[] {
       readings = readings.slice(0, MAX_ADDED_READINGS);
     }
   }
-  return readings;
-}
-
-// Whether the `(` at `at` sits in an argument word, where zsh reads it as a glob.
-function groupMayGlob(cmd: string, at: number): boolean {
-  const glued = cmd[at - 1];
-  if (glued === undefined) return false;
-  if (!/[ \t]/.test(glued)) return !/[\n$=<>(){}[;&|!]/.test(glued);
-  // The word in front, found by walking back so a line of many groups stays
-  // linear. A word on an earlier line ends its own command.
-  let end = at - 1;
-  while (end >= 0 && (cmd[end] === " " || cmd[end] === "\t")) end--;
-  let start = end;
-  while (start >= 0 && !/[\s;&|(){}]/.test(cmd[start] as string)) start--;
-  return start < end && !GROUP_KEYWORDS.has(cmd.slice(start + 1, end + 1));
+  return { readings, unclosed };
 }
 
 // The index past the `)` that closes the group opening at `at`; -1 when the

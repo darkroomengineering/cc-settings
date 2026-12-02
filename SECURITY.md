@@ -804,9 +804,17 @@ rules it holds for; one that names none holds for the push rule:
   texts for one group, or 16 combinations on a line, the rest are not read
   and the command asks, and so does a group longer than 256 characters. A
   group holding whitespace or an operator is not a glob, and neither are
-  `$(`, `<(`, `=(`, `()` or a `(` after `if`, `in` or another keyword. A
-  group holding a quote, a `$` or a backslash may be a glob in zsh, but it is
-  not read.
+  `$(`, `<(`, `=(`, `$((`, `()` or a `(` after a keyword in command
+  position (`if (true)`, `for ((`) or after the `in` of `for`, `select` or
+  `case`. Elsewhere a keyword is an argument: `git -C in (push|x) --force
+  origin main` blocks. The line is read with line continuations joined
+  (`git \` and a newline, then `(push|x) ...`), with comments and heredoc
+  bodies skipped, so a quote in them hides nothing (`# don't` or a heredoc
+  line `it's`, then `git pu(s)h --force origin main`), and with a quote that
+  never closes read as a character. A `<<` that may be a shift is read both
+  ways. A group may sit in a brace list (`git {(push|x),} --force origin
+  main`). A group holding a quote, a `$` or a backslash may be a glob in zsh,
+  but it is not read.
 - **Git subcommands that are not literal text.** When the word after `git`
   and its options holds a variable or a substitution, the push rule and the
   git hook rule read the command more than once. A variable the hook trusts
@@ -980,9 +988,8 @@ Known limits, open for a follow-up:
   but `git ${S:-stash} clear` and `git ${C:-commit} -n -m x` pass. In other
   arguments it is not read either: `rm ${F:--rf} ~` passes, and
   `git push ${F:---force} origin main` asks instead of blocking.
-- A zsh glob group holding a quote, a `$` or a backslash (`git pu("s")h`),
-  and one written in a comment, a heredoc or across a line continuation, is
-  not read.
+- A zsh glob group holding a quote, a `$` or a backslash (`git pu("s")h`)
+  is not read.
 - A zsh global alias (`alias -g`), which expands outside command position, is
   read as an ordinary alias. An alias defined in a shell startup file is not
   seen, nor is one defined by text the hook cannot read: an `eval` of a
