@@ -3102,6 +3102,12 @@ describe("TS safety-net — updates of main or master", () => {
       'git -C \\" reset --merge >" x"',
       "git -c a=\\' stash clear >' x'",
       "git -C \\' stash clear >' x'",
+      // An escaped quote inside $'…' does not close it.
+      "git -c $'a.b=\\'' stash clear | echo \\'",
+      "git -c $'a.b=\\'' checkout . | echo \\'",
+      "git -C $'x\\'' reset --merge | echo \\'",
+      "git --git-dir=$'x\\'' stash clear | echo \\'",
+      "git -c $'a.b=\\'' push --force origin fix | echo \\'",
       'git -P{,} checkout "src/my file.ts"',
       'git {checkout,} "src/my file.ts"',
       "git {checkout,} src/my\\ file.ts",

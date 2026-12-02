@@ -541,8 +541,10 @@ function checkAiAttribution(cmd: string): void {
 // may be quoted pieces written next to each other (`'a'"'"'b'`, as `textWord`
 // spells a word holding both quotes); a backslash outside quotes escapes the
 // next character, as in the shell; a word with an unclosed quote is read up to
-// the next whitespace.
-const GIT_OPT_VALUE = String.raw`(?:(?:"(?:[^"\\]|\\.)*"|'[^']*'|\\.|[^\s"'\\])+(?=\s|$)|\S+)`;
+// the next whitespace. `$'…'` is its own piece because `\'` inside it is an
+// escaped quote, not the close; read as `$` plus `'…'`, the quote would run on
+// and swallow the subcommand.
+const GIT_OPT_VALUE = String.raw`(?:(?:\$'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*"|'[^']*'|\\.|\$(?!')|[^\s"'\\$])+(?=\s|$)|\S+)`;
 const GIT_GLOBAL_OPT_PATTERNS = [
   new RegExp(String.raw`^-[Cc]\s+(${GIT_OPT_VALUE})\s*`), // -C <path>
   new RegExp(String.raw`^--(git-dir|work-tree)=(${GIT_OPT_VALUE})\s*`), // --git-dir=<path> / --work-tree=<path>
