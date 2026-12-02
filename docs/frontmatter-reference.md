@@ -87,7 +87,7 @@ color: purple
 | `explore` | sonnet | project | Read, Grep, Glob, Bash, WebFetch | purple |
 | `implementer` | claude-sonnet-5-5 | -- | Read, Write, Edit, Bash, Grep, Glob | green |
 | `maestro` | claude-opus-5-5 | -- | Read, Write, Edit, Bash, Grep, Glob, Agent, SendMessage | red |
-| `reviewer` | sonnet | project | Read, Grep, Glob, Bash | yellow |
+| `reviewer` | sonnet | project | Read, Grep, Glob, Bash, 3 read-only `linear-darkroom` tools | yellow |
 | `planner` | claude-fable-5-2 | project | Read, Grep, Glob | blue |
 | `tester` | inherit | -- | Read, Write, Edit, Bash, Grep, Glob | cyan |
 | `browser` | inherit | -- | Read, Write, 13 chrome-devtools tools | magenta |

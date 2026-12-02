@@ -1,6 +1,14 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# The skill reviews against ~/.claude/skills/stories/references/ticket.md, and
+# the sandboxed HOME has no installed skills, so place the repo's copy there.
+# Only the reference file: a copied SKILL.md would register a second `stories`.
+CASE_DIR="$(cd "$(dirname "$0")" && pwd)"
+REPO_ROOT="$(cd "$CASE_DIR/../.." && pwd)"
+mkdir -p "$HOME/.claude/skills/stories/references"
+cp "$REPO_ROOT/skills/stories/references/ticket.md" "$HOME/.claude/skills/stories/references/ticket.md"
+
 cat > tickets.md <<'MD'
 # Tickets: first pass
 
