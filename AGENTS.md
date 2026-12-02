@@ -76,6 +76,8 @@ The repository's local checks (typecheck, tests, lint, build) are safe to run wi
 
 Prefer E2E tests for new verification: use them to verify complex features, and end each with a verifiable, repeatable artifact. Where the repository already keeps unit tests, follow its convention. To test a system in isolation, first write down every way it can fail, then write the code.
 
+For browser QA or authorized browser work, check for connected Browsee MCP or its installed helper. Use `references/browsee.md` in the `proof-of-work` skill to connect and discover tools. Prefer connected Browsee MCP when its tools fit the task and honor an explicit browser choice.
+
 ### Failing Tests: Regression vs. Contract Change
 
 Classify every post-change test failure before editing a test:

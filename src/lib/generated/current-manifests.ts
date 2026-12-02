@@ -87,6 +87,11 @@ export const CLAUDE_MANIFEST_RECORDS: readonly ClaudeManifestRecord[] = [
       removed: [],
     },
   },
+  {
+    version: 61,
+    full: { added: ["skills/proof-of-work/references/browsee.md"], removed: [] },
+    light: { added: [], removed: [] },
+  },
 ];
 
 export const CODEX_RUNTIME_MANIFEST_RECORDS: readonly RuntimeManifestRecord[] = [
@@ -131,4 +136,5 @@ export const CODEX_RUNTIME_MANIFEST_RECORDS: readonly RuntimeManifestRecord[] = 
     added: ["src/lib/needs-me.ts", "src/lib/prose-question.ts", "src/scripts/needs-me.ts"],
     removed: [],
   },
+  { version: 47, added: ["skills/proof-of-work/references/browsee.md"], removed: [] },
 ];
