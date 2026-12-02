@@ -1511,7 +1511,7 @@ function trackState(c: Command, ctx: ShellCtx, seg: ShellSegment): void {
     // rest of its chain does.
     if (ctx.after === "||") ctx.elseDirs = otherDirs([...ctx.elseDirs, ...before]);
     else if (ctx.after === "&&") ctx.chainDirs.push(...before);
-  } else trackAliases(c, ctx, 0);
+  } else trackAliases(c, ctx, 0, seg.clean);
 }
 
 // bash and zsh reject `$` in an alias name, so no command word is this key. It
@@ -1534,15 +1534,22 @@ function aliasNames(word: string, ctx: ShellCtx): string[] {
 // (`A=alias; $A p='...'`). A text is added to the ones NAME already has, never
 // put in their place, because the hook does not know which definition ran
 // last (`$X p=true`, `false && alias p=true`). An entry set in bash's
-// `BASH_ALIASES` or zsh's `aliases` table defines an alias too.
-function trackAliases(c: Command, ctx: ShellCtx, depth: number): void {
+// `BASH_ALIASES` or zsh's `aliases` table defines an alias too. `stage` is the
+// text `c` was parsed from, when there is one.
+function trackAliases(c: Command, ctx: ShellCtx, depth: number, stage?: string): void {
   const record = (name: string, text: string): void => {
     const texts = ctx.aliases.get(name);
     if (texts === null || texts?.includes(text)) return;
     const next = [...(texts ?? []), text];
     ctx.aliases.set(name, next.length > MAX_ADDED_READINGS ? null : next);
   };
-  const entry = c.typed.match(ALIAS_TABLE_RE);
+  // The parser keeps the last path segment of a command word, which cuts a
+  // table entry at any `/` in its value, so the entry is read from the stage.
+  const head =
+    stage !== undefined && /(?:BASH_ALIASES|aliases)\[/.test(stage)
+      ? (shellWords(stage).find((w) => !GROUP_KEYWORDS.has(w) && w !== "{") ?? c.typed)
+      : c.typed;
+  const entry = head.match(ALIAS_TABLE_RE);
   if (entry) {
     const [, key, append, text] = entry as [string, string, string, string];
     for (const name of aliasNames(key, ctx)) {
@@ -1560,7 +1567,9 @@ function trackAliases(c: Command, ctx: ShellCtx, depth: number): void {
     // bash and zsh take `eval -- script`.
     const script = (c.args[0] === "--" ? c.args.slice(1) : c.args).join(" ");
     for (const seg of scanShell(script).segments) {
-      for (const stage of splitPipes(seg.clean)) trackAliases(parseCommand(stage), ctx, depth + 1);
+      for (const stage of splitPipes(seg.clean)) {
+        trackAliases(parseCommand(stage), ctx, depth + 1, stage);
+      }
     }
   }
 }

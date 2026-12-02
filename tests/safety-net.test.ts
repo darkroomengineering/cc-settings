@@ -3409,6 +3409,10 @@ describe("TS safety-net — updates of main or master", () => {
       "BASH_ALIASES[p]='git push --force origin main'; p",
       "BASH_ALIASES[$N]='git push --force origin main'; p",
       "aliases[p]='git push --force origin main'; p",
+      // A `/` in the value does not hide the entry.
+      "aliases[p]='git push origin +HEAD:refs/heads/main'\np",
+      "BASH_ALIASES[p]='git push origin +HEAD:refs/heads/main'; p",
+      "if true; then aliases[p]='git push origin +HEAD:refs/heads/main'; fi; p",
       "alias p='git push origin'; BASH_ALIASES[p]+=' +HEAD:main'; p",
       // A name the hook cannot read may be any later command word.
       "alias $UNKNOWN='git push origin +HEAD:main'; ls",
