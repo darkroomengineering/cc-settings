@@ -89,6 +89,12 @@ describe("agents/tester.md", () => {
     expect(post?.hooks[0]?.command).toContain("browser-guard.ts");
   });
 
+  test("the description tells callers not to name the spawn, which would skip the hooks", async () => {
+    const md = await Bun.file(join(ROOT, "agents", "tester.md")).text();
+    const description = (parseFrontmatterStrict(md).data as { description: string }).description;
+    expect(description).toContain("without the Agent tool's `name`");
+  });
+
   test("a Stop hook forgets the run's tab records", async () => {
     const { hooks } = await testerFrontmatter();
     const stop = hooks.Stop.flatMap((group) => group.hooks);

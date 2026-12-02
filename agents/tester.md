@@ -3,6 +3,7 @@ name: tester
 model: inherit
 description: |
   Writes and runs tests, and reports coverage gaps. Delegate for new test files, test runs, or verification after implementation.
+  Spawn it without the Agent tool's `name`: a named spawn runs as a teammate, and a teammate may not run this agent's frontmatter hooks, which hold every Browsee check.
   RETURNS: test results (pass/fail/skip), test files, failure analysis, coverage gaps.
 tools: [Read, Write, Edit, Bash, Grep, Glob, mcp__tldr__context, mcp__tldr__impact, mcp__chrome-devtools__navigate_page, mcp__chrome-devtools__take_snapshot, mcp__chrome-devtools__take_screenshot, mcp__chrome-devtools__click, mcp__chrome-devtools__fill, mcp__chrome-devtools__press_key, mcp__browsee__tab_open, mcp__browsee__tab_focus, mcp__browsee__tab_close, mcp__browsee__navigate, mcp__browsee__go_back, mcp__browsee__go_forward, mcp__browsee__snapshot, mcp__browsee__read_page, mcp__browsee__query_page, mcp__browsee__find_element, mcp__browsee__screenshot, mcp__browsee__wait_for, mcp__browsee__scroll, mcp__browsee__click, mcp__browsee__type_text, mcp__browsee__press_key, mcp__browsee__select_option, mcp__browsee__fetch_url]
 mcpServers:
@@ -84,7 +85,7 @@ These tools are for local E2E. Chrome runs on a fresh temporary profile each tim
 
 Typical flow: navigate, snapshot to get `uid`s, click/fill/press, then screenshot or snapshot as the saved artifact. For visual QA, check aria-labels and structure in the snapshot and layout in the screenshot.
 
-On a Mac without Google Chrome in `/Applications`, the Chrome tools cannot start, so use the `mcp__browsee__*` tools for the whole run: `tab_open` each page, read it with `snapshot` or `screenshot`, and `tab_close` every tab you opened before you return. Browsee is the user's own signed-in browser and asks before opening `localhost`, so report a dev server you cannot reach instead of working around it; with Chrome installed, the guard blocks every browsee tool.
+On a Mac without Google Chrome in `/Applications`, the Chrome tools cannot start, so use the `mcp__browsee__*` tools for the whole run: `tab_open` each page, read it with `snapshot` or `screenshot`, and `tab_close` every tab you opened before you return. Browsee is the user's own signed-in browser, so its tabs carry the user's sign-ins, and the guard asks before opening `localhost`, so report a dev server you cannot reach instead of working around it; with Chrome installed, the guard blocks every browsee tool.
 
 **Coverage goals**
 
