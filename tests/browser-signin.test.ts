@@ -210,9 +210,9 @@ describe("browsee fallback", () => {
     expect(browseePath("darwin", "/Users/u", at("/Applications/browsee.app"))).toBe(
       "/Applications/browsee.app",
     );
-    expect(browseePath("darwin", "/Users/u", at("/Users/u/Applications/browsee.app"))).toBe(
-      "/Users/u/Applications/browsee.app",
-    );
+    // The home copy is built with the host's separator (backslashes on a Windows host).
+    const homeCopy = join("/Users/u", "Applications", "browsee.app");
+    expect(browseePath("darwin", "/Users/u", at(homeCopy))).toBe(homeCopy);
     expect(browseePath("darwin", "/Users/u", at())).toBeUndefined();
   });
 
@@ -255,6 +255,13 @@ describe("usesBrowsee", () => {
   });
 });
 
+/** Hold `profile` the way this platform's Chrome does: `lockfile` on Windows,
+ *  a `SingletonLock` symlink to `<hostname>-<pid>` elsewhere. */
+function holdProfile(profile: string): void {
+  if (process.platform === "win32") writeFileSync(join(profile, "lockfile"), "");
+  else symlinkSync(`${hostname()}-${process.pid}`, join(profile, "SingletonLock"));
+}
+
 describe("main", () => {
   let dir: string;
   let errors: string[];
@@ -275,7 +282,7 @@ describe("main", () => {
   test("on browsee it prints the hint before touching or checking the profile", async () => {
     const profile = join(dir, "profile");
     mkdirSync(profile);
-    symlinkSync(`${hostname()}-${process.pid}`, join(profile, "SingletonLock"));
+    holdProfile(profile);
     const code = await main(["https://example.com/a"], {
       usesBrowsee: () => true,
       chromePath: () => "/never/launched",
@@ -301,7 +308,7 @@ describe("main", () => {
   test("with Chrome, a held profile still refuses", async () => {
     const profile = join(dir, "profile");
     mkdirSync(profile);
-    symlinkSync(`${hostname()}-${process.pid}`, join(profile, "SingletonLock"));
+    holdProfile(profile);
     const code = await main(["https://example.com"], {
       usesBrowsee: () => false,
       chromePath: () => "/never/launched",
