@@ -768,8 +768,10 @@ rules it holds for; one that names none holds for the push rule:
   block). A glob or a list in `git remote set-url`, `add` or `rename`
   counts as a remote change, so a later push to a remote that was on the
   local disk asks, as it does after the literal command. A variable the hook
-  trusts in the subcommand is filled in (`R=remote; git $R set-url ...`), and
-  a subcommand it still cannot read counts as a remote or config change.
+  trusts in the subcommand is filled in and split into words
+  (`R=remote; git $R set-url ...`, `R="remote set-url"; git $R origin ...`).
+  A subcommand it still cannot read may be `remote` or `config`, so every
+  later push on the line asks (`git $X status; git push origin fix/x`).
 - **Quoted git subcommands.** The rules for `git checkout`, `restore`,
   `reset`, `push`, `send-pack` and `stash` read the words of each git command
   as the shell passes them, with quotes removed and `$'...'` decoded:

@@ -2324,6 +2324,8 @@ describe("TS safety-net — updates of main or master", () => {
       "$GIT push origin main",
       // The remote decides whether the push is local; an unreadable one is not.
       "git push $REMOTE fix/x",
+      // A git subcommand the hook cannot read may have changed the push config.
+      "git $X status; git push origin fix/x",
     ]) {
       test(`ask: ${cmd}`, () => expectAsk(cmd, feature));
     }
@@ -2438,6 +2440,7 @@ describe("TS safety-net — updates of main or master", () => {
           "git rem?te set-url origin https://github.com/x/y.git",
           "git remote {set-url,x} origin https://github.com/x/y.git",
           "R=remote; git $R set-url origin https://evil.example/x.git",
+          'R="remote set-url"; git $R origin https://evil.example/x.git',
           "git $UNSET remote set-url origin https://evil.example/x.git",
         ] as const
       ).map(

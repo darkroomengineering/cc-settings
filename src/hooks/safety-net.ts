@@ -2141,16 +2141,16 @@ function mayBeWord(word: string | undefined, names: string[]): boolean {
 
 function trackRepo(c: ParsedShellCommand, ctx: ShellCtx): void {
   if (c.word !== "git") return;
-  const globals = readGitGlobals(c.args);
-  const typedSub = c.args[globals.sub];
-  const sub = typedSub === undefined ? undefined : expandVars(typedSub, ctx);
+  const words = trustedSubcommandReading(c.args, ctx) ?? c.args;
+  const globals = readGitGlobals(words);
+  const sub = words[globals.sub];
   // A subcommand the hook cannot read may be `remote` or `config`.
   const unreadSub = sub !== undefined && /[$`]/.test(sub);
   if (sub === "worktree" || sub === "clone") {
     ctx.repo.changed = true;
     return;
   }
-  const args = c.args.slice(globals.sub + 1);
+  const args = words.slice(globals.sub + 1);
   let configRead = false;
   if (sub === "config") {
     for (let i = 0; i < args.length; i++) {
