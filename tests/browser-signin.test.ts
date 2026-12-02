@@ -6,6 +6,8 @@ import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  browseeHint,
+  browseePath,
   chromeArgs,
   chromePath,
   parseArgs,
@@ -194,5 +196,34 @@ describe("chromeArgs", () => {
     expect(args).toContain("--no-first-run");
     expect(args.at(-1)).toBe("https://example.com/login");
     expect(args.filter((a) => a.startsWith("--user-data-dir="))).toHaveLength(1);
+  });
+});
+
+describe("browsee fallback", () => {
+  test("darwin finds browsee in /Applications, then ~/Applications", () => {
+    const at =
+      (...paths: string[]) =>
+      (p: string) =>
+        paths.includes(p);
+    expect(browseePath("darwin", "/Users/u", at("/Applications/browsee.app"))).toBe(
+      "/Applications/browsee.app",
+    );
+    expect(browseePath("darwin", "/Users/u", at("/Users/u/Applications/browsee.app"))).toBe(
+      "/Users/u/Applications/browsee.app",
+    );
+    expect(browseePath("darwin", "/Users/u", at())).toBeUndefined();
+  });
+
+  test("only macOS has the fallback", () => {
+    for (const platform of ["linux", "win32"] as const) {
+      expect(browseePath(platform, "/home/u", () => true)).toBeUndefined();
+    }
+  });
+
+  test("the hint names the URL and says to sign in inside browsee", () => {
+    const hint = browseeHint("https://search.google.com/search-console");
+    expect(hint).toContain("https://search.google.com/search-console");
+    expect(hint).toContain("inside browsee");
+    expect(hint).toContain("Google Chrome not found");
   });
 });

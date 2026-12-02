@@ -114,6 +114,26 @@ export function chromePath(
   return undefined;
 }
 
+/** The browsee app on macOS, where the browser agent falls back to it when
+ *  Chrome is missing. */
+export function browseePath(
+  platform: NodeJS.Platform = process.platform,
+  home: string = homedir(),
+  exists: (path: string) => boolean = existsSync,
+): string | undefined {
+  if (platform !== "darwin") return undefined;
+  return ["/Applications/browsee.app", join(home, "Applications", "browsee.app")].find(exists);
+}
+
+/** Browsee uses the user's own profile, so there is nothing to open here. */
+export function browseeHint(url: string): string {
+  return [
+    "Google Chrome not found, so the browser agent uses browsee on this Mac.",
+    `Sign in to ${url} inside browsee yourself, then rerun the agent.`,
+    "Browsee runs on your own signed-in profile, not a separate agent profile.",
+  ].join("\n");
+}
+
 /** The keychain and password-store flags must match Puppeteer's defaults
  *  (`chromeArguments` in chrome-devtools-mcp@1.11.0 build/src/third_party/index.js:78425),
  *  or cookies saved here are encrypted with a key the agent's Chrome cannot
@@ -154,7 +174,11 @@ async function main(argv: readonly string[]): Promise<number> {
 
   const chrome = chromePath();
   if (!chrome) {
-    console.error("Google Chrome not found. Install it, or set CHROME_PATH to its executable.");
+    console.error(
+      browseePath()
+        ? browseeHint(parsed.url)
+        : "Google Chrome not found. Install it, or set CHROME_PATH to its executable.",
+    );
     return 1;
   }
 
