@@ -3320,6 +3320,10 @@ describe("TS safety-net — updates of main or master", () => {
       "git c(o|x)mmit --no-verify -m x",
       "/bin/r(m) -rf ~",
       "bash -c 'git pu(s)h --force origin main'",
+      // Each alternative is read in its own place, not only the first.
+      "git (x|push) --force origin main",
+      "git c(x|o)mmit --no-verify -m y",
+      "git (x|stash) clear",
     ]) {
       test(`block: ${cmd}`, () => expectBlock(cmd, feature));
     }
@@ -3327,6 +3331,9 @@ describe("TS safety-net — updates of main or master", () => {
       "git (push|x) origin main",
       // A group longer than the hook reads is not read.
       `git pu(s|${"x".repeat(300)})h --force origin main`,
+      // Past 16 alternatives, or 16 combinations, the rest are not read.
+      `git (${Array.from({ length: 16 }, (_, i) => `x${i}`).join("|")}|push) --force origin main`,
+      "git (a|b|c|d|pu)sh x(1|2|3|4|5) origin +HEAD:main",
     ]) {
       test(`ask: ${cmd.slice(0, 60)}`, () => expectAsk(cmd, feature));
     }

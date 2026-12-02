@@ -3753,9 +3753,8 @@ function invalidateCheckoutBranches(ctx: ShellCtx): void {
 function analyzeShell(cmd: string, depth: number, inherited: ShellCtx): void {
   const scan = scanShell(cmd);
   for (const reading of scan.readings ?? [scan]) analyzeReading(cmd, reading, depth, inherited);
-  // Each rewrite removes a `(`, so the recursion ends.
-  const globbed = zshGroupsAsBraces(cmd);
-  if (globbed !== null) analyzeShell(globbed, depth, inherited);
+  // Each reading has fewer `(` than the line, so the recursion ends.
+  for (const globbed of zshGroupReadings(cmd)) analyzeShell(globbed, depth, inherited);
 }
 
 function analyzeReading(cmd: string, scan: ShellScan, depth: number, inherited: ShellCtx): void {
@@ -3871,20 +3870,23 @@ const GROUP_BODY_RE = /[\s;&<>'"`\\$]/;
 
 // zsh reads a `(` inside or after an argument word as a glob group:
 // `git (push|x)`, `git pu(s)h` and `git pu?h(N)` run push beside a file named
-// `push`, where bash sees a syntax error and the scanner a subshell. This is
-// the line with each such group written as the brace list the hook already
-// reads: `(a|b)` as `{a,b}`, a group that ends its word as `{,X}` (it may be a
-// glob qualifier, which drops out), and any other group as its text. Null when
-// the line holds no such group. A group holding whitespace, a quote, a `$` or
-// an operator is left as typed, and so is `$(`, `<(`, `=(` and `()`.
-function zshGroupsAsBraces(cmd: string): string | null {
-  let out = "";
-  let changed = false;
+// `push`, where bash sees a syntax error and the scanner a subshell. These are
+// the line with each such group replaced by one text it may match, once for
+// each combination: `(a|b)` as `a` and as `b`, a group that ends its word also
+// as nothing (it may be a glob qualifier, which drops out), and any other group
+// as its text. Empty when the line holds no such group. Past
+// MAX_ADDED_READINGS combinations the rest are not read and the command asks.
+// A group holding whitespace, a quote, a `$` or an operator is not read, and
+// neither is `$(`, `<(`, `=(` or `()`.
+function zshGroupReadings(cmd: string): string[] {
+  // The line in order: literal text, and the texts each group may match.
+  const pieces: Array<string | string[]> = [];
+  let text = "";
   let spanEnd = -1;
   for (let i = 0; i < cmd.length; ) {
     const ch = cmd[i] as string;
     if (ch === "\\") {
-      out += cmd.slice(i, i + 2);
+      text += cmd.slice(i, i + 2);
       i += 2;
       continue;
     }
@@ -3893,22 +3895,35 @@ function zshGroupsAsBraces(cmd: string): string | null {
       if (ch === "'" && cmd[i - 1] !== "$") j = cmd.indexOf("'", j);
       else while (j < cmd.length && cmd[j] !== ch) j += cmd[j] === "\\" ? 2 : 1;
       const end = j < 0 || j >= cmd.length ? cmd.length : j + 1;
-      out += cmd.slice(i, end);
+      text += cmd.slice(i, end);
       i = end;
       continue;
     }
     const span = ch === "(" && (spanEnd === i || groupMayGlob(cmd, i)) ? groupSpan(cmd, i) : -1;
-    if (span < 0) {
-      out += ch;
+    const next = cmd[span] ?? "";
+    const texts =
+      span < 0 ? null : groupTexts(cmd.slice(i, span), next === "" || /[\s;&|<>)]/.test(next));
+    if (texts === null) {
+      text += ch;
       i++;
       continue;
     }
-    const next = cmd[span] ?? "";
-    out += groupAsBraces(cmd.slice(i, span), next === "" || /[\s;&|<>)]/.test(next));
-    changed = true;
+    pieces.push(text, texts);
+    text = "";
     i = spanEnd = span;
   }
-  return changed ? out : null;
+  if (pieces.length === 0) return [];
+  pieces.push(text);
+  let readings = [""];
+  for (const piece of pieces) {
+    const options = typeof piece === "string" ? [piece] : piece;
+    readings = readings.flatMap((reading) => options.map((option) => reading + option));
+    if (readings.length > MAX_ADDED_READINGS) {
+      pendingAsks.push(UNREAD_COMMAND_ASK);
+      readings = readings.slice(0, MAX_ADDED_READINGS);
+    }
+  }
+  return readings;
 }
 
 // Whether the `(` at `at` sits in an argument word, where zsh reads it as a glob.
@@ -3943,27 +3958,33 @@ function groupSpan(cmd: string, at: number): number {
   return -1;
 }
 
-// One group, nested groups included, as a brace list. `last`: the group ends
-// its word.
-function groupAsBraces(group: string, last: boolean): string {
-  const alternatives: string[][] = [];
-  const before: string[] = [];
-  let cur = "";
+// The texts one group may match, nested groups included; null past
+// MAX_ADDED_READINGS, which asks. `last`: the group ends its word.
+function groupTexts(group: string, last: boolean): string[] | null {
+  // For each open group: the texts in front of it, and its finished alternatives.
+  const open: Array<{ before: string[]; done: string[] }> = [];
+  let cur = [""];
   for (let k = 0; k < group.length; k++) {
     const ch = group[k] as string;
+    const frame = open.at(-1);
     if (ch === "(") {
-      before.push(cur);
-      alternatives.push([]);
-      cur = "";
-    } else if (ch === "|" && alternatives.length > 0) {
-      alternatives.at(-1)?.push(cur);
-      cur = "";
-    } else if (ch === ")" && alternatives.length > 0) {
-      const parts = [...(alternatives.pop() ?? []), cur];
+      open.push({ before: cur, done: [] });
+      cur = [""];
+    } else if (ch === "|" && frame) {
+      frame.done.push(...cur);
+      cur = [""];
+    } else if (ch === ")" && frame) {
+      open.pop();
       const ends = k === group.length - 1 ? last : /[|)]/.test(group[k + 1] ?? "");
-      const list = parts.length > 1 ? parts : ends ? ["", cur] : null;
-      cur = (before.pop() ?? "") + (list ? `{${list.join(",")}}` : cur);
-    } else cur += ch;
+      const choices = [
+        ...new Set([...(frame.done.length === 0 && ends ? [""] : []), ...frame.done, ...cur]),
+      ];
+      cur = frame.before.flatMap((head) => choices.map((choice) => head + choice));
+    } else cur = cur.map((head) => head + ch);
+    if (cur.length > MAX_ADDED_READINGS) {
+      pendingAsks.push(UNREAD_COMMAND_ASK);
+      return null;
+    }
   }
   return cur;
 }
