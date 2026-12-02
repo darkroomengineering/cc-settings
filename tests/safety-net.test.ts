@@ -518,6 +518,13 @@ describe("TS safety-net — a git subcommand is read without its quotes", () => 
     "S=stash; git $S clear",
     // bash reads `$"..."` as the quoted text.
     'git $"stash" clear',
+    // A quote or backslash ends a variable name: `$S'ash'` is `$S` then `ash`.
+    'S=st; git "$S"ash clear',
+    "S=st; git $S'ash' clear",
+    "S=st; git $S\\ash clear",
+    'S=st; git $S""ash clear',
+    'E=; git st"$E"ash clear',
+    'X=st; git {-P,-p} "$X"a?h clear',
   ]) {
     test(`block: ${cmd}`, () => expectBlock(cmd));
   }

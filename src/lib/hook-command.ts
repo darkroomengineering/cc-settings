@@ -724,10 +724,28 @@ export function shellWords(stage: string): string[] {
   const words: string[] = [];
   let cur = "";
   let active = false; // a word is in progress (an empty quoted word counts)
+  // Where in `cur` a `$` the shell expands sits, and whether a quote or a
+  // backslash has come since the last character. The quotes are removed, so
+  // a name they ended (`$S'ash'`, `"$S"ash`) is braced to keep it apart from
+  // the text after it: `${S}ash`, not the variable `Sash`.
+  let live = -1;
+  let cut = false;
+  const add = (s: string, expands = false): void => {
+    if (cut && /^\w/.test(s)) {
+      const name = /\$([A-Za-z_]\w*)$/.exec(cur);
+      if (name && name.index === live) cur = `${cur.slice(0, live)}\${${name[1]}}`;
+    }
+    if (s) cut = false;
+    if (expands) live = cur.length;
+    cur += s;
+    active = true;
+  };
   const push = (): void => {
     if (active) words.push(cur);
     cur = "";
     active = false;
+    live = -1;
+    cut = false;
   };
   for (let i = 0; i < text.length; i++) {
     const ch = text[i] as string;
@@ -736,30 +754,33 @@ export function shellWords(stage: string): string[] {
     } else if (ch === "#" && !active) {
       break; // a comment: the rest of the line is not part of the command
     } else if (ch === "\\") {
-      cur += text[i + 1] ?? "";
-      active = true;
+      cut = true;
+      add(text[i + 1] ?? "");
       i++;
     } else if (ch === "$" && text[i + 1] === "'") {
       let j = i + 2;
       while (j < text.length && text[j] !== "'") j += text[j] === "\\" ? 2 : 1;
-      cur += decodeAnsiC(text.slice(i + 2, j));
-      active = true;
+      cut = true;
+      add(decodeAnsiC(text.slice(i + 2, j)));
       i = j;
     } else if (ch === "'") {
       const end = text.indexOf("'", i + 1);
-      cur += text.slice(i + 1, end < 0 ? text.length : end);
-      active = true;
+      cut = true;
+      add(text.slice(i + 1, end < 0 ? text.length : end));
       i = end < 0 ? text.length : end;
     } else if (ch === '"' || (ch === "$" && text[i + 1] === '"')) {
       // `$"..."` is a locale-translated string, which reads as its text.
       if (ch === "$") i++;
       active = true;
+      cut = true;
       i++;
       while (i < text.length && text[i] !== '"') {
-        if (text[i] === "\\" && /["\\$`]/.test(text[i + 1] ?? "")) i++;
-        cur += text[i] ?? "";
+        const escaped = text[i] === "\\" && /["\\$`]/.test(text[i + 1] ?? "");
+        if (escaped) i++;
+        add(text[i] ?? "", !escaped && text[i] === "$");
         i++;
       }
+      cut = true;
     } else if (ch === "<" || ch === ">") {
       // A leading fd (`2>`) or `&` (`&>`) belongs to the operator.
       const prefix = /^(?:\d+|&)$/.test(cur) ? cur : "";
@@ -773,8 +794,7 @@ export function shellWords(stage: string): string[] {
       words.push(`${OP}${prefix}${op}`);
       i += op.length - 1;
     } else {
-      cur += ch;
-      active = true;
+      add(ch, ch === "$");
     }
   }
   push();
