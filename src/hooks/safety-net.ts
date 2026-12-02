@@ -1580,14 +1580,27 @@ function trackState(c: Command, ctx: ShellCtx, seg: ShellSegment): void {
     // rest of its chain does.
     if (ctx.after === "||") ctx.elseDirs = otherDirs([...ctx.elseDirs, ...before]);
     else if (ctx.after === "&&") ctx.chainDirs.push(...before);
-  } else trackAliases(c, ctx, 0, seg.clean);
+  }
+  // Any command may write an alias table entry (`read`, `${T[k]:=v}`).
+  trackAliases(c, ctx, 0, seg.clean);
 }
 
 // bash and zsh reject `$` in an alias name, so no command word is this key. It
 // holds the texts of aliases whose name the hook cannot read: any command word
 // may run them.
 const ANY_ALIAS = "$";
-const ALIAS_TABLE_RE = /^(?:BASH_ALIASES|aliases)\[(.*?)\](\+?)=(.*)$/s;
+// An alias text the hook cannot read (`read 'BASH_ALIASES[p]'`): running the
+// name asks. No command line the hook reads as text holds a NUL.
+const UNREAD_ALIAS = "\0";
+// bash's alias table, and zsh's tables of aliases, global aliases and functions:
+// an entry in any of them runs its text when its name is the command word.
+const ALIAS_TABLE = "(?:BASH_ALIASES|g?aliases|functions)";
+const ALIAS_TABLE_RE = new RegExp(`^${ALIAS_TABLE}\\[(.*?)\\](\\+?)=(.*)$`, "s");
+const ALIAS_STAGE_RE = new RegExp(`${ALIAS_TABLE}\\[`);
+const ALIAS_TARGET_RE = new RegExp(`^${ALIAS_TABLE}\\[(.*)\\]$`, "s");
+// `${BASH_ALIASES[p]:=TEXT}` sets the entry when it is unset.
+const ALIAS_DEFAULT_RE = new RegExp(`\\$\\{${ALIAS_TABLE}\\[([^\\]]*)\\]:{0,2}=([^}]*)\\}`, "g");
+const DECLARE_BUILTINS = new Set(["declare", "typeset", "local", "readonly"]);
 
 // The names an alias name word may give: each word a `{a,b}` list in it makes,
 // with its variables filled in, or ANY_ALIAS when one cannot be read. A value
@@ -1617,9 +1630,12 @@ function aliasDefinitions(arg: string): Array<[string, string]> {
 // argument of a command word the hook cannot read, which may be `alias`
 // (`A=alias; $A p='...'`). A text is added to the ones NAME already has, never
 // put in their place, because the hook does not know which definition ran
-// last (`$X p=true`, `false && alias p=true`). An entry set in bash's
-// `BASH_ALIASES` or zsh's `aliases` table defines an alias too. `stage` is the
-// text `c` was parsed from, when there is one.
+// last (`$X p=true`, `false && alias p=true`). An entry set in an alias table
+// (ALIAS_TABLE) defines an alias too, whether assigned, declared
+// (`declare 'BASH_ALIASES[p]=...'`) or set as a default
+// (`${BASH_ALIASES[p]:=...}`); one written by `read` or `printf -v` gets a text
+// the hook cannot read. `stage` is the text `c` was parsed from, when there is
+// one.
 function trackAliases(c: Command, ctx: ShellCtx, depth: number, stage?: string): void {
   const record = (name: string, text: string): void => {
     const texts = ctx.aliases.get(name);
@@ -1627,19 +1643,43 @@ function trackAliases(c: Command, ctx: ShellCtx, depth: number, stage?: string):
     const next = [...(texts ?? []), text];
     ctx.aliases.set(name, next.length > MAX_ADDED_READINGS ? null : next);
   };
+  const recordEntry = (key: string, text: string, append: boolean): void => {
+    for (const name of aliasNames(key, ctx)) {
+      // `+=` appends to the text the name has.
+      const before = append ? [...(ctx.aliases.get(name) ?? []), ""] : [""];
+      for (const start of before) record(name, start === UNREAD_ALIAS ? start : start + text);
+    }
+  };
+  for (const [, key, text] of (stage ?? [c.typed, ...c.args].join(" ")).matchAll(
+    ALIAS_DEFAULT_RE,
+  )) {
+    recordEntry(key as string, (text as string).replace(/["']/g, ""), false);
+  }
   // The parser keeps the last path segment of a command word, which cuts a
   // table entry at any `/` in its value, so the entry is read from the stage.
   const head =
-    stage !== undefined && /(?:BASH_ALIASES|aliases)\[/.test(stage)
+    stage !== undefined && ALIAS_STAGE_RE.test(stage)
       ? (shellWords(stage).find((w) => !COMMAND_KEYWORDS.has(w)) ?? c.typed)
       : c.typed;
   const entry = head.match(ALIAS_TABLE_RE);
   if (entry) {
     const [, key, append, text] = entry as [string, string, string, string];
-    for (const name of aliasNames(key, ctx)) {
-      // `+=` appends to the text the name has.
-      const before = append ? [...(ctx.aliases.get(name) ?? []), ""] : [""];
-      for (const start of before) record(name, start + text);
+    recordEntry(key, text, append === "+");
+  } else if (DECLARE_BUILTINS.has(c.typed)) {
+    for (const t of c.args) {
+      const declared = t.match(ALIAS_TABLE_RE);
+      if (declared) recordEntry(declared[1] as string, declared[3] as string, declared[2] === "+");
+    }
+  } else if (c.typed === "read" || c.typed === "printf") {
+    const targets =
+      c.typed === "read"
+        ? c.args
+        : c.args.flatMap((t, i) =>
+            t === "-v" ? [c.args[i + 1] ?? ""] : t.startsWith("-v") ? [t.slice(2)] : [],
+          );
+    for (const t of targets) {
+      const key = t.match(ALIAS_TARGET_RE)?.[1];
+      if (key !== undefined) for (const name of aliasNames(key, ctx)) record(name, UNREAD_ALIAS);
     }
   } else if (c.typed === "alias" || /[$`]/.test(c.typed)) {
     for (const t of c.args) {
@@ -3739,6 +3779,10 @@ function unwrapShellStage(
     block(`alias ${c.typed} has too many definitions to analyze`, c.word);
   }
   for (const alias of [...(named ?? []), ...(unnamed ?? [])]) {
+    if (alias === UNREAD_ALIAS) {
+      pendingAsks.push(UNREAD_COMMAND_ASK);
+      continue;
+    }
     // The script quotes each argument, which hides a flag from the rules that
     // read text (`alias r=rm`, then `r -rf ~`).
     checkSegmentText([alias, ...c.args].join(" "), seg);

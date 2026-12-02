@@ -3640,6 +3640,46 @@ describe("TS safety-net — updates of main or master", () => {
     }
   });
 
+  describe("aliases and functions set through other table writers", () => {
+    const feature = repo("fix/x");
+    for (const cmd of [
+      "galiases[p]='git push --force origin main'\np",
+      "functions[p]='rm -rf ~'\np",
+      "declare 'BASH_ALIASES[p]=git push --force origin main'\np",
+      "typeset -g 'aliases[p]=rm -rf ~'\np",
+      'local "BASH_ALIASES[p]=git push --force origin main"; p',
+      // biome-ignore lint/suspicious/noTemplateCurlyInString: a shell expansion
+      ': "${BASH_ALIASES[p]:=git push --force origin main}"\np',
+      // biome-ignore lint/suspicious/noTemplateCurlyInString: a shell expansion
+      "echo ${aliases[p]=rm -rf ~}\np",
+    ]) {
+      test(`block: ${JSON.stringify(cmd)}`, () => expectBlock(cmd, feature));
+    }
+    // The value a `read` or a `printf -v` writes is not read: running the
+    // name asks.
+    for (const cmd of [
+      "printf -v 'BASH_ALIASES[p]' %s 'git push --force origin main'\np",
+      "printf -v'BASH_ALIASES[p]' %s 'git push --force origin main'\np",
+      "read 'BASH_ALIASES[p]' <<< 'git push --force origin main'\np",
+      "read -r 'aliases[p]' < cmd.txt\np",
+      'read "BASH_ALIASES[$N]" <<< x\nls',
+    ]) {
+      test(`ask: ${JSON.stringify(cmd)}`, () => expectAsk(cmd, feature));
+    }
+    for (const cmd of [
+      "declare -a arr=(a b)",
+      "declare 'BASH_ALIASES[ll]=ls -la'\nll",
+      "functions[ll]='ls -la'\nll",
+      "printf -v 'BASH_ALIASES[p]' %s x\nls",
+      "printf -v x %s y\nls",
+      "read -r line <<< 'x'\nls",
+      // biome-ignore lint/suspicious/noTemplateCurlyInString: a shell expansion
+      ': "${X:=git push --force origin main}"',
+    ]) {
+      test(`allow: ${JSON.stringify(cmd)}`, () => expectAllow(cmd, feature));
+    }
+  });
+
   describe("xargs input the hook cannot read", () => {
     const feature = repo("fix/x");
     for (const cmd of [

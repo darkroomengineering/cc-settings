@@ -717,9 +717,14 @@ rules it holds for; one that names none holds for the push rule:
   one that another form of the command word defines (`{alias,p='...'}`,
   `=alias p='...'`) and each `NAME=TEXT` argument of a command word the
   hook cannot read, which may be `alias` (`A=alias; $A p='...'`). An entry
-  set in bash's `BASH_ALIASES` table or zsh's `aliases` table is an alias
-  too (`BASH_ALIASES[p]='...'`, `aliases[p]='...'`), and `+=` on an entry
-  appends to each text it has. A name is read as the shell builds it: each
+  set in bash's `BASH_ALIASES` table or zsh's `aliases`, `galiases` or
+  `functions` table is an alias too (`BASH_ALIASES[p]='...'`,
+  `functions[p]='rm -rf ~'`), whether it is assigned, declared
+  (`declare`, `typeset`, `local` or `readonly 'BASH_ALIASES[p]=...'`) or set
+  as a default (`: "${BASH_ALIASES[p]:=...}"`), and `+=` on an entry
+  appends to each text it has. An entry that `read` or `printf -v` writes
+  holds a text the hook does not read, so running its name asks. A name is
+  read as the shell builds it: each
   word a brace list makes (`alias {p,q}='...'`) with its variables filled
   in (`N=p; alias $N='...'`). A list that opens before the first `=` is
   expanded across it, so `alias {p=x,q='...'}` defines q. A name the hook
@@ -995,8 +1000,10 @@ Known limits, open for a follow-up:
   but `git ${S:-stash} clear` and `git ${C:-commit} -n -m x` pass. In other
   arguments it is not read either: `rm ${F:--rf} ~` passes, and
   `git push ${F:---force} origin main` asks instead of blocking.
-- A zsh global alias (`alias -g`), which expands outside command position, is
-  read as an ordinary alias. An alias defined in a shell startup file is not
+- A zsh global alias (`alias -g`, `galiases[p]=...`), which expands outside
+  command position, is read as an ordinary alias: `rm F` after
+  `galiases[F]='-rf ~'` passes. zsh's suffix aliases are not read:
+  `saliases[sh]='rm -rf ~;'` followed by `x.sh` passes. An alias defined in a shell startup file is not
   seen, nor is one defined by text the hook cannot read: an `eval` of a
   substitution or a variable (`eval "$(cat aliases.sh)"`), or a sourced
   file. A whole-table assignment (`BASH_ALIASES=([p]='...')`,
