@@ -757,7 +757,9 @@ rules it holds for; one that names none holds for the push rule:
   the subcommand position, and asks in an option word. Past 16 expansions
   the rest is not read and the command asks. A glob in the subcommand word
   as typed is matched after variables and substitutions are filled in, as
-  bash does (`S=st; git ${S}a?h clear` blocks). The same holds when git
+  bash does (`S=st; git ${S}a?h clear` blocks), and so is one a list moves
+  into the subcommand position, with a variable the hook trusts filled in
+  (`X=st; git {-P,-p} ${X}a?h clear` blocks). The same holds when git
   comes from a variable the hook trusts, with that variable's environment
   and directory (`G='env HUSKY=0 git'; $G co?mit -m x` blocks). A word with
   whitespace, a quote or a backslash stays one word in the text the rules
@@ -765,7 +767,19 @@ rules it holds for; one that names none holds for the push rule:
   `git --exec-path="/x y" -P{,} stash clear` and `/bin/r? -rf "x'" ~`
   block). A glob or a list in `git remote set-url`, `add` or `rename`
   counts as a remote change, so a later push to a remote that was on the
-  local disk asks, as it does after the literal command.
+  local disk asks, as it does after the literal command. A variable the hook
+  trusts in the subcommand is filled in (`R=remote; git $R set-url ...`), and
+  a subcommand it still cannot read counts as a remote or config change.
+- **Quoted git subcommands.** The rules for `git checkout`, `restore`,
+  `reset`, `push`, `send-pack` and `stash` read the words of each git command
+  as the shell passes them, with quotes removed and `$'...'` decoded:
+  `git "stash" clear`, `git st''ash clear`, `git $'st\x61sh' clear`,
+  `git "reset" --merge`, `git "checkout" -- .` and
+  `git "push" --force origin feature` block. A variable the hook trusts in
+  the subcommand is filled in (`S=stash; git $S clear` blocks). The same
+  rules also read the text after every `git` word on the line, which reaches
+  git behind a command the parser does not unwrap; that reading sees the
+  quotes.
 - **zsh glob groups.** zsh reads a `(` inside or after an argument word as a
   glob group, where bash sees a syntax error and the scanner a subshell. The
   line is read once more for each text the groups may match, one
@@ -913,9 +927,11 @@ Known limits, open for a follow-up:
 - A forced push without a refspec inside `git submodule foreach` asks and
   cannot block, even when a submodule is on main: the hook does not read each
   submodule's branch, remotes or git config.
-- A git subcommand that is not literal text is read by the push rule and the
-  git hook rule only: `git $P --force origin fix/x` and `git $S clear` pass
-  the rules that read the command as text. It is not guessed when the command
+- A git subcommand the hook cannot read (a variable it does not trust, a
+  substitution) is guessed by the push rule and the git hook rule only:
+  `git $P --force origin fix/x` and `git $S clear` pass the checkout,
+  restore, reset, force-push and stash rules when nothing on the line sets
+  `$P` or `$S`. It is not guessed when the command
   word is not literal either (`$G $P origin +HEAD:main`). `git $C -n -m x`
   passes when nothing on the line says `$C` is `commit`.
 - A glob in a command word is matched against `git` and `rm` only:
@@ -932,14 +948,9 @@ Known limits, open for a follow-up:
   every such word as git would ask or block on `$MV r* old/`. The
   AI-attribution check matches `git commit` in the raw text only, so a
   commit spelled `git c?mmit` or `git -C . commit` passes it.
-- A quoted git subcommand passes the rules that read the command as text,
-  which see the quotes: `git "stash" clear`, `git st''ash clear`,
-  `git $'st\x61sh' clear`, `git "reset" --merge` and `git "checkout" -- .`.
-- A `git remote` change counts only when `remote` is typed:
-  `R=remote; git $R set-url origin /other/repo` is not seen as one, so a
-  later push to a remote that was on the local disk is still not checked.
-- A variable in a git subcommand is filled in only where the word sits before
-  brace lists are expanded: `X=st; git {-P,-p} ${X}a?h clear` passes.
+- A quoted git subcommand behind a command the parser does not unwrap passes
+  the checkout, restore, reset, force-push and stash rules, which read that
+  text with its quotes: `script -q /dev/null git "stash" clear`.
 - ksh-style glob groups (`@(push|x)`, `!(x)`, under bash's `extglob` or
   zsh's `KSH_GLOB`) and zsh's `EXTENDED_GLOB` operators (`#`, `~`, `^`) are
   not read: `git @(push|x) --force origin main` passes. Both are off by
