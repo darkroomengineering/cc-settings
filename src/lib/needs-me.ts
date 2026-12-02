@@ -318,7 +318,10 @@ export async function writePrCount(cwd: string, open: number | null, now = Date.
 /** Create the claim file exclusively. A claim older than PR_CLAIM_STALE_MS is
  *  moved aside first. Rename moves whatever file is there now, which can be a
  *  fresh claim another process created after this one judged the old one
- *  stale; the inode check catches that and links the fresh claim back. */
+ *  stale; the inode check catches that and links the fresh claim back. The
+ *  old file stays on disk until the new claim exists, so the filesystem cannot
+ *  hand the new claim the old inode number, and inodes compare as bigint
+ *  because a Windows file ID does not fit a double. */
 export async function claimPrRefresh(cwd: string, now = Date.now()): Promise<boolean> {
   const path = prClaimPath(cwd);
   await mkdir(dirname(path), { recursive: true });
@@ -332,17 +335,20 @@ export async function claimPrRefresh(cwd: string, now = Date.now()): Promise<boo
     if ((error as NodeJS.ErrnoException).code !== "EEXIST") return false;
   }
   try {
-    const seen = await stat(path);
-    if (now - seen.mtimeMs <= PR_CLAIM_STALE_MS) return false;
+    const seen = await stat(path, { bigint: true });
+    if (now - Number(seen.mtimeMs) <= PR_CLAIM_STALE_MS) return false;
     const aside = `${path}.${process.pid}-${Math.random().toString(36).slice(2)}.stale`;
     await rename(path, aside);
-    if ((await stat(aside)).ino !== seen.ino) {
+    if ((await stat(aside, { bigint: true })).ino !== seen.ino) {
       await link(aside, path).catch(() => {});
       await unlink(aside).catch(() => {});
       return false;
     }
-    await unlink(aside).catch(() => {});
-    return await create();
+    try {
+      return await create();
+    } finally {
+      await unlink(aside).catch(() => {});
+    }
   } catch {
     return false;
   }
