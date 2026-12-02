@@ -3680,6 +3680,25 @@ describe("TS safety-net — updates of main or master", () => {
     }
   });
 
+  describe("an alias named like a wrapper command", () => {
+    const feature = repo("fix/x");
+    for (const cmd of [
+      "alias sudo='rm -rf ~;'\nsudo ls",
+      "alias nohup='git push --force origin main;'\nX=1 nohup ls",
+      "alias env='rm -rf ~;'\nenv -i ls",
+    ]) {
+      test(`block: ${JSON.stringify(cmd)}`, () => expectBlock(cmd, feature));
+    }
+    for (const cmd of [
+      // The shell does not expand an alias again inside its own text.
+      "alias sudo='sudo '\nsudo ls",
+      "alias sudo='sudo -E'\nsudo ls",
+      "alias nohup='nohup nice'\nnohup ls",
+    ]) {
+      test(`allow: ${JSON.stringify(cmd)}`, () => expectAllow(cmd, feature));
+    }
+  });
+
   describe("xargs input the hook cannot read", () => {
     const feature = repo("fix/x");
     for (const cmd of [

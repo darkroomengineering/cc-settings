@@ -993,6 +993,7 @@ function reparse(words: string[], c: Command): Command {
     word: again.word,
     typed: again.typed,
     args: again.args,
+    lead: again.lead,
     env: { ...c.env, ...again.env },
     viaXargs: c.viaXargs || again.viaXargs,
     xargsReshapes: c.xargsReshapes || again.xargsReshapes,
@@ -3861,6 +3862,12 @@ function analyzeSegment(
   stages.forEach((typed, i) => {
     if (i > 0) invalidateCheckoutBranches(ctx);
     const forms = stageForms(typed, ctx, seg);
+    // The shell looks the first word up as an alias before a wrapper in it
+    // runs (`alias sudo='rm -rf ~;'`, then `sudo ls`).
+    const [lead, ...leadArgs] = typed.lead;
+    if (lead !== undefined && lead !== typed.typed && ctx.aliases.has(lead)) {
+      forms.push({ ...typed, word: lead.toLowerCase(), typed: lead, args: leadArgs });
+    }
     const dirs = dirReadings(ctx);
     for (const c of forms) {
       // The rules that read text have seen the segment as typed, which is not

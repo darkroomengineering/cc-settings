@@ -832,6 +832,9 @@ export interface ParsedShellCommand {
   /** `env -S` split one word of the text into several of the command's, so a
    *  rule that reads the text does not see the command. */
   resplit: boolean;
+  /** The words from the first one the shell looks up as an alias: past
+   *  keywords and assignments, before any wrapper is removed (`sudo ls`). */
+  lead: string[];
 }
 
 const KEYWORDS = new Set([
@@ -934,6 +937,7 @@ export function parseShellCommand(stage: string): ParsedShellCommand {
   let reshapes = false;
   let resplit = false;
   const chdirs: string[] = [];
+  let lead: string[] | null = null;
   let i = 0;
   while (i < words.length) {
     const t = words[i] as string;
@@ -947,6 +951,7 @@ export function parseShellCommand(stage: string): ParsedShellCommand {
       i++;
       continue;
     }
+    lead ??= words.slice(i);
     const wrapper = basename(t).toLowerCase();
     const valueFlags = WRAPPER_VALUE_FLAGS[wrapper];
     if (!valueFlags) break;
@@ -1003,5 +1008,6 @@ export function parseShellCommand(stage: string): ParsedShellCommand {
     xargsReshapes: reshapes,
     chdirs,
     resplit,
+    lead: lead ?? [],
   };
 }

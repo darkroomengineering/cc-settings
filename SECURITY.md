@@ -712,7 +712,9 @@ rules it holds for; one that names none holds for the push rule:
   it sits on the line, and a later command word `NAME` also runs TEXT
   followed by its arguments, read as a script: `alias p='git push origin
   +HEAD:main'` followed by `p` blocks, and so does `alias r=rm` followed by
-  `r -rf ~`. An alias an `eval` script defines is recorded the same way,
+  `r -rf ~`. The first word is looked up before a wrapper in it is removed,
+  so `alias sudo='rm -rf ~;'` followed by `sudo ls` blocks. An alias an
+  `eval` script defines is recorded the same way,
   since `eval` runs in the same shell (`eval "alias p='...'"`), and so is
   one that another form of the command word defines (`{alias,p='...'}`,
   `=alias p='...'`) and each `NAME=TEXT` argument of a command word the
@@ -1003,12 +1005,15 @@ Known limits, open for a follow-up:
 - A zsh global alias (`alias -g`, `galiases[p]=...`), which expands outside
   command position, is read as an ordinary alias: `rm F` after
   `galiases[F]='-rf ~'` passes. zsh's suffix aliases are not read:
-  `saliases[sh]='rm -rf ~;'` followed by `x.sh` passes. An alias defined in a shell startup file is not
-  seen, nor is one defined by text the hook cannot read: an `eval` of a
-  substitution or a variable (`eval "$(cat aliases.sh)"`), or a sourced
-  file. A whole-table assignment (`BASH_ALIASES=([p]='...')`,
-  `BASH_ALIASES+=([p]='...')`) is not recorded, because the scanner reads the
-  list as a subshell.
+  `saliases[sh]='rm -rf ~;'` followed by `x.sh` passes. An alias defined in
+  a shell startup file is not seen, nor is one defined by text the hook
+  cannot read: an `eval` of a substitution or a variable
+  (`eval "$(cat aliases.sh)"`), or a sourced file. A whole-table assignment
+  (`BASH_ALIASES=([p]='...')`, `BASH_ALIASES+=([p]='...')`) is not recorded,
+  because the scanner reads the list as a subshell. Nor is an entry written
+  by a builtin other than an assignment, `declare`, `typeset`, `local`,
+  `readonly`, `read` or `printf -v` (zsh's `print -v`, `read -A`), or an
+  `alias` argument whose `=` comes from a variable (`N='q=rm'; alias $N`).
 - A line that nests shells and holds several possible directories is read
   once per reading at each level, so a crafted line can run past the hook's
   timeout. A timeout blocks the command.
