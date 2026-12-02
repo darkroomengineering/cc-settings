@@ -1360,6 +1360,21 @@ function stageForms(c: Command, ctx: ShellCtx, seg: ShellSegment): Command[] {
 // A variable reference with or without a modifier (`${H:-}`, `${=G}`): the
 // modifier may leave the held value as it is. `${!N}` names another variable.
 const HELD_REF_RE = /\$\{[=~^]*([A-Za-z_]\w*)[^{}]*\}|\$([A-Za-z_]\w*)/g;
+// `${X:-word}`, `${X-word}`, `${X:=word}`, `${X=word}`, `${X:+word}` and
+// `${X+word}` may expand to `word`.
+const DEFAULT_WORD_RE = /\$\{[A-Za-z_]\w*:?[-=+]([^{}]*)\}/g;
+
+// The word with each reference that may expand to its default text replaced by
+// that text, innermost first (`${X:-${Y:-rm}}`).
+function fillDefaultWords(word: string): string {
+  let text = word;
+  for (let round = 0; round < MAX_ADDED_READINGS; round++) {
+    const next = text.replace(DEFAULT_WORD_RE, (_m, inner: string) => inner);
+    if (next === text) break;
+    text = next;
+  }
+  return text;
+}
 
 function commandForms(c: Command, ctx: ShellCtx, seg: ShellSegment): Command[] {
   if (!/[$`]/.test(c.typed)) return literalForms(c);
@@ -1367,36 +1382,54 @@ function commandForms(c: Command, ctx: ShellCtx, seg: ShellSegment): Command[] {
   // A reading left out, or split by an IFS the hook cannot read, may be the
   // one that matters, so the command asks.
   let unfollowed = ctx.opaque.ifsUnread;
-  const add = (text: string): void => {
+  const add = (text: string, args: string[]): void => {
     if (forms.length >= 2 + MAX_ADDED_READINGS) unfollowed = true;
-    else forms.push(reparse([...splitWords(text, ctx), ...c.args], c));
+    else forms.push(reparse([...splitWords(text, ctx), ...args], c));
   };
-  const texts = new Set([c.typed]);
+  // Each text the command word may be, with the arguments that follow it.
+  const texts = new Map([[c.typed, c.args]]);
+  // The parser splits `${X:-git push}` at the space, so the reference runs on
+  // to the argument that closes it.
+  let head = c.typed;
+  let rest = c.args;
+  let open = (head.match(/\$\{/g)?.length ?? 0) - (head.match(/\}/g)?.length ?? 0);
+  while (open > 0 && rest.length > 0) {
+    const next = rest[0] as string;
+    head = `${head} ${next}`;
+    rest = rest.slice(1);
+    open += (next.match(/\$\{/g)?.length ?? 0) - (next.match(/\}/g)?.length ?? 0);
+  }
+  const defaults = fillDefaultWords(head);
+  if (defaults !== head) texts.set(defaults, rest);
   // Every variable filled in with what the line last held for it, trusted or
   // not, so that a command split across them is read joined (`$G$H`).
   const joined = c.typed.replace(HELD_REF_RE, (m, braced, bare) => {
     const name = (braced ?? bare) as string;
     return ctx.guesses.get(name) ?? ctx.vars[name] ?? ctx.env[name] ?? m;
   });
-  if (!/[$`]/.test(joined)) texts.add(joined);
+  if (!/[$`]/.test(joined)) texts.set(joined, c.args);
   if (c.typed.includes(SUBSTITUTION)) {
     if (seg.subs.length > MAX_ADDED_READINGS) unfollowed = true;
     for (const inner of seg.subs.slice(0, MAX_ADDED_READINGS)) {
       const output = processSubstitutionOutput(inner);
-      if (output !== null) texts.add(c.typed.replaceAll(SUBSTITUTION, () => output));
+      if (output !== null)
+        texts.set(
+          c.typed.replaceAll(SUBSTITUTION, () => output),
+          c.args,
+        );
     }
   }
   let unread = false;
-  const readings = new Set<string>();
-  for (const text of texts) {
+  const readings = new Map<string, string[]>();
+  for (const [text, args] of texts) {
     const expanded = expandCommandWord(text, ctx);
     if (expanded === null) unread = true;
-    else readings.add(expanded);
+    else readings.set(expanded, args);
   }
-  for (const text of readings) add(text);
+  for (const [text, args] of readings) add(text, args);
   if (unread) {
     const held = [...Object.values(ctx.vars), ...Object.values(ctx.env), ...ctx.guesses.values()];
-    for (const value of new Set(held)) add(value);
+    for (const value of new Set(held)) add(value, c.args);
   }
   if (unfollowed) pendingAsks.push(UNREAD_COMMAND_ASK);
   return forms;

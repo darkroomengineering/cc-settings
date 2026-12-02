@@ -2961,6 +2961,37 @@ describe("TS safety-net — updates of main or master", () => {
     }
   });
 
+  // biome-ignore-start lint/suspicious/noTemplateCurlyInString: shell expansions
+  describe("a command word that may expand to a reference's default text", () => {
+    const feature = repo("fix/x");
+    for (const cmd of [
+      '${X:-eval} "git push origin +HEAD:main"',
+      '${X:-bash} -c "git push --force origin main"',
+      "${R:-rm} -rf ~",
+      `\${X:-eval} "alias p='git push origin +HEAD:main'"; p`,
+      "${X-rm} -rf ~",
+      "${X:=rm} -rf ~",
+      "X=1; ${X:+rm} -rf ~",
+      '${X:-"rm"} -rf ~',
+      "${X:-${Y:-rm}} -rf ~",
+      // The parser splits the reference at the space; bash splits the text.
+      "${X:-git push} --force origin main",
+    ]) {
+      test(`block: ${JSON.stringify(cmd)}`, () => expectBlock(cmd, feature));
+    }
+    test("ask: ${G:-git} push origin main", () => expectAsk("${G:-git} push origin main", feature));
+    for (const cmd of [
+      "echo ${X:-default}",
+      "cd ${DIR:-.}",
+      "${EDITOR:-vim} notes.txt",
+      "${R:-rm} -rf dist",
+      "${X:-git push} origin fix/x",
+    ]) {
+      test(`allow: ${cmd}`, () => expectAllow(cmd, feature));
+    }
+  });
+  // biome-ignore-end lint/suspicious/noTemplateCurlyInString: shell expansions
+
   describe("a git subcommand held in a variable or a substitution", () => {
     const feature = repo("fix/x");
     const onMain = repo("main");
