@@ -2961,6 +2961,52 @@ describe("TS safety-net — updates of main or master", () => {
     }
   });
 
+  // biome-ignore-start lint/suspicious/noTemplateCurlyInString: shell expansions
+  describe("a command word that may expand to a reference's default text", () => {
+    const feature = repo("fix/x");
+    for (const cmd of [
+      '${X:-eval} "git push origin +HEAD:main"',
+      '${X:-bash} -c "git push --force origin main"',
+      "${R:-rm} -rf ~",
+      `\${X:-eval} "alias p='git push origin +HEAD:main'"; p`,
+      "${X-rm} -rf ~",
+      "${X:=rm} -rf ~",
+      "X=1; ${X:+rm} -rf ~",
+      '${X:-"rm"} -rf ~',
+      "${X:-${Y:-rm}} -rf ~",
+      // The parser splits the reference at the space; bash splits the text.
+      "${X:-git push} --force origin main",
+    ]) {
+      test(`block: ${JSON.stringify(cmd)}`, () => expectBlock(cmd, feature));
+    }
+    test("ask: ${G:-git} push origin main", () => expectAsk("${G:-git} push origin main", feature));
+    // The default text fills in after a substitution prints its text.
+    test("block: ${X:-$(echo rm)} -rf ~", () => expectBlock("${X:-$(echo rm)} -rf ~", feature));
+    // A reference the hook does not fill in may expand to anything.
+    const nested = (n: number): string =>
+      `${Array.from({ length: n }, (_, i) => `\${X${i}:-`).join("")}rm${"}".repeat(n)} -rf ~`;
+    for (const cmd of [
+      "${1:-rm} -rf ~",
+      "${A[0]:-rm} -rf ~",
+      "${:-rm} -rf ~",
+      "${X#y} -rf ~",
+      nested(17),
+    ]) {
+      test(`ask: ${cmd.slice(0, 40)}`, () => expectAsk(cmd, feature));
+    }
+    test("block: 16 nested defaults", () => expectBlock(nested(16), feature));
+    for (const cmd of [
+      "echo ${X:-default}",
+      "cd ${DIR:-.}",
+      "${EDITOR:-vim} notes.txt",
+      "${R:-rm} -rf dist",
+      "${X:-git push} origin fix/x",
+    ]) {
+      test(`allow: ${cmd}`, () => expectAllow(cmd, feature));
+    }
+  });
+  // biome-ignore-end lint/suspicious/noTemplateCurlyInString: shell expansions
+
   describe("a git subcommand held in a variable or a substitution", () => {
     const feature = repo("fix/x");
     const onMain = repo("main");
@@ -3276,6 +3322,68 @@ describe("TS safety-net — updates of main or master", () => {
     }
   });
 
+  describe("a zsh glob group or qualifier in a git subcommand or command word", () => {
+    const feature = repo("fix/x");
+    const onMain = repo("main");
+    // The group reading starts from the state the line started with, not the
+    // state the reading as typed left behind.
+    for (const cmd of [
+      "git push origin +HEAD",
+      "git pu(s)h origin +HEAD",
+      "git (x|push) origin +HEAD",
+    ]) {
+      test(`block from a main checkout: ${cmd}`, () => expectBlock(cmd, onMain));
+    }
+    for (const cmd of [
+      "git (push|x) --force origin main",
+      "git pu(s)h --force origin main",
+      "git pu?h(N) --force origin main",
+      "git (push|x)(N) --force origin main",
+      "git pu(s|x)h --force origin main",
+      "git ((pu|x)sh|y) --force origin main",
+      "git -C . pu(s)h origin +HEAD:main",
+      "git c(o|x)mmit --no-verify -m x",
+      "/bin/r(m) -rf ~",
+      "bash -c 'git pu(s)h --force origin main'",
+      // Each alternative is read in its own place, not only the first.
+      "git (x|push) --force origin main",
+      "git c(x|o)mmit --no-verify -m y",
+      "git (x|stash) clear",
+    ]) {
+      test(`block: ${cmd}`, () => expectBlock(cmd, feature));
+    }
+    for (const cmd of [
+      "git (push|x) origin main",
+      // A group longer than the hook reads is not read.
+      `git pu(s|${"x".repeat(300)})h --force origin main`,
+      // Past 16 alternatives, or 16 combinations, the rest are not read.
+      `git (${Array.from({ length: 16 }, (_, i) => `x${i}`).join("|")}|push) --force origin main`,
+      "git (a|b|c|d|pu)sh x(1|2|3|4|5) origin +HEAD:main",
+    ]) {
+      test(`ask: ${cmd.slice(0, 60)}`, () => expectAsk(cmd, feature));
+    }
+    for (const cmd of [
+      'git commit -m "fix (a|b)"',
+      'git commit -m "fix(safety-net): x (OSS-295)"',
+      'git log --grep="(a|b)"',
+      "git log --oneline -5",
+      "git push origin fix/x",
+      "git (push|x) origin fix/x",
+      "git add src/(a|b).ts",
+      "f() { echo hi; }; f",
+      "(cd /tmp && ls)",
+      "echo $((1+2))",
+      "arr=(a b); echo $arr",
+      "diff <(ls a) <(ls b)",
+      "case x in (a|b) echo y;; esac",
+      "if (true); then echo ok; fi",
+      "echo hi && (git status)",
+      "ls *(N)",
+    ]) {
+      test(`allow: ${cmd}`, () => expectAllow(cmd, feature));
+    }
+  });
+
   describe("a command word written with zsh's =cmd expansion", () => {
     const feature = repo("fix/x");
     for (const cmd of [
@@ -3319,6 +3427,21 @@ describe("TS safety-net — updates of main or master", () => {
       `${echoAliases(16)}\nalias p='git push origin +HEAD:main'\np`,
       `alias p='git push origin +HEAD:main'\n${echoAliases(16)}\np`,
       `${echoAliases(17)}\np\ngit status`,
+      // A name built by a brace list or a variable, or set in the alias table.
+      "alias {p,q}='git push --force origin main'; q",
+      "N=p; alias $N='git push --force origin main'; p",
+      "alias $(echo p)='git push --force origin main'; p",
+      "BASH_ALIASES[p]='git push --force origin main'; p",
+      "BASH_ALIASES[$N]='git push --force origin main'; p",
+      "aliases[p]='git push --force origin main'; p",
+      // A `/` in the value does not hide the entry.
+      "aliases[p]='git push origin +HEAD:refs/heads/main'\np",
+      "BASH_ALIASES[p]='git push origin +HEAD:refs/heads/main'; p",
+      "if true; then aliases[p]='git push origin +HEAD:refs/heads/main'; fi; p",
+      "alias p='git push origin'; BASH_ALIASES[p]+=' +HEAD:main'; p",
+      // A name the hook cannot read may be any later command word.
+      "alias $UNKNOWN='git push origin +HEAD:main'; ls",
+      "alias $UNKNOWN='rm -rf ~'; ls",
     ]) {
       test(`block: ${JSON.stringify(cmd)}`, () => expectBlock(cmd, feature));
     }
@@ -3334,6 +3457,13 @@ describe("TS safety-net — updates of main or master", () => {
       "$RUNNER FOO=bar build",
       `eval "alias p='git push origin fix/x'"\np`,
       `${echoAliases(16)}\np`,
+      "alias ll='ls -la'; ll",
+      "alias {ll,la}='ls -la'; la",
+      "N=ll; alias $N='ls -la'; ll",
+      "BASH_ALIASES[ll]='ls -la'; ll",
+      // An alias body is not expanded again inside itself.
+      "alias $UNKNOWN='ls -la'; ls",
+      "source ~/.zshrc",
     ]) {
       test(`allow: ${JSON.stringify(cmd)}`, () => expectAllow(cmd, feature));
     }
