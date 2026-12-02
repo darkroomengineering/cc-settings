@@ -10,6 +10,9 @@
 //    loads source from disk
 //  - navigation reaches a non-web scheme, injects an initScript, accepts a
 //    "Leave site?" prompt, or opens a local or internal host without asking
+//  - a browsee tool outside the read allowlist passes (login, run_script,
+//    settings, memory, routines), or navigate/tab_open/fetch_url reach a
+//    non-web scheme or a cloud metadata host, or a local host without asking
 //  - the findings dir is a symlink, another user's, or readable by others
 //  - a malformed payload (no tool name, garbage stdin) is allowed
 //  - the process exits 0 where the decision was a block
@@ -20,6 +23,7 @@ import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import {
+  ALLOWED_BROWSEE_TOOLS,
   ALLOWED_CHROME_TOOLS,
   type Decision,
   decide,
@@ -36,6 +40,7 @@ const HOOK = resolve(ROOT, "src", "hooks", "browser-guard.ts");
 const HOME = resolve("/fake/home");
 const FINDINGS = join(HOME, "claude-browser");
 const chrome = (tool: string) => `mcp__chrome-devtools__${tool}`;
+const browsee = (tool: string) => `mcp__browsee__${tool}`;
 
 function expectBlock(d: Decision): void {
   expect(d.kind).toBe("block");
@@ -109,6 +114,148 @@ describe("chrome tool allowlist", () => {
       .map((t) => t.slice("mcp__chrome-devtools__".length));
     expect(listed.sort()).toEqual([...ALLOWED_CHROME_TOOLS].sort());
   });
+});
+
+// Browsee drives the user's own signed-in browser, so the allowlist keeps the
+// agent to reading pages: no login, scripts, settings, memory or routines.
+describe("browsee tool allowlist", () => {
+  const ALLOWED: Record<string, Record<string, unknown>> = {
+    tabs_list: {},
+    tab_open: { url: "https://example.com" },
+    tab_focus: { tab: 3 },
+    tab_close: { tab: 3 },
+    navigate: { tab: 3, url: "https://example.com/a" },
+    go_back: { tab: 3 },
+    go_forward: { tab: 3 },
+    snapshot: { tab: 3 },
+    read_page: { tab: 3 },
+    query_page: { tab: 3, selector: "tr" },
+    find_element: { tab: 3, role: "button", name: "Next" },
+    screenshot: { tab: 3 },
+    // wait_for's url is a pattern to match, not an address to open.
+    wait_for: { tab: 3, url: "http://localhost*" },
+    scroll: { tab: 3, dy: 400 },
+    click: { tab: 3, ref: "@e12" },
+    type_text: { tab: 3, ref: "@e4", text: "query" },
+    press_key: { tab: 3, key: "Tab" },
+    select_option: { tab: 3, ref: "@e9", label: "Last 28 days" },
+    fetch_url: { url: "https://example.com/feed.json" },
+  };
+
+  test("the set holds exactly the 19 read tools", () => {
+    expect([...ALLOWED_BROWSEE_TOOLS].sort()).toEqual(Object.keys(ALLOWED).sort());
+  });
+
+  for (const [tool, input] of Object.entries(ALLOWED)) {
+    test(`${tool} with benign input is allowed`, () => {
+      expect(decide(browsee(tool), input, HOME)).toEqual({ kind: "allow" });
+    });
+  }
+
+  for (const tool of [
+    "login",
+    "run_script",
+    "batch",
+    "settings_change",
+    "memory_read",
+    "memory_write",
+    "memory_append",
+    "memory_list",
+    "memory_search",
+    "routine_create",
+    "routine_update",
+    "routine_list",
+    "routine_get",
+    "network_start",
+    "network_read",
+    "network_stop",
+    "extension_action",
+    "extension_command",
+    "extensions_list",
+    "skill_load",
+    "skills_list",
+    "ask_user",
+    "hand_to_user",
+    "submit_feedback",
+    "constructor",
+    "",
+    "NAVIGATE",
+    "navigate ",
+  ]) {
+    test(`${JSON.stringify(tool)} is blocked`, () => {
+      expectBlock(decide(browsee(tool), { tab: 3 }, HOME));
+    });
+  }
+
+  test("matches the browsee tools listed in agents/browser.md, and the guard matcher covers them", async () => {
+    const md = await readFile(join(ROOT, "agents", "browser.md"), "utf8");
+    const { data } = parseFrontmatterStrict(md);
+    const fm = data as {
+      tools: string[];
+      mcpServers: unknown[];
+      hooks: { PreToolUse: Array<{ matcher: string }> };
+    };
+    const listed = fm.tools
+      .filter((t) => t.startsWith("mcp__browsee__"))
+      .map((t) => t.slice("mcp__browsee__".length));
+    expect(listed.sort()).toEqual([...ALLOWED_BROWSEE_TOOLS].sort());
+    expect(fm.mcpServers).toContain("browsee");
+    const matcher = new RegExp(`^(?:${fm.hooks.PreToolUse[0]?.matcher})$`);
+    expect(matcher.test(browsee("login"))).toBe(true);
+    expect(matcher.test(browsee("navigate"))).toBe(true);
+    expect(matcher.test(chrome("upload_file"))).toBe(true);
+  });
+
+  for (const tool of ["navigate", "tab_open", "fetch_url"]) {
+    const call = (url: unknown) => decide(browsee(tool), { tab: 3, url }, HOME);
+
+    test(`${tool}: public http and https allowed`, () => {
+      for (const url of ["https://example.com", "http://example.com:8080/a"]) {
+        expect(call(url)).toEqual({ kind: "allow" });
+      }
+    });
+
+    test(`${tool}: non-web schemes, credentials and a missing url blocked`, () => {
+      for (const url of [
+        "file:///etc/passwd",
+        "javascript:alert(1)",
+        "data:text/html,x",
+        "chrome://settings",
+        "browsee://settings",
+        "https://dash.example.com@localhost/",
+        "not a url",
+        undefined,
+        123,
+      ]) {
+        expectBlock(call(url));
+      }
+    });
+
+    test(`${tool}: cloud metadata addresses blocked, not asked`, () => {
+      for (const url of [
+        "http://169.254.169.254/latest/meta-data",
+        "http://169.254.170.2/v2/credentials",
+        "http://100.100.100.200/latest/meta-data",
+        "http://metadata.google.internal/computeMetadata/v1/",
+        "http://METADATA.google.internal./",
+        "http://[fd00:ec2::254]/latest/meta-data",
+      ]) {
+        expectBlock(call(url));
+      }
+    });
+
+    test(`${tool}: local and internal hosts ask the user`, () => {
+      for (const url of [
+        "http://localhost:3000",
+        "http://127.0.0.1",
+        "http://192.168.1.1",
+        "http://[::1]:3000",
+        "http://myapp.local",
+      ]) {
+        expectAsk(call(url));
+      }
+    });
+  }
 });
 
 describe("findings directory", () => {
@@ -635,6 +782,14 @@ describe("as a process", () => {
     };
     expect(out.hookSpecificOutput.permissionDecision).toBe("ask");
     expect(out.hookSpecificOutput.permissionDecisionReason).toContain("http://localhost:3000/");
+  });
+
+  test("a blocked browsee tool exits 2 with a block envelope", async () => {
+    const r = await run(JSON.stringify({ tool_name: browsee("login"), tool_input: { tab: 3 } }));
+    expect(r.exit).toBe(2);
+    const out = JSON.parse(r.stdout) as { decision: string; reason: string };
+    expect(out.decision).toBe("block");
+    expect(out.reason).toContain("login is not allowed");
   });
 
   test("Write outside the findings dir exits 2", async () => {

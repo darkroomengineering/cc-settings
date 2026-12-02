@@ -1,7 +1,8 @@
 #!/usr/bin/env bun
 // Browser Guard: PreToolUse hook declared in agents/browser.md frontmatter, so it
 // runs only inside the browser agent. The agent's `tools` list does not filter
-// the tools of its inline chrome-devtools server; this hook is the gate.
+// the tools of its MCP servers (inline chrome-devtools, referenced browsee);
+// this hook is the gate.
 //
 //   exit 0               → ALLOW (silent)
 //   exit 0 + JSON stdout → ASK, the user approves in a permission prompt
@@ -11,7 +12,8 @@
 // while a false allow can upload a file, run a storage-reading script, or write
 // outside the findings directory. Unparseable input and thrown errors block.
 //
-// Tool and field names match chrome-devtools-mcp@1.11.0 (build/src/tools/*.js).
+// Tool and field names match chrome-devtools-mcp@1.11.0 (build/src/tools/*.js)
+// and browsee 0.4.7 (the browsee-mcp helper's tools/list).
 
 import { chmodSync, existsSync, lstatSync, mkdirSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -34,6 +36,45 @@ export const ALLOWED_CHROME_TOOLS: ReadonlySet<string> = new Set([
   "select_page",
   "close_page",
   "wait_for",
+]);
+
+const BROWSEE_PREFIX = "mcp__browsee__";
+
+export const ALLOWED_BROWSEE_TOOLS: ReadonlySet<string> = new Set([
+  "tabs_list",
+  "tab_open",
+  "tab_focus",
+  "tab_close",
+  "navigate",
+  "go_back",
+  "go_forward",
+  "snapshot",
+  "read_page",
+  "query_page",
+  "find_element",
+  "screenshot",
+  "wait_for",
+  "scroll",
+  "click",
+  "type_text",
+  "press_key",
+  "select_option",
+  "fetch_url",
+]);
+
+/** The browsee tools whose `url` opens or fetches a page. `wait_for` also takes
+ *  a `url`, but there it is a pattern to match, not an address to open. */
+const BROWSEE_URL_TOOLS: ReadonlySet<string> = new Set(["navigate", "tab_open", "fetch_url"]);
+
+// The hosts the Chrome server's --blockedUrlPattern args block in agents/browser.md.
+// Browsee has no such flag, so on that path only the URL a tool is given is
+// checked; a redirect or subresource to one of these is not caught.
+const METADATA_HOSTS: ReadonlySet<string> = new Set([
+  "169.254.169.254",
+  "169.254.170.2",
+  "100.100.100.200",
+  "metadata.google.internal",
+  "[fd00:ec2::254]",
 ]);
 
 // A source-text denylist cannot be complete, so these match whole families by
@@ -240,6 +281,23 @@ function decideChrome(tool: string, input: Record<string, unknown>, base: string
   return ALLOW;
 }
 
+function decideBrowsee(tool: string, input: Record<string, unknown>): Decision {
+  if (!ALLOWED_BROWSEE_TOOLS.has(tool)) {
+    return block(
+      `${tool} is not allowed in the browser agent; on browsee it only reads pages in tabs it opened (no sign-in, scripts, batches, settings, memory, routines, network capture or extensions).`,
+    );
+  }
+  if (!BROWSEE_URL_TOOLS.has(tool)) return ALLOW;
+  if (typeof input.url !== "string") {
+    return block(`${tool} needs an http or https url, got ${String(input.url)}.`);
+  }
+  const url = webUrl(input.url);
+  if (url && METADATA_HOSTS.has(url.hostname.toLowerCase().replace(/\.+$/, ""))) {
+    return block(`${tool} cannot open ${url.href}, a cloud metadata address.`);
+  }
+  return checkUrl(tool, input) ?? ALLOW;
+}
+
 /** The guard's whole decision, pure so tests can call it without stdin. */
 export function decide(toolName: unknown, toolInput: unknown, base: string): Decision {
   if (typeof toolName !== "string" || toolName === "") {
@@ -248,6 +306,9 @@ export function decide(toolName: unknown, toolInput: unknown, base: string): Dec
   const input = isPlainObject(toolInput) ? toolInput : {};
   if (toolName.startsWith(CHROME_PREFIX)) {
     return decideChrome(toolName.slice(CHROME_PREFIX.length), input, base);
+  }
+  if (toolName.startsWith(BROWSEE_PREFIX)) {
+    return decideBrowsee(toolName.slice(BROWSEE_PREFIX.length), input);
   }
   if (toolName === "Write" || toolName === "Read") {
     const filePath = input.file_path;
