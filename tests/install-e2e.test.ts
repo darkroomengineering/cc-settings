@@ -3102,6 +3102,7 @@ describe("install E2E — uninstall ownership", () => {
             "skills/dr-review/SKILL.md",
             "skills/land/SKILL.md",
             "skills/poke-holes/SKILL.md",
+            "skills/proof-of-work/references/browsee.md",
             "skills/proof-of-work/references/offscreen.md",
             "skills/proof-of-work/references/verify-app-template.md",
             "skills/proof-of-work/scripts/offscreen.m",
