@@ -2,16 +2,20 @@
 // pieces only; Chrome is never launched.
 
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  browseeHint,
+  browseePath,
   chromeArgs,
   chromePath,
+  main,
   parseArgs,
   profileDir,
   profileLock,
   USAGE,
+  usesBrowsee,
 } from "../src/scripts/browser-signin.ts";
 
 describe("profileDir", () => {
@@ -194,5 +198,116 @@ describe("chromeArgs", () => {
     expect(args).toContain("--no-first-run");
     expect(args.at(-1)).toBe("https://example.com/login");
     expect(args.filter((a) => a.startsWith("--user-data-dir="))).toHaveLength(1);
+  });
+});
+
+describe("browsee fallback", () => {
+  test("darwin finds browsee in /Applications, then ~/Applications", () => {
+    const at =
+      (...paths: string[]) =>
+      (p: string) =>
+        paths.includes(p);
+    expect(browseePath("darwin", "/Users/u", at("/Applications/browsee.app"))).toBe(
+      "/Applications/browsee.app",
+    );
+    expect(browseePath("darwin", "/Users/u", at("/Users/u/Applications/browsee.app"))).toBe(
+      "/Users/u/Applications/browsee.app",
+    );
+    expect(browseePath("darwin", "/Users/u", at())).toBeUndefined();
+  });
+
+  test("only macOS has the fallback", () => {
+    for (const platform of ["linux", "win32"] as const) {
+      expect(browseePath(platform, "/home/u", () => true)).toBeUndefined();
+    }
+  });
+
+  test("the hint names the URL and says to sign in inside browsee", () => {
+    const hint = browseeHint("https://search.google.com/search-console");
+    expect(hint).toContain("https://search.google.com/search-console");
+    expect(hint).toContain("inside browsee");
+    expect(hint).toContain("Google Chrome not found");
+  });
+});
+
+describe("usesBrowsee", () => {
+  const AGENT_CHROME = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
+  const at =
+    (...paths: string[]) =>
+    (p: string) =>
+      paths.includes(p);
+
+  test("macOS with browsee and no Chrome where the agent's server looks", () => {
+    expect(usesBrowsee("darwin", "/Users/u", at("/Applications/browsee.app"))).toBe(true);
+    // chrome-devtools-mcp cannot launch a Chrome in ~/Applications.
+    const homeChrome = "/Users/u/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
+    expect(usesBrowsee("darwin", "/Users/u", at("/Applications/browsee.app", homeChrome))).toBe(
+      true,
+    );
+  });
+
+  test("not with the agent's Chrome, without browsee, or off macOS", () => {
+    expect(usesBrowsee("darwin", "/Users/u", at("/Applications/browsee.app", AGENT_CHROME))).toBe(
+      false,
+    );
+    expect(usesBrowsee("darwin", "/Users/u", at())).toBe(false);
+    expect(usesBrowsee("linux", "/home/u", () => true)).toBe(false);
+  });
+});
+
+describe("main", () => {
+  let dir: string;
+  let errors: string[];
+  const realError = console.error;
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), "cc-signin-main-"));
+    errors = [];
+    console.error = (...args: unknown[]) => {
+      errors.push(args.join(" "));
+    };
+  });
+  afterEach(() => {
+    console.error = realError;
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  // The hint must win over a held profile: a Mac without Chrome has nothing to unlock.
+  test("on browsee it prints the hint before touching or checking the profile", async () => {
+    const profile = join(dir, "profile");
+    mkdirSync(profile);
+    symlinkSync(`${hostname()}-${process.pid}`, join(profile, "SingletonLock"));
+    const code = await main(["https://example.com/a"], {
+      usesBrowsee: () => true,
+      chromePath: () => "/never/launched",
+      profile,
+    });
+    expect(code).toBe(1);
+    expect(errors.join("\n")).toContain("Sign in to https://example.com/a inside browsee");
+    expect(errors.join("\n")).not.toContain("in use");
+  });
+
+  test("no Chrome and no browsee says so and creates no profile", async () => {
+    const profile = join(dir, "profile");
+    const code = await main(["https://example.com"], {
+      usesBrowsee: () => false,
+      chromePath: () => undefined,
+      profile,
+    });
+    expect(code).toBe(1);
+    expect(errors.join("\n")).toContain("Google Chrome not found");
+    expect(existsSync(profile)).toBe(false);
+  });
+
+  test("with Chrome, a held profile still refuses", async () => {
+    const profile = join(dir, "profile");
+    mkdirSync(profile);
+    symlinkSync(`${hostname()}-${process.pid}`, join(profile, "SingletonLock"));
+    const code = await main(["https://example.com"], {
+      usesBrowsee: () => false,
+      chromePath: () => "/never/launched",
+      profile,
+    });
+    expect(code).toBe(1);
+    expect(errors.join("\n")).toContain("The browser profile is in use");
   });
 });

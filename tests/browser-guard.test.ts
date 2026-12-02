@@ -10,6 +10,13 @@
 //    loads source from disk
 //  - navigation reaches a non-web scheme, injects an initScript, accepts a
 //    "Leave site?" prompt, or opens a local or internal host without asking
+//  - a browsee tool passes while the agent's Chrome is installed, or outside
+//    the allowlist (tabs_list, login, run_script, settings, memory, routines)
+//  - a browsee tool acts on a tab this run did not open, or on no tab
+//  - a tab record is forged through Write, read from a malformed tab_open
+//    result, or survives its tab_close
+//  - navigate/tab_open/fetch_url reach a non-web scheme or a cloud metadata
+//    host (IPv6-embedded spellings included), or a local host without asking
 //  - the findings dir is a symlink, another user's, or readable by others
 //  - a malformed payload (no tool name, garbage stdin) is allowed
 //  - the process exits 0 where the decision was a block
@@ -20,13 +27,22 @@ import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import {
+  AGENT_CHROME_MAC,
+  ALLOWED_BROWSEE_TOOLS,
   ALLOWED_CHROME_TOOLS,
+  browseeOffReason,
   type Decision,
   decide,
   findingsDir,
+  type GuardContext,
   isInsideFindingsDir,
   isLocalHost,
+  openedTab,
+  ownsTab,
+  recordTab,
+  runTabsDir,
   secureFindingsDir,
+  tabsDir,
 } from "../src/hooks/browser-guard.ts";
 import { parseFrontmatterStrict } from "../src/lib/frontmatter.ts";
 import { spawnCapture } from "./support/proc.ts";
@@ -36,6 +52,7 @@ const HOOK = resolve(ROOT, "src", "hooks", "browser-guard.ts");
 const HOME = resolve("/fake/home");
 const FINDINGS = join(HOME, "claude-browser");
 const chrome = (tool: string) => `mcp__chrome-devtools__${tool}`;
+const browsee = (tool: string) => `mcp__browsee__${tool}`;
 
 function expectBlock(d: Decision): void {
   expect(d.kind).toBe("block");
@@ -108,6 +125,313 @@ describe("chrome tool allowlist", () => {
       .filter((t) => t.startsWith("mcp__chrome-devtools__"))
       .map((t) => t.slice("mcp__chrome-devtools__".length));
     expect(listed.sort()).toEqual([...ALLOWED_CHROME_TOOLS].sort());
+  });
+});
+
+// Browsee drives the user's own signed-in browser. The guard turns it on only
+// when the agent's Chrome is missing, keeps the agent to its own tabs, and
+// blocks login, scripts, settings, memory and routines.
+const OPEN: GuardContext = { browseeOff: undefined, ownsTab: (tab) => tab === 3 };
+const onBrowsee = (tool: string, input: unknown) => decide(browsee(tool), input, HOME, OPEN);
+
+describe("browsee tool allowlist", () => {
+  const ALLOWED: Record<string, Record<string, unknown>> = {
+    tab_open: { url: "https://example.com" },
+    tab_focus: { tab: 3 },
+    tab_close: { tab: 3 },
+    navigate: { tab: 3, url: "https://example.com/a" },
+    go_back: { tab: 3 },
+    go_forward: { tab: 3 },
+    snapshot: { tab: 3 },
+    read_page: { tab: 3 },
+    query_page: { tab: 3, selector: "tr" },
+    find_element: { tab: 3, role: "button", name: "Next" },
+    screenshot: { tab: 3 },
+    // wait_for's url is a pattern to match, not an address to open.
+    wait_for: { tab: 3, url: "http://localhost*" },
+    scroll: { tab: 3, dy: 400 },
+    click: { tab: 3, ref: "@e12" },
+    type_text: { tab: 3, ref: "@e4", text: "query" },
+    press_key: { tab: 3, key: "Tab" },
+    select_option: { tab: 3, ref: "@e9", label: "Last 28 days" },
+    fetch_url: { url: "https://example.com/feed.json" },
+  };
+  const TAB_TOOLS = Object.keys(ALLOWED).filter((t) => t !== "tab_open" && t !== "fetch_url");
+
+  test("the set holds exactly the 18 allowed tools", () => {
+    expect([...ALLOWED_BROWSEE_TOOLS].sort()).toEqual(Object.keys(ALLOWED).sort());
+  });
+
+  for (const [tool, input] of Object.entries(ALLOWED)) {
+    test(`${tool} with benign input on an owned tab is allowed`, () => {
+      expect(onBrowsee(tool, input)).toEqual({ kind: "allow" });
+    });
+  }
+
+  for (const tool of [
+    // tabs_list shows the URL and title of every tab the user has open.
+    "tabs_list",
+    "login",
+    "run_script",
+    "batch",
+    "settings_change",
+    "memory_read",
+    "memory_write",
+    "memory_append",
+    "memory_list",
+    "memory_search",
+    "routine_create",
+    "routine_update",
+    "routine_list",
+    "routine_get",
+    "network_start",
+    "network_read",
+    "network_stop",
+    "extension_action",
+    "extension_command",
+    "extensions_list",
+    "skill_load",
+    "skills_list",
+    "ask_user",
+    "hand_to_user",
+    "submit_feedback",
+    "constructor",
+    "",
+    "NAVIGATE",
+    "navigate ",
+  ]) {
+    test(`${JSON.stringify(tool)} is blocked`, () => {
+      expectBlock(onBrowsee(tool, { tab: 3 }));
+    });
+  }
+
+  test("matches agents/browser.md: tools, server reference, and both hook matchers", async () => {
+    const md = await readFile(join(ROOT, "agents", "browser.md"), "utf8");
+    const { data } = parseFrontmatterStrict(md);
+    const fm = data as {
+      tools: string[];
+      mcpServers: unknown[];
+      hooks: {
+        PreToolUse: Array<{ matcher: string }>;
+        PostToolUse: Array<{ matcher: string; hooks: Array<{ command: string }> }>;
+      };
+    };
+    const listed = fm.tools
+      .filter((t) => t.startsWith("mcp__browsee__"))
+      .map((t) => t.slice("mcp__browsee__".length));
+    expect(listed.sort()).toEqual([...ALLOWED_BROWSEE_TOOLS].sort());
+    expect(fm.mcpServers).toContain("browsee");
+    const pre = new RegExp(`^(?:${fm.hooks.PreToolUse[0]?.matcher})$`);
+    expect(pre.test(browsee("login"))).toBe(true);
+    expect(pre.test(browsee("navigate"))).toBe(true);
+    expect(pre.test(chrome("upload_file"))).toBe(true);
+    const post = fm.hooks.PostToolUse[0];
+    const postRe = new RegExp(`^(?:${post?.matcher})$`);
+    expect(postRe.test(browsee("tab_open"))).toBe(true);
+    expect(postRe.test(browsee("tab_close"))).toBe(true);
+    expect(postRe.test(browsee("navigate"))).toBe(false);
+    expect(post?.hooks[0]?.command).toContain("browser-guard.ts");
+  });
+
+  describe("only when the agent's Chrome is missing", () => {
+    const chromeHere = browseeOffReason("darwin", (p) => p === AGENT_CHROME_MAC);
+
+    test("Chrome at the path chrome-devtools-mcp launches blocks every browsee tool", () => {
+      expect(chromeHere).toBe("Chrome is installed; use the Chrome tools.");
+      for (const [tool, input] of Object.entries(ALLOWED)) {
+        const d = decide(browsee(tool), input, HOME, { ...OPEN, browseeOff: chromeHere });
+        expectBlock(d);
+        if (d.kind === "block") expect(d.reason).toContain("Chrome is installed");
+      }
+    });
+
+    test("no Chrome on macOS turns browsee on", () => {
+      expect(browseeOffReason("darwin", () => false)).toBeUndefined();
+    });
+
+    // chrome-devtools-mcp@1.11.0 never looks in ~/Applications, so a Chrome there
+    // cannot start and browsee must stay the fallback.
+    test("a Chrome only in ~/Applications does not count", () => {
+      const home = "/Users/u/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
+      expect(browseeOffReason("darwin", (p) => p === home)).toBeUndefined();
+    });
+
+    test("off macOS browsee is never the fallback", () => {
+      for (const platform of ["linux", "win32"] as const) {
+        expect(browseeOffReason(platform, () => false)).toContain("macOS only");
+      }
+    });
+
+    test("without a context every browsee tool blocks", () => {
+      expectBlock(decide(browsee("fetch_url"), { url: "https://example.com" }, HOME));
+    });
+  });
+
+  describe("tab ownership", () => {
+    for (const tool of TAB_TOOLS) {
+      test(`${tool}: a tab this run did not open is blocked`, () => {
+        expectBlock(onBrowsee(tool, { ...ALLOWED[tool], tab: 7 }));
+      });
+
+      test(`${tool}: a missing or malformed tab is blocked`, () => {
+        for (const tab of [undefined, null, "3", -1, 3.5, Number.NaN]) {
+          expectBlock(onBrowsee(tool, { ...ALLOWED[tool], tab }));
+        }
+      });
+    }
+
+    test("tab_open and fetch_url need no owned tab", () => {
+      const none: GuardContext = { browseeOff: undefined, ownsTab: () => false };
+      for (const tool of ["tab_open", "fetch_url"]) {
+        expect(decide(browsee(tool), ALLOWED[tool], HOME, none)).toEqual({ kind: "allow" });
+      }
+    });
+  });
+
+  for (const tool of ["navigate", "tab_open", "fetch_url"]) {
+    const call = (url: unknown) => onBrowsee(tool, { tab: 3, url });
+
+    test(`${tool}: public http and https allowed`, () => {
+      for (const url of ["https://example.com", "http://example.com:8080/a"]) {
+        expect(call(url)).toEqual({ kind: "allow" });
+      }
+    });
+
+    test(`${tool}: non-web schemes, credentials and a missing url blocked`, () => {
+      for (const url of [
+        "file:///etc/passwd",
+        "javascript:alert(1)",
+        "data:text/html,x",
+        "chrome://settings",
+        "browsee://settings",
+        "https://dash.example.com@localhost/",
+        "not a url",
+        undefined,
+        123,
+      ]) {
+        expectBlock(call(url));
+      }
+    });
+
+    test(`${tool}: cloud metadata addresses blocked, not asked`, () => {
+      for (const url of [
+        "http://169.254.169.254/latest/meta-data",
+        "http://169.254.170.2/v2/credentials",
+        "http://100.100.100.200/latest/meta-data",
+        "http://metadata.google.internal/computeMetadata/v1/",
+        "http://METADATA.google.internal./",
+        "http://metadata/computeMetadata/v1/",
+        "http://[fd00:ec2::254]/latest/meta-data",
+        "http://[::ffff:a9fe:a9fe]/latest/meta-data",
+        "http://[::ffff:169.254.169.254]/latest/meta-data",
+        "http://[::a9fe:a9fe]/",
+        "http://[64:ff9b::a9fe:a9fe]/",
+        "http://[::ffff:a9fe:aa02]/v2/credentials",
+        "http://[::ffff:6464:64c8]/latest/meta-data",
+      ]) {
+        const d = call(url);
+        expectBlock(d);
+        if (d.kind === "block") expect(d.reason).toContain("cloud metadata address");
+      }
+    });
+
+    test(`${tool}: local and internal hosts ask the user`, () => {
+      for (const url of [
+        "http://localhost:3000",
+        "http://127.0.0.1",
+        "http://192.168.1.1",
+        "http://[::1]:3000",
+        "http://myapp.local",
+        "http://[::ffff:a9fe:1]/",
+      ]) {
+        expectAsk(call(url));
+      }
+    });
+  }
+});
+
+describe("browsee tab records", () => {
+  const PAYLOAD = { session_id: "sess-1", agent_id: "agent-a" };
+
+  async function withBase(fn: (base: string) => void | Promise<void>) {
+    const base = realpathSync(await mkdtemp(join(tmpdir(), "cc-browser-tabs-")));
+    try {
+      await fn(base);
+    } finally {
+      await rm(base, { recursive: true, force: true });
+    }
+  }
+
+  test("the run dir is a sibling of the findings dir, keyed on session and agent", () => {
+    expect(tabsDir(HOME)).toBe(join(HOME, "claude-browser-tabs"));
+    expect(runTabsDir(HOME, PAYLOAD)).toBe(join(HOME, "claude-browser-tabs", "sess-1-agent-a"));
+    expect(runTabsDir(HOME, { session_id: "sess-1" })).toBe(
+      join(HOME, "claude-browser-tabs", "sess-1"),
+    );
+    expect(runTabsDir(HOME, { session_id: "../x", agent_id: "a/b" })).toBe(
+      join(HOME, "claude-browser-tabs", "___x-a_b"),
+    );
+    for (const session_id of [undefined, "", 3]) {
+      expect(runTabsDir(HOME, { session_id, agent_id: "a" })).toBeUndefined();
+    }
+  });
+
+  // A forged record would let the agent act on one of the user's own tabs.
+  test("Read and Write cannot reach the tab records", () => {
+    const record = join(tabsDir(HOME), "sess-1-agent-a", "7");
+    expectBlock(decide("Write", { file_path: record, content: "" }, HOME));
+    expectBlock(decide("Read", { file_path: record }, HOME));
+  });
+
+  test("openedTab reads a string or text blocks, and nothing else", () => {
+    expect(openedTab('{"tab":25}')).toBe(25);
+    expect(openedTab([{ type: "text", text: '{"tab":25}' }])).toBe(25);
+    expect(openedTab({ content: [{ type: "text", text: '{"tab":4}' }] })).toBe(4);
+    for (const response of [
+      undefined,
+      null,
+      25,
+      { tab: 25 },
+      "tab 25",
+      '{"tab":"25"}',
+      '{"tab":-1}',
+      '{"tab":2.5}',
+      '{"tabs":[25]}',
+      [],
+      [{ type: "image", data: "x" }],
+      [
+        { type: "text", text: '{"tab":1}' },
+        { type: "text", text: '{"tab":2}' },
+      ],
+    ]) {
+      expect(openedTab(response)).toBeUndefined();
+    }
+  });
+
+  test("tab_open records the tab, tab_close gives it up, other tools record nothing", async () => {
+    await withBase((base) => {
+      const run = runTabsDir(base, PAYLOAD) ?? "";
+      expect(ownsTab(run, 25)).toBe(false);
+      recordTab(browsee("tab_open"), { url: "https://example.com" }, '{"tab":25}', run);
+      recordTab(browsee("tab_open"), {}, [{ type: "text", text: '{"tab":26}' }], run);
+      expect(ownsTab(run, 25)).toBe(true);
+      expect(ownsTab(run, 26)).toBe(true);
+      expect(ownsTab(run, 7)).toBe(false);
+      // Another run in the same session owns nothing of this one's.
+      expect(ownsTab(runTabsDir(base, { ...PAYLOAD, agent_id: "agent-b" }), 25)).toBe(false);
+
+      recordTab(browsee("navigate"), { tab: 7 }, '{"tab":7}', run);
+      expect(ownsTab(run, 7)).toBe(false);
+
+      recordTab(browsee("tab_close"), { tab: 25 }, "closed", run);
+      expect(ownsTab(run, 25)).toBe(false);
+      expect(ownsTab(run, 26)).toBe(true);
+    });
+  });
+
+  test("a missing run dir owns nothing", () => {
+    expect(ownsTab(undefined, 25)).toBe(false);
+    expect(ownsTab(join(HOME, "nowhere"), 25)).toBe(false);
   });
 });
 
@@ -635,6 +959,39 @@ describe("as a process", () => {
     };
     expect(out.hookSpecificOutput.permissionDecision).toBe("ask");
     expect(out.hookSpecificOutput.permissionDecisionReason).toContain("http://localhost:3000/");
+  });
+
+  // login blocks on every host: for Chrome, off macOS, and on the browsee fallback.
+  test("a blocked browsee tool exits 2 with a block envelope", async () => {
+    const r = await run(JSON.stringify({ tool_name: browsee("login"), tool_input: { tab: 3 } }));
+    expect(r.exit).toBe(2);
+    const out = JSON.parse(r.stdout) as { decision: string; reason: string };
+    expect(out.decision).toBe("block");
+    expect(out.reason.startsWith("[Browser] login")).toBe(true);
+  });
+
+  test("PostToolUse on tab_open records the tab under the run dir and exits 0", async () => {
+    const home = realpathSync(await mkdtemp(join(tmpdir(), "cc-browser-guard-")));
+    try {
+      const r = await spawnCapture(["bun", HOOK], {
+        env: { HOME: home, USERPROFILE: home, TMPDIR: home, TEMP: home, TMP: home },
+        stdin: JSON.stringify({
+          hook_event_name: "PostToolUse",
+          session_id: "sess-1",
+          agent_id: "agent-a",
+          tool_name: browsee("tab_open"),
+          tool_input: { url: "https://example.com" },
+          tool_response: [{ type: "text", text: '{"tab":25}' }],
+        }),
+      });
+      expect(r.exit).toBe(0);
+      expect(r.stdout).toBe("");
+      const run = join(home, "claude-browser-tabs", "sess-1-agent-a");
+      expect(ownsTab(run, 25)).toBe(true);
+      expect(statSync(join(home, "claude-browser-tabs")).mode & 0o777).toBe(0o700);
+    } finally {
+      await rm(home, { recursive: true, force: true });
+    }
   });
 
   test("Write outside the findings dir exits 2", async () => {

@@ -20,9 +20,16 @@
 //
 // Windows: Claude Code closes the server's stdin instead of signalling it, and
 // chrome-devtools-mcp then closes Chrome over CDP, so the hook does nothing there.
+//
+// On every platform it first deletes the run's browsee tab records
+// (browser-guard.ts), which the guard writes on the browsee fallback.
 
+import { realpathSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { basename } from "node:path";
+import { processIO } from "../lib/hook-runtime.ts";
 import { type LockState, pidAlive, profileDir, profileLock } from "../scripts/browser-signin.ts";
+import { runTabsDir } from "./browser-guard.ts";
 
 export const WAIT_MS = 8_000;
 
@@ -113,6 +120,12 @@ export async function waitForExit(
   return !isAlive(pid);
 }
 
+/** Delete the tab records of the run this SubagentStop payload ends. Other runs keep theirs. */
+export function forgetTabs(base: string, payload: Record<string, unknown>): void {
+  const dir = runTabsDir(base, payload);
+  if (dir) rmSync(dir, { recursive: true, force: true });
+}
+
 /** Parses `ps -A -o pid=,ppid=,comm=`; comm may contain spaces ("Google Chrome"). */
 export function parsePs(output: string): ProcTable {
   const procs = new Map<number, ProcInfo>();
@@ -124,6 +137,11 @@ export function parsePs(output: string): ProcTable {
 }
 
 async function main(): Promise<void> {
+  try {
+    forgetTabs(realpathSync(tmpdir()), await processIO.hookInput<Record<string, unknown>>());
+  } catch {
+    // The records are keyed on this run, so a leftover one grants nothing later.
+  }
   if (process.platform === "win32") return;
   const lock = profileLock(profileDir());
   if (lock.state !== "in-use") return;
