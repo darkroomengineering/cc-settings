@@ -602,12 +602,14 @@ function analyzeGitAfterVerb(afterVerb: string, cmd: string, segment: string): v
 }
 
 // A git command as the parser reads it: quotes removed and `$'...'` decoded,
-// so `git "stash" clear` and `git $'st\x61sh' clear` read as `stash`.
-function checkGitWords(c: Command, cmd: string, segment: string): void {
-  const at = readGitGlobals(c.args).sub;
-  checkGitSubcommand(c.args[at] ?? "", c.args.slice(at + 1), cmd, () =>
-    forceCheckKey(segment, c.args),
-  );
+// so `git "stash" clear` and `git $'st\x61sh' clear` read as `stash`. A
+// variable the hook trusts is filled in (`S=stash; git $S clear`).
+function checkGitWords(c: Command, ctx: ShellCtx, cmd: string, segment: string): void {
+  const forceKey = (): string => forceCheckKey(segment, c.args);
+  for (const args of [c.args, trustedSubcommandReading(c.args, ctx) ?? []]) {
+    const at = readGitGlobals(args).sub;
+    checkGitSubcommand(args[at] ?? "", args.slice(at + 1), cmd, forceKey);
+  }
 }
 
 // `words` are the arguments after the subcommand. `forceKey` names the push
@@ -1352,7 +1354,9 @@ function globSubcommandReadings(args: string[]): string[][] {
     sub = readGitGlobals(words).sub;
   }
   const subWord = words[sub] ?? "";
-  if (/[?*[]/.test(subWord)) {
+  // bash fills in a variable before it matches the glob, so a word holding
+  // one is matched once `stageForms` has filled it in.
+  if (/[?*[]/.test(subWord) && !/[$`]/.test(subWord)) {
     return globNames(subWord, GUARDED_GIT_SUBCOMMANDS).map((name) => put([name], words, sub));
   }
   return words.join("\0") === args.join("\0") ? [] : [words];
@@ -1373,8 +1377,18 @@ function stageForms(c: Command, ctx: ShellCtx, seg: ShellSegment): Command[] {
     // bash matches a glob after it fills in variables and substitutions
     // (`S=st; git ${S}a?h clear`).
     for (const filled of [form.args, ...subcommandReadings(form.args, ctx, seg)]) {
-      for (const args of globSubcommandReadings(filled))
+      for (const args of globSubcommandReadings(filled)) {
         forms.push(reparse(["git", ...args], form));
+        // bash expands a brace list before it fills in variables, so a
+        // variable the list moves into the subcommand is filled in here
+        // (`X=st; git {-P,-p} ${X}a?h clear`). Only a trusted value is used:
+        // a guess would add a reading to every `git {a,b} $X` command.
+        const trusted = trustedSubcommandReading(args, ctx);
+        if (!trusted) continue;
+        const globbed = globSubcommandReadings(trusted);
+        for (const again of globbed.length > 0 ? globbed : [trusted])
+          forms.push(reparse(["git", ...again], form));
+      }
     }
   }
   return forms;
@@ -1861,8 +1875,8 @@ function subcommandReadings(args: string[], ctx: ShellCtx, seg: ShellSegment): s
     ...splitWords(text, ctx),
     ...args.slice(at + 1),
   ];
-  const trusted = expandVars(word, ctx);
-  if (!/[$`]/.test(trusted)) return [put(trusted)];
+  const trusted = trustedSubcommandReading(args, ctx);
+  if (trusted) return [trusted];
   const guessed = word.replace(VAR_REF_RE, (m, braced, bare) => {
     const name = (braced ?? bare) as string;
     return ctx.guesses.get(name) ?? knownVar(name, ctx) ?? m;
@@ -1876,6 +1890,17 @@ function subcommandReadings(args: string[], ctx: ShellCtx, seg: ShellSegment): s
     if (output !== null) texts.add(guessed.replaceAll(SUBSTITUTION, () => output));
   }
   return [...texts].filter((text) => !/[$`]/.test(text)).map(put);
+}
+
+// The arguments with variables in the subcommand word filled in; null when the
+// word holds none, or one the hook does not trust.
+function trustedSubcommandReading(args: string[], ctx: ShellCtx): string[] | null {
+  const at = readGitGlobals(args).sub;
+  const word = args[at];
+  if (word === undefined || !/[$`]/.test(word)) return null;
+  const trusted = expandVars(word, ctx);
+  if (/[$`]/.test(trusted)) return null;
+  return [...args.slice(0, at), ...splitWords(trusted, ctx), ...args.slice(at + 1)];
 }
 
 // Null when the args are not a ref update, or one that changes nothing
@@ -3765,7 +3790,7 @@ function analyzeSegment(
           seg,
           chained && c.chdirs.length > 0 ? [null] : rmDirs,
         );
-      if (c.word === "git") checkGitWords(c, text, seg.clean);
+      if (c.word === "git") checkGitWords(c, ctx, text, seg.clean);
       for (const at of dirs) {
         checkSecretReaders(c, at, text);
         checkGhWrites(c, at, text);

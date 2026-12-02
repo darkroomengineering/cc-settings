@@ -512,6 +512,10 @@ describe("TS safety-net — a git subcommand is read without its quotes", () => 
     'git "reset" --merge',
     'git "checkout" -- .',
     'git "push" --force origin feature',
+    // biome-ignore lint/suspicious/noTemplateCurlyInString: a shell variable
+    "X=st; git {-P,-p} ${X}a?h clear",
+    "X=stash; git {-P,-p} $X clear",
+    "S=stash; git $S clear",
   ]) {
     test(`block: ${cmd}`, () => expectBlock(cmd));
   }
