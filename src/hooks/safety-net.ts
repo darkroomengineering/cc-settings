@@ -1354,12 +1354,17 @@ function globSubcommandReadings(args: string[]): string[][] {
     sub = readGitGlobals(words).sub;
   }
   const subWord = words[sub] ?? "";
-  // bash fills in a variable before it matches the glob, so a word holding
-  // one is matched once `stageForms` has filled it in.
-  if (/[?*[]/.test(subWord) && !/[$`]/.test(subWord)) {
-    return globNames(subWord, GUARDED_GIT_SUBCOMMANDS).map((name) => put([name], words, sub));
+  const changed = words.join("\0") !== args.join("\0");
+  if (/[?*[]/.test(subWord)) {
+    const matched = globNames(subWord, GUARDED_GIT_SUBCOMMANDS).map((name) =>
+      put([name], words, sub),
+    );
+    // bash fills in a variable before it matches the glob, so the words a list
+    // made are kept for `stageForms` to fill in and match again. A `$` may also
+    // be a character in a bracket (`sta[s$]h`), so the match above stays.
+    return changed && /[$`]/.test(subWord) ? [...matched, words] : matched;
   }
-  return words.join("\0") === args.join("\0") ? [] : [words];
+  return changed ? [words] : [];
 }
 
 // Every command a stage may run: each form of its command word, each again

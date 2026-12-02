@@ -3250,6 +3250,10 @@ describe("TS safety-net — updates of main or master", () => {
       "git commi[a-Z] --no-verify -m x",
       "git st[!A-z]sh clear",
       "/bin/bash -c 'git st[a-Z]sh clear'",
+      // A `$` in a bracket is a character, not a variable.
+      "git sta[s$]h clear",
+      "git comm[i$]t --no-verify -m x",
+      "git {-P,-p} sta[s$]h clear",
       // A list can put git options in front of the subcommand.
       "git {-p,stash} clear",
       "git {--no-pager,commit} --no-verify -m x",
