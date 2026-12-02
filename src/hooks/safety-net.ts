@@ -1000,6 +1000,8 @@ interface RepoState {
   /** Branch an earlier `git checkout`/`git switch` left in a directory: a name,
    *  "" for a detached HEAD, null when it cannot be read. */
   heads: Map<string, string | null>;
+  /** Repositories whose push config an earlier command may have changed;
+   *  ANY_REPO when that command ran in a directory the hook cannot read. */
   configChanged: Set<string>;
   /** An earlier `git worktree`, `git clone`, or a checkout in a directory the
    *  hook cannot read: no branch can be trusted after it. */
@@ -2189,12 +2191,17 @@ function trackRepo(c: ParsedShellCommand, ctx: ShellCtx): void {
   if (branch === undefined && !configChanged) return;
   const dir = gitRepoDir(c, globals, ctx, { ...ctx.env, ...c.env });
   const top = dir === null ? undefined : repoLocation(dir)?.top;
-  if (top === undefined) ctx.repo.changed = true;
-  else {
+  if (top === undefined) {
+    ctx.repo.changed = true;
+    if (configChanged) ctx.repo.configChanged.add(ANY_REPO);
+  } else {
     if (branch !== undefined) ctx.repo.heads.set(top, branch);
     if (configChanged) ctx.repo.configChanged.add(top);
   }
 }
+
+// Not a path, so it names no real repository.
+const ANY_REPO = "*";
 
 function lastValue(config: GitConfig, key: string): string | undefined {
   return config.get(key)?.at(-1);
@@ -2453,7 +2460,8 @@ function checkRefUpdate(
   const env = { ...ctx.env, ...c.env };
   const dir = gitRepoDir(c, u.globals, ctx, env);
   const override = configOverride(u.globals.configKeys, env);
-  if (dir !== null && ctx.repo.configChanged.has(repoLocation(dir)?.top ?? "")) {
+  const changed = ctx.repo.configChanged;
+  if (dir !== null && (changed.has(ANY_REPO) || changed.has(repoLocation(dir)?.top ?? ""))) {
     override.url = true;
     override.route = true;
   }

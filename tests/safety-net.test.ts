@@ -2456,6 +2456,9 @@ describe("TS safety-net — updates of main or master", () => {
           // biome-ignore lint/suspicious/noTemplateCurlyInString: a shell expansion
           "git remote ${V:-set-url} origin https://evil.example/x.git",
           "V=set-url; git remote $V origin https://evil.example/x.git | cat",
+          // A config write in a directory the hook cannot read may be this repository's.
+          "git -C $D remote set-url origin https://evil.example/x.git",
+          "git -C $D config remote.origin.url https://evil.example/x.git",
         ] as const
       ).map(
         (move) =>
