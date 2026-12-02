@@ -504,6 +504,33 @@ describe("TS safety-net — git destructive → BLOCK", () => {
   }
 });
 
+describe("TS safety-net — a git subcommand is read without its quotes", () => {
+  for (const cmd of [
+    'git "stash" clear',
+    "git st''ash clear",
+    "git $'st\\x61sh' clear",
+    'git "reset" --merge',
+    'git "checkout" -- .',
+    'git "push" --force origin feature',
+  ]) {
+    test(`block: ${cmd}`, () => expectBlock(cmd));
+  }
+  for (const cmd of [
+    'git "log" --oneline',
+    'git commit -m "stash clear"',
+    'echo "git stash clear"',
+    'git "status"',
+    'git checkout -b "my branch"',
+    'git stash push -m "clear"',
+    'git commit -m "--merge"',
+    'git -c "user.name=stash clear" status',
+    'git -C "/tmp/x stash" status',
+    'git checkout "main"',
+  ]) {
+    test(`allow: ${cmd}`, () => expectAllow(cmd));
+  }
+});
+
 describe("TS safety-net — force-with-lease without a refspec uses the current branch", () => {
   function repoOn(branch: string): string {
     const dir = mkdtempSync(join(tmpdir(), "cc-safety-net-branch-"));

@@ -585,22 +585,48 @@ function looksLikePathspec(token: string): boolean {
   return /\.[a-zA-Z0-9]{1,10}$/.test(lastSegment);
 }
 
+// The text after a `git` word anywhere in the command, split on whitespace.
+// This reads git behind a command the parser does not unwrap
+// (`script -q /dev/null git ...`); `checkGitWords` reads the parsed command.
 function analyzeGitAfterVerb(afterVerb: string, cmd: string, segment: string): void {
   const afterGlobal = stripGitGlobalOpts(afterVerb.trimStart());
   if (!afterGlobal) return;
 
   const [sub = "", ...rest] = afterGlobal.split(/\s+/);
-  const subargs = rest.join(" ");
+  const forceKey = (): string =>
+    forceCheckKey(segment, parseCommand(splitPipes(`git ${afterVerb}`)[0] ?? "").args);
+  checkGitSubcommand(sub, rest, cmd, forceKey);
+  // `tokenizeArgs` keeps a quoted path whole but reads no backslash escape,
+  // so a typed `\"` can open a quote that hides the next word: read both.
+  if (sub === "checkout") checkGitSubcommand(sub, tokenizeArgs(rest.join(" ")), cmd, forceKey);
+}
 
+// A git command as the parser reads it: quotes removed and `$'...'` decoded,
+// so `git "stash" clear` and `git $'st\x61sh' clear` read as `stash`.
+function checkGitWords(c: Command, cmd: string, segment: string): void {
+  const at = readGitGlobals(c.args).sub;
+  checkGitSubcommand(c.args[at] ?? "", c.args.slice(at + 1), cmd, () =>
+    forceCheckKey(segment, c.args),
+  );
+}
+
+// `words` are the arguments after the subcommand. `forceKey` names the push
+// for the force check the push rule may clear later.
+function checkGitSubcommand(
+  sub: string,
+  words: string[],
+  cmd: string,
+  forceKey: () => string,
+): void {
   switch (sub) {
     case "checkout": {
       // ALLOW: branch creation/orphan
-      if (/^-b\s/.test(subargs) || /^-B\s/.test(subargs) || /^--orphan\s/.test(subargs)) return;
+      if (/^(?:-b|-B|--orphan)$/.test(words[0] ?? "") && words.length > 1) return;
       // BLOCK: git checkout -- <anything>
-      if (/\s--\s|^--\s/.test(` ${subargs} `)) {
+      if (words.includes("--")) {
         block("git checkout -- discards uncommitted changes", cmd, "git-discard-worktree");
       }
-      if (subargs.includes("--pathspec-from-file")) {
+      if (words.some((t) => t.includes("--pathspec-from-file"))) {
         block(
           "git checkout --pathspec-from-file discards uncommitted changes",
           cmd,
@@ -610,11 +636,7 @@ function analyzeGitAfterVerb(afterVerb: string, cmd: string, segment: string): v
       // BLOCK: bareword pathspec-looking targets (`git checkout .`,
       // `git checkout src/file.ts`) — same hazard as the `--` form, just
       // without the explicit separator.
-      // `tokenizeArgs` keeps a quoted path whole but reads no backslash escape,
-      // so a typed `\"` can open a quote that hides the next word: read both.
-      const positional = [...subargs.split(/\s+/), ...tokenizeArgs(subargs)].filter(
-        (t) => t && !t.startsWith("-"),
-      );
+      const positional = words.filter((t) => t && !t.startsWith("-"));
       if (positional.some((t) => looksLikePathspec(t))) {
         block(
           "git checkout <path> discards uncommitted changes without --",
@@ -625,8 +647,8 @@ function analyzeGitAfterVerb(afterVerb: string, cmd: string, segment: string): v
       return;
     }
     case "restore": {
-      const hasStaged = /(^|\s)(--staged|-S)(\s|$)/.test(` ${subargs} `);
-      const hasWorktree = /(^|\s)(--worktree|-W)(\s|$)/.test(` ${subargs} `);
+      const hasStaged = words.some((t) => t === "--staged" || t === "-S");
+      const hasWorktree = words.some((t) => t === "--worktree" || t === "-W");
       if (hasStaged) {
         if (hasWorktree)
           block(
@@ -638,7 +660,7 @@ function analyzeGitAfterVerb(afterVerb: string, cmd: string, segment: string): v
       }
       if (hasWorktree)
         block("git restore --worktree discards working tree changes", cmd, "git-discard-worktree");
-      if (subargs.trim().length > 0) {
+      if (words.some((t) => t.trim().length > 0)) {
         block(
           "git restore without --staged discards working tree changes",
           cmd,
@@ -650,14 +672,14 @@ function analyzeGitAfterVerb(afterVerb: string, cmd: string, segment: string): v
     // `git reset --hard`, `git clean -f`, and `git worktree remove --force` are
     // allowed so agents can finish cleanup without a manual handoff.
     case "reset": {
-      if (/(^|\s)--merge(\s|$)/.test(` ${subargs} `))
+      if (words.includes("--merge"))
         block("git reset --merge can discard uncommitted changes", cmd);
       return;
     }
     case "send-pack":
     case "push": {
-      if (subargs.includes("--force-with-lease")) {
-        const targets = subargs.split(/\s+/).filter((t) => t && !t.startsWith("-"));
+      if (words.some((t) => t.includes("--force-with-lease"))) {
+        const targets = words.filter((t) => t && !t.startsWith("-"));
         // Without a refspec (`git push --force-with-lease [remote]`) the
         // destination is the current branch, so resolve it.
         const refspecs = targets.length > 1 ? targets.slice(1) : [currentBranch() ?? ""];
@@ -665,25 +687,22 @@ function analyzeGitAfterVerb(afterVerb: string, cmd: string, segment: string): v
           block(`git ${sub} --force-with-lease to main or master rewrites shared history`, cmd);
         return;
       }
-      const padded = ` ${subargs} `;
       const forceBlock = (): void => {
         const reason = `git ${sub} --force can overwrite remote history`;
         block(reason, cmd, sub === "push" ? "git-force-push" : undefined);
-        const stage = splitPipes(`git ${afterVerb}`)[0] ?? "";
-        pendingForceChecks.set(forceCheckKey(segment, parseCommand(stage).args), { reason, cmd });
+        pendingForceChecks.set(forceKey(), { reason, cmd });
       };
-      if (/(^|\s)--force(\s|$)/.test(padded)) forceBlock();
+      if (words.includes("--force")) forceBlock();
       // Bundled short flags: `-uf`, `-fu`, etc. all include a force flag
       // even though the literal string "-f" never appears standalone.
-      if (/(^|\s)-[a-zA-Z]*f[a-zA-Z]*(\s|$)/.test(padded)) forceBlock();
+      if (words.some((t) => /^-[a-zA-Z]*f[a-zA-Z]*$/.test(t))) forceBlock();
       return;
     }
     // `git branch -D` and `git stash drop` are reflog-recoverable, so the
     // permission layer asks instead of this hook blocking (config/30-permissions.json
     // `ask`). `git stash clear` discards every entry.
     case "stash": {
-      const stashAction = (subargs.split(/\s+/)[0] ?? "").trim();
-      if (stashAction === "clear")
+      if (words[0] === "clear")
         block("git stash clear permanently deletes all stashed changes", cmd, "git-stash-clear");
       return;
     }
@@ -3746,6 +3765,7 @@ function analyzeSegment(
           seg,
           chained && c.chdirs.length > 0 ? [null] : rmDirs,
         );
+      if (c.word === "git") checkGitWords(c, text, seg.clean);
       for (const at of dirs) {
         checkSecretReaders(c, at, text);
         checkGhWrites(c, at, text);
