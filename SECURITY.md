@@ -670,8 +670,12 @@ rules it holds for; one that names none holds for the push rule:
   with each `${X:-word}`, `${X-word}`, `${X:=word}`, `${X=word}`,
   `${X:+word}` and `${X+word}` replaced by its text, innermost first, since
   the shell may put that text there: `${X:-eval} "git push origin
-  +HEAD:main"`, `${X:-bash} -c '...'`, `${R:-rm} -rf ~` and `${X:-git push}
-  --force origin main` block. The word
+  +HEAD:main"`, `${X:-bash} -c '...'`, `${R:-rm} -rf ~`, `${X:-git push}
+  --force origin main` and `${X:-$(echo rm)} -rf ~` block. A reference
+  still left after that, which is anything but a plain `${NAME}`, asks:
+  a positional, array or nameless reference (`${1:-rm}`, `${A[0]:-rm}`,
+  `${:-rm}`), another modifier (`${X#y}`), or defaults nested more than 16
+  deep. The word
   with the text that a
   substitution's `echo`, `printf` or `cat` of a heredoc prints pasted in
   (`$(echo git push origin main)`); that text is a guess, since escapes,
@@ -764,15 +768,19 @@ rules it holds for; one that names none holds for the push rule:
   local disk asks, as it does after the literal command.
 - **zsh glob groups.** zsh reads a `(` inside or after an argument word as a
   glob group, where bash sees a syntax error and the scanner a subshell. The
-  line is read once more with each such group written as a brace list:
-  `(a|b)` as `{a,b}`, a group that ends its word as either nothing or its
-  text (it may be a glob qualifier such as `(N)`), and any other group as
-  its text. `git (push|x) --force origin main`, `git pu(s)h --force origin
-  main`, `git pu?h(N) --force origin main` and `/bin/r(m) -rf ~` block. A
-  group holding whitespace, a quote, a `$` or an operator is not a glob and
-  stays as typed, and so do `$(`, `<(`, `=(`, `()` and a `(` after `if`,
-  `in` or another keyword. A group longer than 256 characters is not read
-  and the command asks.
+  line is read once more for each text the groups may match, one
+  combination at a time: `(a|b)` as `a` and as `b`, a group that ends its
+  word also as nothing (it may be a glob qualifier such as `(N)`), and any
+  other group as its text. Each of these readings starts from the state the
+  line started with. `git (push|x) --force origin main`,
+  `git (x|push) --force origin main`, `git pu(s)h --force origin main`,
+  `git pu?h(N) --force origin main` and `/bin/r(m) -rf ~` block. Past 16
+  texts for one group, or 16 combinations on a line, the rest are not read
+  and the command asks, and so does a group longer than 256 characters. A
+  group holding whitespace or an operator is not a glob, and neither are
+  `$(`, `<(`, `=(`, `()` or a `(` after `if`, `in` or another keyword. A
+  group holding a quote, a `$` or a backslash may be a glob in zsh, but it is
+  not read.
 - **Git subcommands that are not literal text.** When the word after `git`
   and its options holds a variable or a substitution, the push rule and the
   git hook rule read the command more than once. A variable the hook trusts
@@ -936,10 +944,15 @@ Known limits, open for a follow-up:
   zsh's `KSH_GLOB`) and zsh's `EXTENDED_GLOB` operators (`#`, `~`, `^`) are
   not read: `git @(push|x) --force origin main` passes. Both are off by
   default in a non-interactive shell.
-- The default text of a `${X:-word}` reference is read in a command word and
-  a git subcommand only. In other arguments it is not:
-  `rm ${F:--rf} ~` passes, and `git push ${F:---force} origin main` asks
-  instead of blocking.
+- The default text of a `${X:-word}` reference is read in a command word
+  only. In a git subcommand the word is one the hook cannot read, which the
+  push rule reads as `push` (`git ${P:-push} origin +HEAD:main` blocks),
+  but `git ${S:-stash} clear` and `git ${C:-commit} -n -m x` pass. In other
+  arguments it is not read either: `rm ${F:--rf} ~` passes, and
+  `git push ${F:---force} origin main` asks instead of blocking.
+- A zsh glob group holding a quote, a `$` or a backslash (`git pu("s")h`),
+  and one written in a comment, a heredoc or across a line continuation, is
+  not read.
 - A zsh global alias (`alias -g`), which expands outside command position, is
   read as an ordinary alias. An alias defined in a shell startup file is not
   seen, nor is one defined by text the hook cannot read: an `eval` of a
