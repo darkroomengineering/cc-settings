@@ -27,6 +27,16 @@ async function decide(cmd: string): Promise<{ decision: Decision; ms: number }> 
   return { decision, ms: performance.now() - started };
 }
 
+describe("TS safety-net — zsh glob groups stay bounded in time", () => {
+  // Each `(` after a space looks back for the word in front of it, not at the
+  // whole line before it.
+  test("many groups after spaces", async () => {
+    await decide("grep KEY README.md");
+    const { ms } = await decide(`git log ${"a (b c) ".repeat(8000)}`);
+    expect(ms).toBeLessThan(500);
+  });
+});
+
 describe("TS safety-net — brace expansion stays bounded in time", () => {
   const nested = `${"{".repeat(1000)}${"{a,b}".repeat(6)}`;
 

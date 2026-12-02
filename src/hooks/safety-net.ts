@@ -3969,10 +3969,13 @@ function groupMayGlob(cmd: string, at: number): boolean {
   const glued = cmd[at - 1];
   if (glued === undefined) return false;
   if (!/[ \t]/.test(glued)) return !/[\n$=<>(){}[;&|!]/.test(glued);
-  // A word on an earlier line ends its own command.
-  const before = cmd.slice(0, at).replace(/[ \t]+$/, "");
-  const word = before.match(/[^\s;&|(){}]+$/)?.[0];
-  return word !== undefined && !GROUP_KEYWORDS.has(word);
+  // The word in front, found by walking back so a line of many groups stays
+  // linear. A word on an earlier line ends its own command.
+  let end = at - 1;
+  while (end >= 0 && (cmd[end] === " " || cmd[end] === "\t")) end--;
+  let start = end;
+  while (start >= 0 && !/[\s;&|(){}]/.test(cmd[start] as string)) start--;
+  return start < end && !GROUP_KEYWORDS.has(cmd.slice(start + 1, end + 1));
 }
 
 // The index past the `)` that closes the group opening at `at`; -1 when the
