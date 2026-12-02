@@ -17,7 +17,7 @@ Routing principle: **explore on the cheaper tier, edit on the session's model, d
 | `maestro` | **claude-opus-5-5** | Orchestration needs the strongest default reasoning |
 | `planner` | **claude-fable-5-2** | Runs rarely and its plan steers the whole change, so the 2x price buys the most here |
 | `reviewer` | **claude-sonnet-5-5** | Diff-reading is bulk work; cross-model `codex-verifier` provides the independent second gate |
-| `implementer` | **inherit** | Edits code, so it follows the session model instead of a pin |
+| `implementer` | **claude-sonnet-5-5** | Passed as often as Opus 5.5 on two delegated coding tasks at about 13% lower cost per run (OSS-302); pass `model:` on the Agent call for a task that needs more |
 | `security-reviewer` | **claude-opus-5-5** | Analysis feeding the session's decision |
 | `tester` | **inherit** | Writes and edits test files, so it follows the session model |
 | `browser` | **inherit** | Reads untrusted page text; a stronger model resists injected instructions and misread figures |
@@ -26,7 +26,7 @@ Routing principle: **explore on the cheaper tier, edit on the session's model, d
 | `codex-verifier` | **claude-sonnet-5-5** | Independent cross-model check via the Codex CLI — the value is a different model family reviewing the diff, not raw reasoning depth on the Claude side |
 | `linear` | **claude-sonnet-5-5** | Ticket bookkeeping through the Linear MCP; mechanical, and it runs at every milestone of every unit of work |
 
-The fan-out tier is Claude Sonnet 5.5 (`claude-sonnet-5-5`, $2/$10 per MTok, half Opus 5.5). It roughly matches Opus 5.5 on agentic coding (Terminal-Bench 4.0 70.6% vs 66.4%, CursorBench 4.0 55.5% vs 57.8%) but trails it on code review (FrontierCode 1.1 46.2% vs 54.4%), which is why the split holds: `explore`, `reviewer`, and `codex-verifier` stay on Sonnet for read-only fan-out and consult work at a fraction of Opus cost, the code-editing agents (`implementer`, `tester`, `deslopper`) follow the session model, and the judgment-bearing agents that gate a decision (`maestro`, `planner`, `security-reviewer`) stay on the top tier. The tier is pinned by full ID because Claude Code 2.1.284 still resolves the `sonnet` alias to Sonnet 5; return to the alias once it moves.
+The fan-out tier is Claude Sonnet 5.5 (`claude-sonnet-5-5`, $2/$10 per MTok, half Opus 5.5). It roughly matches Opus 5.5 on agentic coding (Terminal-Bench 4.0 70.6% vs 66.4%, CursorBench 4.0 55.5% vs 57.8%) but trails it on code review (FrontierCode 1.1 46.2% vs 54.4%), which is why the split holds: `explore`, `reviewer`, and `codex-verifier` stay on Sonnet for read-only fan-out and consult work at a fraction of Opus cost, `implementer` runs on Sonnet because it matched Opus on briefed edits (OSS-302), `tester` and `deslopper` follow the session model, and the judgment-bearing agents that gate a decision (`maestro`, `planner`, `security-reviewer`) stay on the top tier. The tier is pinned by full ID because Claude Code 2.1.284 still resolves the `sonnet` alias to Sonnet 5; return to the alias once it moves.
 
 ## Codex tiers
 
@@ -74,7 +74,7 @@ Claude Code has a native **advisor** layered on the API's [advisor tool](https:/
 ## Effort and context details
 
 - Opus 5.5, Sonnet 5.5 and Fable 5.2 default to `medium` effort. Fable 5.2 offers `low`, `medium`, `high`, `xhigh` and `max`. `/effort` remembers a level per model, so a raise on Fable does not follow you to `/model opus`; the `s` option keeps a change session-only. An `/effort` change on Fable does not invalidate the prompt cache.
-- A subagent or teammate on a different model from the main session runs at that model's saved effort level, not the session's. The Sonnet-pinned `explore` and `reviewer` follow Sonnet's level; `implementer`, `tester` and `deslopper` inherit the session model, so they keep its effort.
+- A subagent or teammate on a different model from the main session runs at that model's saved effort level, not the session's. The Sonnet-pinned `explore` and `reviewer` follow Sonnet's level, and `implementer` pins `effort: high` in its frontmatter; `tester` and `deslopper` inherit the session model, so they keep its effort.
 - On Fable, `low` is viable for routine turns, but at `low` it answers from memory instead of searching.
 - `ultracode` is its own `/effort` toggle for automatic dynamic workflows at any effort level; pair it with `xhigh` when the run needs depth.
 - The 200K working ceiling exists because Opus-tier input above 200K bills at the long-context premium. Fable 5, 5.1 and 5.2 default to a 1M window at standard rates, so on Fable the ceiling is about usage limits and attention, and compaction can run later.

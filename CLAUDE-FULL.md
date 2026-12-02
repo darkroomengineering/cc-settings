@@ -153,10 +153,11 @@ read-only bridge (`claude-run.ts`, `claude-verifier`) to Opus 5.5.
 - **Opus 5.5:** the session, `maestro`, and `security-reviewer`.
 - **Fable 5.2:** `planner` and the advisor; `/model claude-fable-5-2`
   steps up for hard planning or stuck work; never tight loop bodies.
-- **Session model:** agents that edit code (`implementer`, `tester`,
-  `deslopper`) use `model: inherit`, so your model choice applies.
-- **Sonnet:** loop bodies and read-only fan-out (`explore`, `reviewer`, the
-  subagent default; pin `/loop` invocations explicitly).
+- **Session model:** `tester` and `deslopper` use `model: inherit`, so your
+  model choice applies.
+- **Sonnet:** `implementer`, loop bodies and read-only fan-out (`explore`,
+  `reviewer`, the subagent default; pin `/loop` invocations explicitly). Pass
+  `model:` on the Agent call when one implementer task needs a stronger model.
 - **Codex:** the `codex-verify` SessionStart hook injects the current routing
   and review policy when the bridge is up; if that notice is absent, the bridge
   is down, so proceed Claude-only. `quota-steer` injects routing changes as
