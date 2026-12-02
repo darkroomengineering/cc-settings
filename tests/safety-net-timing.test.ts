@@ -29,11 +29,12 @@ async function decide(cmd: string): Promise<{ decision: Decision; ms: number }> 
 
 describe("TS safety-net — zsh glob groups stay bounded in time", () => {
   // Each `(` after a space looks back for the word in front of it, not at the
-  // whole line before it.
+  // whole line before it. At 128 KB a linear scan takes about 160 ms locally and
+  // a quadratic one about 4.6 s, so the limit leaves room for a slow CI runner.
   test("many groups after spaces", async () => {
     await decide("grep KEY README.md");
-    const { ms } = await decide(`git log ${"a (b c) ".repeat(8000)}`);
-    expect(ms).toBeLessThan(500);
+    const { ms } = await decide(`git log ${"a (b c) ".repeat(16000)}`);
+    expect(ms).toBeLessThan(2500);
   });
 });
 
