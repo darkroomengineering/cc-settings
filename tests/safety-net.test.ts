@@ -3570,6 +3570,43 @@ describe("TS safety-net — updates of main or master", () => {
     }
   });
 
+  describe("a zsh glob group holding a quote, a backslash or a $", () => {
+    const feature = repo("fix/x");
+    for (const cmd of [
+      "git pu('s')h --force origin main",
+      "git ('push'|x) --force origin main",
+      "git (pu\\sh|x) --force origin main",
+      'git pu("s")h --force origin main',
+      'git ("pu"sh|x) --force origin main',
+      // A `$` asks, and the alternatives the hook can read are still read.
+      "git (push|$X) --force origin main",
+      // The push rule reads a subcommand it cannot read as push.
+      "git pu($X)h --force origin main",
+      'git (x|"$P") --force origin main',
+    ]) {
+      test(`block: ${JSON.stringify(cmd)}`, () => expectBlock(cmd, feature));
+    }
+    for (const cmd of [
+      "ls x($X)",
+      "ls x(a|`echo b`)",
+      'ls x("$Y"|a)',
+      "git (x|`echo push`) --force origin main",
+    ]) {
+      test(`ask: ${JSON.stringify(cmd)}`, () => expectAsk(cmd, feature));
+    }
+    for (const cmd of [
+      "echo '(push|x)'",
+      "git add 'src/(a|b).ts'",
+      "ls x('a b'|c)",
+      "ls x('(a|b)'|c)",
+      "git (pu\\sh|x) origin fix/x",
+      // A quoted `(` is text: the file would be named `pu(s)h`.
+      "git pu('(s)')h --force origin main",
+    ]) {
+      test(`allow: ${JSON.stringify(cmd)}`, () => expectAllow(cmd, feature));
+    }
+  });
+
   describe("xargs input the hook cannot read", () => {
     const feature = repo("fix/x");
     for (const cmd of [

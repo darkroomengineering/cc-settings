@@ -813,8 +813,12 @@ rules it holds for; one that names none holds for the push rule:
   line `it's`, then `git pu(s)h --force origin main`), and with a quote that
   never closes read as a character. A `<<` that may be a shift is read both
   ways. A group may sit in a brace list (`git {(push|x),} --force origin
-  main`). A group holding a quote, a `$` or a backslash may be a glob in zsh,
-  but it is not read.
+  main`). Quotes and backslashes inside a group are removed before it is
+  read, as zsh does, so `git pu('s')h`, `git ('push'|x)` and
+  `git (pu\sh|x)` with `--force origin main` block, while a quoted `(` or
+  `|` stays text (`git pu('(s)')h` names a file `pu(s)h`). A group holding a
+  `$` or a backtick asks, and its other alternatives are still read:
+  `git (push|$X) --force origin main` blocks.
 - **Git subcommands that are not literal text.** When the word after `git`
   and its options holds a variable or a substitution, the push rule and the
   git hook rule read the command more than once. A variable the hook trusts
@@ -988,8 +992,6 @@ Known limits, open for a follow-up:
   but `git ${S:-stash} clear` and `git ${C:-commit} -n -m x` pass. In other
   arguments it is not read either: `rm ${F:--rf} ~` passes, and
   `git push ${F:---force} origin main` asks instead of blocking.
-- A zsh glob group holding a quote, a `$` or a backslash (`git pu("s")h`)
-  is not read.
 - A zsh global alias (`alias -g`), which expands outside command position, is
   read as an ordinary alias. An alias defined in a shell startup file is not
   seen, nor is one defined by text the hook cannot read: an `eval` of a

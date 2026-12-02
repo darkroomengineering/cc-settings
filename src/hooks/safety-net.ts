@@ -3970,7 +3970,7 @@ const COMMAND_KEYWORDS = new Set([
 // Keywords in command position that a name or a word follows (`for ((`,
 // `case x in (a|b)`).
 const NAME_KEYWORDS = new Set(["for", "select", "case", "function"]);
-const GROUP_BODY_RE = /[\s;&<>'"`\\$]/;
+const GROUP_BODY_RE = /[\s;&<>]/;
 
 // zsh reads a `(` inside or after an argument word as a glob group:
 // `git (push|x)`, `git pu(s)h` and `git pu?h(N)` run push beside a file named
@@ -3980,7 +3980,7 @@ const GROUP_BODY_RE = /[\s;&<>'"`\\$]/;
 // as nothing (it may be a glob qualifier, which drops out), and any other group
 // as its text. Empty when the line holds no such group. Past
 // MAX_ADDED_READINGS combinations the rest are not read and the command asks.
-// A group holding whitespace, a quote, a `$` or an operator is not read, and
+// A group holding whitespace or an operator is not read (see groupSpan), and
 // neither is `$(`, `<(`, `=(` or `()`. `ambiguous`: the line holds a `<<` that
 // may be a shift (ShellScan.readings), so it is read with heredocs and without.
 function zshGroupReadings(cmd: string, ambiguous: boolean): string[] {
@@ -4139,15 +4139,15 @@ function groupReadingsOf(
     ) {
       at.word += copy(arithmeticEnd(i));
     } else {
-      const span = argumentGroup() ? groupSpan(cmd, i) : -1;
-      const next = cmd[span] ?? "";
+      const group = argumentGroup() ? groupSpan(cmd, i) : null;
+      const next = group === null ? "" : (cmd[group.end] ?? "");
       const texts =
-        span < 0 ? null : groupTexts(cmd.slice(i, span), next === "" || /[\s;&|<>)]/.test(next));
-      if (texts !== null) {
+        group === null ? null : groupTexts(group.tokens, next === "" || /[\s;&|<>)]/.test(next));
+      if (group !== null && texts !== null) {
         pieces.push(text, texts);
         text = "";
         at.word += "()";
-        i = spanEnd = span;
+        i = spanEnd = group.end;
         continue;
       }
       open.push(at.word === "" ? null : { ...at, word: `${at.word}()` });
@@ -4169,50 +4169,83 @@ function groupReadingsOf(
   return { readings, unclosed };
 }
 
-// The index past the `)` that closes the group opening at `at`; -1 when the
-// group is empty or holds text that is not a glob. A group longer than
-// MAX_GLOB_WORD is not read and asks: bounding each search keeps a word of
-// many unclosed groups linear.
-function groupSpan(cmd: string, at: number): number {
+// A quoted or escaped character of a group as the readings spell it: bare
+// when the shell reads it the same either way, else escaped, so it stays
+// literal text and never adds a `(` the next pass would read as a group.
+function literalChar(ch: string): string {
+  if (/[\w./+:@%,-]/.test(ch)) return ch;
+  return ch === "\n" ? "'\n'" : `\\${ch}`;
+}
+
+// The group opening at `at`: the index past its `)`, and its body as tokens,
+// where an unquoted `(`, `|` or `)` is a token of its own and every other
+// token is text. zsh removes quotes and backslashes inside a group before it
+// matches, so `pu('s')h` is `pu(s)h`. A `$` or a backtick fills in text the
+// hook does not read: the command asks, and the rest of the group is still
+// read. Null when the group is empty, holds whitespace or an operator, or has
+// a quote that never closes. A group longer than MAX_GLOB_WORD is not read
+// and asks: bounding each search keeps a word of many unclosed groups linear.
+function groupSpan(cmd: string, at: number): { end: number; tokens: string[] } | null {
+  const tokens: string[] = [];
   let depth = 0;
+  const tooLong = (j: number): boolean => {
+    if (j - at <= MAX_GLOB_WORD) return false;
+    pendingAsks.push(UNREAD_COMMAND_ASK);
+    return true;
+  };
   for (let j = at; j < cmd.length; j++) {
-    if (j - at > MAX_GLOB_WORD) {
-      pendingAsks.push(UNREAD_COMMAND_ASK);
-      return -1;
-    }
+    if (tooLong(j)) return null;
     const ch = cmd[j] as string;
-    if (ch === "(") depth++;
-    else if (ch === ")") {
-      depth--;
-      if (depth === 0) return j === at + 1 ? -1 : j + 1;
-    } else if (GROUP_BODY_RE.test(ch)) return -1;
+    if (ch === "(" || ch === "|" || ch === ")") {
+      tokens.push(ch);
+      if (ch === "(") depth++;
+      else if (ch === ")" && --depth === 0)
+        return tokens.length === 2 ? null : { end: j + 1, tokens };
+    } else if (ch === "\\") {
+      j++;
+      if (j < cmd.length) tokens.push(literalChar(cmd[j] as string));
+    } else if (ch === "'" || ch === '"') {
+      for (j++; j < cmd.length && cmd[j] !== ch; j++) {
+        if (tooLong(j)) return null;
+        let c = cmd[j] as string;
+        if (ch === '"' && c === "\\" && /["\\$`\n]/.test(cmd[j + 1] ?? "")) c = cmd[++j] as string;
+        else if (ch === '"' && (c === "$" || c === "`")) pendingAsks.push(UNREAD_COMMAND_ASK);
+        tokens.push(literalChar(c));
+      }
+      if (j >= cmd.length) return null;
+    } else if (ch === "$" || ch === "`") {
+      pendingAsks.push(UNREAD_COMMAND_ASK);
+      tokens.push(ch);
+    } else if (GROUP_BODY_RE.test(ch)) return null;
+    else tokens.push(ch);
   }
-  return -1;
+  return null;
 }
 
 // The texts one group may match, nested groups included; null past
 // MAX_ADDED_READINGS, which asks. `last`: the group ends its word.
-function groupTexts(group: string, last: boolean): string[] | null {
+function groupTexts(group: string[], last: boolean): string[] | null {
   // For each open group: the texts in front of it, and its finished alternatives.
   const open: Array<{ before: string[]; done: string[] }> = [];
   let cur = [""];
   for (let k = 0; k < group.length; k++) {
-    const ch = group[k] as string;
+    const token = group[k] as string;
     const frame = open.at(-1);
-    if (ch === "(") {
+    if (token === "(") {
       open.push({ before: cur, done: [] });
       cur = [""];
-    } else if (ch === "|" && frame) {
+    } else if (token === "|" && frame) {
       frame.done.push(...cur);
       cur = [""];
-    } else if (ch === ")" && frame) {
+    } else if (token === ")" && frame) {
       open.pop();
-      const ends = k === group.length - 1 ? last : /[|)]/.test(group[k + 1] ?? "");
+      const after = group[k + 1];
+      const ends = k === group.length - 1 ? last : after === "|" || after === ")";
       const choices = [
         ...new Set([...(frame.done.length === 0 && ends ? [""] : []), ...frame.done, ...cur]),
       ];
       cur = frame.before.flatMap((head) => choices.map((choice) => head + choice));
-    } else cur = cur.map((head) => head + ch);
+    } else cur = cur.map((head) => head + token);
     if (cur.length > MAX_ADDED_READINGS) {
       pendingAsks.push(UNREAD_COMMAND_ASK);
       return null;
