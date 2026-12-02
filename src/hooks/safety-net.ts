@@ -91,8 +91,13 @@ let allowedChecks = new Set<string>();
 let plainRmInvocation = false;
 const pendingForceChecks = new Map<string, { reason: string; cmd: string }>();
 
-function forceCheckKey(cmd: string, args: string[]): string {
-  return JSON.stringify([cmd, args]);
+// A forced push is known by the segment it was typed in and its git arguments:
+// the text rule reads it from the segment or from a reading rebuilt from it, and
+// the push rule clears it from that segment's parsed command. The segment keeps
+// a proven-safe push from clearing the same push read inside a wrapper the
+// parser does not unwrap (`watch '... git push --force ...'; git push --force`).
+function forceCheckKey(segment: string, args: string[]): string {
+  return JSON.stringify([segment, args]);
 }
 
 function block(reason: string, cmd?: string): never;
@@ -532,13 +537,20 @@ function checkAiAttribution(cmd: string): void {
 // must strip the whole quoted path, or the leftover fragment hides the verb
 // from the destructive-op matcher.
 // The double-quoted atom tolerates backslash-escaped quotes inside the value
-// ("/repo \" x") so an embedded escape can't split the strip mid-path.
+// ("/repo \" x") so an embedded escape can't split the strip mid-path. A value
+// may be quoted pieces written next to each other (`'a'"'"'b'`, as `textWord`
+// spells a word holding both quotes); a backslash outside quotes escapes the
+// next character, as in the shell; a word with an unclosed quote is read up to
+// the next whitespace. `$'…'` is its own piece because `\'` inside it is an
+// escaped quote, not the close; read as `$` plus `'…'`, the quote would run on
+// and swallow the subcommand.
+const GIT_OPT_VALUE = String.raw`(?:(?:\$'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*"|'[^']*'|\\.|\$(?!')|[^\s"'\\$])+(?=\s|$)|\S+)`;
 const GIT_GLOBAL_OPT_PATTERNS = [
-  /^-[Cc]\s+("(?:[^"\\]|\\.)*"|'[^']*'|\S+)\s*/, // -C <path>
-  /^--(git-dir|work-tree)=("(?:[^"\\]|\\.)*"|'[^']*'|\S+)\s*/, // --git-dir=<path> / --work-tree=<path>
-  /^--(git-dir|work-tree)\s+("(?:[^"\\]|\\.)*"|'[^']*'|\S+)\s*/, // --git-dir <path> / --work-tree <path>
-  /^--(namespace|super-prefix|attr-source)\s+("(?:[^"\\]|\\.)*"|'[^']*'|\S+)\s*/, // options with a separate value
-  /^--?[A-Za-z][\w-]*(?:=\S*)?\s*/, // any other global option: --bare, -P, --no-optional-locks, ...
+  new RegExp(String.raw`^-[Cc]\s+(${GIT_OPT_VALUE})\s*`), // -C <path>
+  new RegExp(String.raw`^--(git-dir|work-tree)=(${GIT_OPT_VALUE})\s*`), // --git-dir=<path> / --work-tree=<path>
+  new RegExp(String.raw`^--(git-dir|work-tree)\s+(${GIT_OPT_VALUE})\s*`), // --git-dir <path> / --work-tree <path>
+  new RegExp(String.raw`^--(namespace|super-prefix|attr-source)\s+(${GIT_OPT_VALUE})\s*`), // options with a separate value
+  new RegExp(String.raw`^--?[A-Za-z][\w-]*(?:=${GIT_OPT_VALUE}?)?\s*`), // any other global option: --bare, -P, --no-optional-locks, ...
 ];
 
 function stripGitGlobalOpts(rest: string): string {
@@ -573,7 +585,7 @@ function looksLikePathspec(token: string): boolean {
   return /\.[a-zA-Z0-9]{1,10}$/.test(lastSegment);
 }
 
-function analyzeGitAfterVerb(afterVerb: string, cmd: string): void {
+function analyzeGitAfterVerb(afterVerb: string, cmd: string, segment: string): void {
   const afterGlobal = stripGitGlobalOpts(afterVerb.trimStart());
   if (!afterGlobal) return;
 
@@ -598,7 +610,11 @@ function analyzeGitAfterVerb(afterVerb: string, cmd: string): void {
       // BLOCK: bareword pathspec-looking targets (`git checkout .`,
       // `git checkout src/file.ts`) — same hazard as the `--` form, just
       // without the explicit separator.
-      const positional = subargs.split(/\s+/).filter((t) => t && !t.startsWith("-"));
+      // `tokenizeArgs` keeps a quoted path whole but reads no backslash escape,
+      // so a typed `\"` can open a quote that hides the next word: read both.
+      const positional = [...subargs.split(/\s+/), ...tokenizeArgs(subargs)].filter(
+        (t) => t && !t.startsWith("-"),
+      );
       if (positional.some((t) => looksLikePathspec(t))) {
         block(
           "git checkout <path> discards uncommitted changes without --",
@@ -654,7 +670,7 @@ function analyzeGitAfterVerb(afterVerb: string, cmd: string): void {
         const reason = `git ${sub} --force can overwrite remote history`;
         block(reason, cmd, sub === "push" ? "git-force-push" : undefined);
         const stage = splitPipes(`git ${afterVerb}`)[0] ?? "";
-        pendingForceChecks.set(forceCheckKey(cmd, parseCommand(stage).args), { reason, cmd });
+        pendingForceChecks.set(forceCheckKey(segment, parseCommand(stage).args), { reason, cmd });
       };
       if (/(^|\s)--force(\s|$)/.test(padded)) forceBlock();
       // Bundled short flags: `-uf`, `-fu`, etc. all include a force flag
@@ -771,7 +787,7 @@ function checkGhApiRepoDelete(cmd: string): void {
 
 const MAX_GIT_WORDS = 256;
 
-function checkGitDestructive(cmd: string): void {
+function checkGitDestructive(cmd: string, segment: string): void {
   // Evaluate EVERY 'git' occurrence in the string, not just the first —
   // `cmd.match(/git\s+(.*)/)` (no /g, and `.` doesn't cross newlines without
   // /s) only ever inspected the first invocation, letting a second
@@ -785,7 +801,7 @@ function checkGitDestructive(cmd: string): void {
     // the square of their number. Past the cap the rest goes unread: block.
     if (++seen > MAX_GIT_WORDS) block("git appears too many times in one command to analyze", cmd);
     const afterVerb = cmd.slice(m.index + m[0].length);
-    analyzeGitAfterVerb(afterVerb, cmd);
+    analyzeGitAfterVerb(afterVerb, cmd, segment);
   }
 }
 
@@ -909,9 +925,10 @@ interface ShellCtx {
   /** What a variable assigned from a substitution, or read from a here-string,
    *  may hold. An added reading only: the variable itself stays unread. */
   guesses: Map<string, string>;
-  /** Text of each `alias NAME=TEXT` on the line: a command word of that name
-   *  may run it. */
-  aliases: Map<string, string>;
+  /** Every text an `alias NAME=TEXT` on the line may have given NAME: a command
+   *  word of that name may run any of them. Null once NAME has more texts than
+   *  the hook reads. */
+  aliases: Map<string, string[] | null>;
 }
 
 // Variables whose value the hook does not trust anywhere on the line, because
@@ -1145,31 +1162,51 @@ const MAX_ADDED_READINGS = 16;
 
 // Commands a glob in a command word may name (`/usr/bin/g?t`, `/bin/r[m]`).
 const GLOB_COMMANDS = ["git", "rm"];
-const GLOB_BRACKET_RE = /^\[[!^]?\]?(?:\[:[a-z]+:\]|\[=[^\]]+=\]|\[\.[^\]]+\.\]|[^\]])*\]/;
+const GLOB_BRACKET_RE = /^\[[!^]?\]?(?:\[:[A-Za-z]+:\]|\[=[^\]]+=\]|\[\.[^\]]+\.\]|[^\]])*\]/;
 const MAX_GLOB_WORD = 256;
 
-function globCommands(word: string): string[] {
+// The names in `names` a glob in `word` matches, in any letter case.
+function globNames(word: string, names: readonly string[]): string[] {
   if (!/[?*[]/.test(word)) return [];
   // A longer word is not matched: it may name any of them.
-  if (word.length > MAX_GLOB_WORD) return GLOB_COMMANDS;
-  const glob = word.toLowerCase().replace(/\*+/g, "*");
-  return GLOB_COMMANDS.filter((name) => globMatches(glob, name));
+  if (word.length > MAX_GLOB_WORD) return [...names];
+  return names.filter((name) => globMatches(word, name));
 }
 
-// Whether a shell glob matches all of `name`. A `[` without its `]` is a
-// literal character, so the test command `[` matches nothing here.
+// Whether a shell glob matches all of `name` in any letter case, since the
+// file it matches may be spelled in either (`PUSH` on a case-insensitive
+// disk). The glob keeps its own case: lowering it would turn `[!S]` into
+// `[!s]` and `[Z-t]` into an empty range. A `[` without its `]` is a
+// literal character, so the test command `[` matches nothing here. The match
+// walks the glob once against every prefix of the name, so a word of many
+// `*` and `?` takes time in proportion to its length, not exponential time.
 function globMatches(glob: string, name: string): boolean {
-  if (glob === "") return name === "";
-  if (glob[0] === "*") {
-    return globMatches(glob.slice(1), name) || (name !== "" && globMatches(glob, name.slice(1)));
+  // reach[j]: the glob read so far matches the first j characters of `name`.
+  let reach = Array.from({ length: name.length + 1 }, (_, j) => j === 0);
+  for (let i = 0; i < glob.length; ) {
+    const char = glob[i] as string;
+    const token = (char === "[" ? glob.slice(i).match(GLOB_BRACKET_RE)?.[0] : undefined) ?? char;
+    i += token.length;
+    const next = reach.map(() => false);
+    for (let j = 0; j <= name.length; j++) {
+      if (token === "*") next[j] = (reach[j] as boolean) || (j > 0 && (next[j - 1] as boolean));
+      else if (j > 0 && reach[j - 1]) {
+        const ch = name[j - 1] as string;
+        const cases = [ch.toLowerCase(), ch.toUpperCase()];
+        next[j] =
+          token === "?" ||
+          (token.length > 1
+            ? cases.some((c) => inBracket(token, c))
+            : token.toLowerCase() === cases[0]);
+      }
+    }
+    reach = next;
   }
-  const ch = name[0];
-  if (ch === undefined) return false;
-  if (glob[0] === "?") return globMatches(glob.slice(1), name.slice(1));
-  const bracket = glob.match(GLOB_BRACKET_RE)?.[0];
-  if (bracket === undefined) return glob[0] === ch && globMatches(glob.slice(1), name.slice(1));
-  return inBracket(bracket, ch) && globMatches(glob.slice(bracket.length), name.slice(1));
+  return reach[name.length] as boolean;
 }
+
+const LETTER_RE = /^[A-Za-z]$/;
+const isLower = (letter: string): boolean => letter === letter.toLowerCase();
 
 function inBracket(bracket: string, ch: string): boolean {
   // A character class (`[[:alpha:]]`), an equivalence class (`[[=g=]]`) and a
@@ -1182,7 +1219,13 @@ function inBracket(bracket: string, ch: string): boolean {
     const from = set[i] as string;
     const to = set[i + 1] === "-" ? set[i + 2] : undefined;
     if (to === undefined) found ||= from === ch;
-    else {
+    else if (LETTER_RE.test(from) && LETTER_RE.test(to) && isLower(from) !== isLower(to)) {
+      // Which letters a range between letters of different case holds depends
+      // on the locale's collation (macOS bash orders aAbB..zZ, so `[a-Z]` holds
+      // every letter and `[!A-z]` holds `a`): any letter may match, negated or not.
+      if (LETTER_RE.test(ch)) return true;
+      i += 2;
+    } else {
       found ||= from <= ch && ch <= to;
       i += 2;
     }
@@ -1202,7 +1245,104 @@ function literalForms(c: Command): Command[] {
     // A glob with no arguments is a `case` pattern or an array element far
     // more often than a command, and git or rm alone does nothing.
     if (form.args.length === 0) continue;
-    for (const name of globCommands(form.typed)) forms.push(reparse([name, ...form.args], c));
+    for (const name of globNames(form.typed, GLOB_COMMANDS)) {
+      forms.push(reparse([name, ...form.args], form));
+    }
+  }
+  return forms;
+}
+
+// Git subcommands that some rule reads.
+const GUARDED_GIT_SUBCOMMANDS = [
+  "checkout",
+  "commit",
+  "config",
+  "merge",
+  "push",
+  "reset",
+  "restore",
+  "send-pack",
+  "stash",
+  "submodule",
+  "subtree",
+];
+
+// The arguments a git command may run with when a word up to its subcommand
+// holds a `{a,b}` list, or the subcommand is a glob: one list for each guarded
+// subcommand it may be. Lists are expanded from the left, one word at a time,
+// and the subcommand is found again after each, since a list can put options
+// in front of it (`git {-p,stash} clear`), sit in an option word that hides it
+// (`git -P{,} stash clear`), or lead to another list (`git {-p,-P} {stash,x}`).
+// The shell matches a glob against file names, so `git pu?h` runs push beside
+// a file named `push`.
+function globSubcommandReadings(args: string[]): string[][] {
+  const put = (words: string[], from: string[], i: number): string[] => [
+    ...from.slice(0, i),
+    ...words,
+    ...from.slice(i + 1),
+  ];
+  let words = args;
+  let sub = readGitGlobals(words).sub;
+  // Words before `from` hold no list: they were searched in an earlier round,
+  // or a list made them. Searching each word once keeps a line of long
+  // unclosed `{` words linear in the number of rounds.
+  let from = 0;
+  for (let round = 0; ; round++) {
+    let at = -1;
+    let braced: string[] | null = null;
+    for (let i = from; i <= sub && i < words.length; i++) {
+      const w = words[i] as string;
+      // A list needs a `}` after its `{`; this skips an unclosed `{` run in
+      // linear time instead of the quadratic scan in `braceList`.
+      const open = w.indexOf("{");
+      if (open < 0 || w.lastIndexOf("}") < open) continue;
+      braced = braceExpand(w);
+      if (braced === null || braced.length > 1 || braced[0] !== w) {
+        at = i;
+        break;
+      }
+    }
+    if (at < 0) break;
+    if (round >= MAX_ADDED_READINGS) {
+      pendingAsks.push(UNREAD_COMMAND_ASK);
+      break;
+    }
+    if (braced === null) {
+      if (at === sub) return GUARDED_GIT_SUBCOMMANDS.map((name) => put([name], words, at));
+      pendingAsks.push(UNREAD_COMMAND_ASK);
+      break;
+    }
+    // bash drops an empty word a list makes: `git {,push}` runs push.
+    const made = braced.filter(Boolean);
+    words = put(made, words, at);
+    from = at + made.length;
+    sub = readGitGlobals(words).sub;
+  }
+  const subWord = words[sub] ?? "";
+  if (/[?*[]/.test(subWord)) {
+    return globNames(subWord, GUARDED_GIT_SUBCOMMANDS).map((name) => put([name], words, sub));
+  }
+  return words.join("\0") === args.join("\0") ? [] : [words];
+}
+
+// Every command a stage may run: each form of its command word, each again
+// with a leading `=` removed, since zsh runs `=git` as the path of git, and
+// each git command again with a subcommand written as a glob or a brace list
+// read as each guarded subcommand it may be (`git pu?h`). A reading keeps the
+// environment, directory and xargs state of the form it comes from.
+function stageForms(c: Command, ctx: ShellCtx, seg: ShellSegment): Command[] {
+  const forms = commandForms(c, ctx, seg);
+  for (const form of [...forms]) {
+    if (/^=./.test(form.typed)) forms.push(reparse([form.typed.slice(1), ...form.args], form));
+  }
+  for (const form of [...forms]) {
+    if (form.word !== "git") continue;
+    // bash matches a glob after it fills in variables and substitutions
+    // (`S=st; git ${S}a?h clear`).
+    for (const filled of [form.args, ...subcommandReadings(form.args, ctx, seg)]) {
+      for (const args of globSubcommandReadings(filled))
+        forms.push(reparse(["git", ...args], form));
+    }
   }
   return forms;
 }
@@ -1338,10 +1478,32 @@ function trackState(c: Command, ctx: ShellCtx, seg: ShellSegment): void {
     // rest of its chain does.
     if (ctx.after === "||") ctx.elseDirs = otherDirs([...ctx.elseDirs, ...before]);
     else if (ctx.after === "&&") ctx.chainDirs.push(...before);
-  } else if (c.typed === "alias") {
+  } else trackAliases(c, ctx, 0);
+}
+
+// Records the aliases a command may define: `alias NAME=TEXT`; each one an
+// `eval` script defines, since eval runs in this shell; and each `NAME=TEXT`
+// argument of a command word the hook cannot read, which may be `alias`
+// (`A=alias; $A p='...'`). A text is added to the ones NAME already has, never
+// put in their place, because the hook does not know which definition ran
+// last (`$X p=true`, `false && alias p=true`).
+function trackAliases(c: Command, ctx: ShellCtx, depth: number): void {
+  if (c.typed === "alias" || /[$`]/.test(c.typed)) {
     for (const t of c.args) {
       const m = t.match(/^([^=\s]+)=(.*)$/s);
-      if (m) ctx.aliases.set(m[1] as string, m[2] as string);
+      if (!m) continue;
+      const name = m[1] as string;
+      const text = m[2] as string;
+      const texts = ctx.aliases.get(name);
+      if (texts === null || texts?.includes(text)) continue;
+      const next = [...(texts ?? []), text];
+      ctx.aliases.set(name, next.length > MAX_ADDED_READINGS ? null : next);
+    }
+  } else if (c.typed === "eval" && depth < MAX_DEPTH) {
+    // bash and zsh take `eval -- script`.
+    const script = (c.args[0] === "--" ? c.args.slice(1) : c.args).join(" ");
+    for (const seg of scanShell(script).segments) {
+      for (const stage of splitPipes(seg.clean)) trackAliases(parseCommand(stage), ctx, depth + 1);
     }
   }
 }
@@ -1827,6 +1989,16 @@ verify-tag version whatchanged worktree write-tree`.split(/\s+/),
 );
 
 // Repository changes reach every scope because they happen on disk.
+// Whether the shell may turn `word` into one of `names`: it is one, a glob
+// that matches one (`set-ur?`), or a `{a,b}` list that makes one, or a list
+// the hook does not expand.
+function mayBeWord(word: string | undefined, names: string[]): boolean {
+  if (word === undefined) return false;
+  if (names.includes(word) || globNames(word, names).length > 0) return true;
+  const braced = braceExpand(word);
+  return braced === null || braced.some((w) => names.includes(w));
+}
+
 function trackRepo(c: ParsedShellCommand, ctx: ShellCtx): void {
   if (c.word !== "git") return;
   const globals = readGitGlobals(c.args);
@@ -1859,7 +2031,7 @@ function trackRepo(c: ParsedShellCommand, ctx: ShellCtx): void {
       ));
   const configChanged =
     configWrite ||
-    (sub === "remote" && args.some((t) => /^(?:add|set-url|rename)$/.test(t))) ||
+    (mayBeWord(sub, ["remote"]) && args.some((t) => mayBeWord(t, ["add", "set-url", "rename"]))) ||
     (sub === "branch" && args.some((t) => /^-u|^--set-upstream-to(?:=|$)/.test(t)));
   let branch: string | null | undefined;
   if (sub === "checkout" || sub === "switch") branch = checkedOutBranch(sub, args);
@@ -2216,7 +2388,8 @@ function checkRefUpdate(
       cmd,
     );
   }
-  if (!toMain && !unknown && !u.submodules) pendingForceChecks.delete(forceCheckKey(cmd, c.args));
+  if (!toMain && !unknown && !u.submodules)
+    pendingForceChecks.delete(forceCheckKey(seg.clean, c.args));
   if (u.submodules) pendingAsks.push(SUBMODULE_PUSH_ASK);
   if (!toMain && !unknown) return;
   if (
@@ -3212,13 +3385,15 @@ function unwrapShellStage(
     inner.elseDirs = [];
     scripts.push(foreach);
   }
-  const alias = ctx.aliases.get(c.typed);
-  if (alias !== undefined) {
-    // The shell does not expand an alias again inside its own text.
-    inner.aliases.delete(c.typed);
+  const aliasTexts = ctx.aliases.get(c.typed);
+  // The shell does not expand an alias again inside its own text.
+  inner.aliases.delete(c.typed);
+  // Any text left unread may be the one that runs, so this does not ask.
+  if (aliasTexts === null) block(`alias ${c.typed} has too many definitions to analyze`, c.word);
+  for (const alias of aliasTexts ?? []) {
     // The script quotes each argument, which hides a flag from the rules that
     // read text (`alias r=rm`, then `r -rf ~`).
-    checkSegmentText([alias, ...c.args].join(" "), seg.subs);
+    checkSegmentText([alias, ...c.args].join(" "), seg);
     scripts.push([alias, ...c.args.map(shellQuote)].join(" "));
   }
   if (scripts.length === 0) return;
@@ -3241,11 +3416,35 @@ function unwrapShellStage(
   }
 }
 
-function checkSegmentText(text: string, subs: string[], dirs?: readonly (string | null)[]): void {
+function checkSegmentText(
+  text: string,
+  seg: ShellSegment,
+  dirs?: readonly (string | null)[],
+): void {
   checkRmRf(text, false, dirs);
-  checkGitDestructive(text);
+  checkGitDestructive(text, seg.clean);
   checkGhApiRepoDelete(text);
-  checkProcessKill(text, subs);
+  checkProcessKill(text, seg.subs);
+}
+
+// A parsed word as the rules that read text see it: quoted when it holds
+// whitespace or a quote or backslash, so `-C "/tmp/x stash"` stays one word and
+// a lone `'` cannot open a quote that swallows the next word. Double quotes keep
+// a `$HOME` in it readable as a variable; single quotes are the fallback for a
+// word that holds a double quote or a backslash. `tokenizeArgs` reads no
+// backslash escapes, so a word holding both kinds of quote is spelled as
+// adjacent quoted pieces (`'a'"'"'b'`), which it and the shell read back alike.
+function textWord(word: string): string {
+  // `--exec-path="/x y"`: the option name stays bare so the git option
+  // stripper still sees a word that starts with a dash.
+  const option = /^--?[A-Za-z][\w-]*=/.exec(word)?.[0];
+  if (option) return option + textWord(word.slice(option.length));
+  if (!/[\s'"\\]/.test(word)) return word;
+  if (!/["\\]/.test(word)) return `"${word}"`;
+  return word
+    .split("'")
+    .map((piece) => (piece ? `'${piece}'` : ""))
+    .join(`"'"`);
 }
 
 function analyzeSegment(
@@ -3264,20 +3463,20 @@ function analyzeSegment(
       : [null];
   checkSegmentText(
     text,
-    seg.subs,
+    seg,
     chained && stages.some((stage) => stage.chdirs.length > 0) ? [null] : rmDirs,
   );
   stages.forEach((typed, i) => {
     if (i > 0) invalidateCheckoutBranches(ctx);
-    const forms = commandForms(typed, ctx, seg);
+    const forms = stageForms(typed, ctx, seg);
     const dirs = dirReadings(ctx);
     for (const c of forms) {
       // The rules that read text have seen the segment as typed, which is not
       // this command when its words were filled in or split out of a string.
       if (c !== typed || c.resplit)
         checkSegmentText(
-          [c.word, ...c.args].join(" "),
-          seg.subs,
+          [c.word, ...c.args].map(textWord).join(" "),
+          seg,
           chained && c.chdirs.length > 0 ? [null] : rmDirs,
         );
       for (const at of dirs) {
@@ -3303,7 +3502,11 @@ function analyzeSegment(
     }
     // Pipeline stages and background commands run in subshells, so only a
     // lone foreground command changes state.
-    if (stages.length === 1 && seg.joiner !== "&") trackState(typed, ctx, seg);
+    if (stages.length === 1 && seg.joiner !== "&") {
+      trackState(typed, ctx, seg);
+      // Another form may define an alias (`{alias,p=...}`, `=alias p=...`).
+      for (const c of forms) if (c !== typed) trackAliases(c, ctx, 0);
+    }
   });
   if (stages.length > 1) invalidateCheckoutBranches(ctx);
 }

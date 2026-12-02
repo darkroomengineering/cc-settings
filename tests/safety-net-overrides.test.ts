@@ -9,6 +9,7 @@ const hook = resolve(import.meta.dir, "../src/hooks/safety-net.ts");
 const fixture = mkdtempSync(join(homedir(), ".cc-safety-overrides-"));
 const repo = join(fixture, "repo");
 const subdir = join(repo, "src");
+const mainRepo = join(fixture, "main-repo");
 let nextHome = 0;
 
 // Each test spawns the hook several times, about 1s per spawn on the Windows
@@ -20,6 +21,7 @@ beforeAll(() => {
   symlinkSync(fixture, join(repo, "outside"));
   const git = Bun.spawnSync(["git", "init", "--initial-branch=feature", repo]);
   expect(git.exitCode).toBe(0);
+  expect(Bun.spawnSync(["git", "init", "--initial-branch=main", mainRepo]).exitCode).toBe(0);
 });
 afterAll(() => rmSync(fixture, { recursive: true, force: true }));
 
@@ -239,6 +241,38 @@ describe("personal safety-net overrides", () => {
     expect(await decision("git send-pack --force origin feature", ["git-force-push"])).toBe(
       "block",
     );
+  });
+  test("force override reads a brace or glob spelling like the literal push", async () => {
+    for (const command of [
+      "git {push,} --force origin feature",
+      "git pu?h --force origin feature",
+      "git {-p,push} --force origin feature",
+      'git {push,} --force origin "fe\'at"',
+      "git {push,} --force origin 'fe\"at'",
+    ]) {
+      expect(await decision(command)).toBe("block");
+      expect(await decision(command, ["git-force-push"])).toBe("allow");
+    }
+  });
+  test("force override reads a push split out of env -S like the literal push", async () => {
+    for (const command of [
+      "env -S 'git push --force origin feature'",
+      'env -S "git push --force origin feature"',
+    ]) {
+      expect(await decision(command)).toBe("block");
+      expect(await decision(command, ["git-force-push"])).toBe("allow");
+    }
+  });
+  test("force override keeps a push inside an unread wrapper blocked after the same safe push", async () => {
+    const push = "git push --force origin HEAD";
+    for (const command of [
+      `watch -n 1 'cd ${mainRepo} && ${push} | cat'; ${push}`,
+      `tmux new -d 'cd ${mainRepo} && ${push} | cat'; ${push}`,
+      `flock /tmp/l -c 'cd ${mainRepo} && ${push} | cat'; ${push}`,
+      `ssh h 'cd r && ${push} | cat'; ${push}`,
+    ]) {
+      expect(await decision(command, ["git-force-push"])).toBe("block");
+    }
   });
   test("force past parser caps retains its block", async () => {
     const command = `script ${"git status ".repeat(9)}git push --force origin feature`;

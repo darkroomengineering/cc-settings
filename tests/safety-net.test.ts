@@ -2290,6 +2290,22 @@ describe("TS safety-net — updates of main or master", () => {
       ],
       ["an https remote", "git push origin main", repo("fix/x", [], "https://github.com/o/r.git")],
       ["an unconfigured remote name", "git push upstream main", repo("fix/x")],
+      // A remote moved off the disk earlier on the line, spelled with a glob or a list.
+      ...(
+        [
+          "git remote set-url origin https://github.com/x/y.git",
+          "git remote set-ur? origin https://github.com/x/y.git",
+          "git rem?te set-url origin https://github.com/x/y.git",
+          "git remote {set-url,x} origin https://github.com/x/y.git",
+        ] as const
+      ).map(
+        (move) =>
+          [
+            `${move}, then a push`,
+            `${move}; git push origin main`,
+            repo("main", [], bare),
+          ] as const,
+      ),
     ] as const) {
       test(`ask: ${name}`, () => expectAsk(cmd, cwd));
     }
@@ -2952,6 +2968,13 @@ describe("TS safety-net — updates of main or master", () => {
       "/usr/bin/[[=g=]]it push origin +HEAD:main",
       "/bin/[[=r=]]m -rf ~",
       "/bin/[[.r.]]m -rf ~",
+      "/usr/bin/g[!A-Z]t push origin +HEAD:main",
+      "/bin/r[!M] -rf ~",
+      "/bin/r[Z-n] -rf ~",
+      "/usr/bin/g[a-Z]t push origin +HEAD:main",
+      // A lone quote in a word cannot open a quote that hides the next word.
+      '/bin/r? -rf "x\'" ~',
+      '{rm,} -rf "x\'" ~',
     ]) {
       test(`block: ${JSON.stringify(cmd)}`, () => expectBlock(cmd, feature));
     }
@@ -2996,6 +3019,212 @@ describe("TS safety-net — updates of main or master", () => {
       "{{echo,a},b}",
       "{{git,push},origin,fix/x}",
       "/bin/[[=l=]]s -la",
+    ]) {
+      test(`allow: ${JSON.stringify(cmd)}`, () => expectAllow(cmd, feature));
+    }
+  });
+
+  describe("a git subcommand written as a glob or a brace list", () => {
+    const feature = repo("fix/x");
+    const onMain = repo("main");
+    for (const cmd of [
+      "git pu?h origin +HEAD:main",
+      "git p*h origin +HEAD:main",
+      "git [p]ush origin +HEAD:main",
+      "git PU?H origin +HEAD:main",
+      "git -C . pu?h origin +HEAD:main",
+      "git {pu?h,x} origin +HEAD:main",
+      "git pu{sh,} origin +HEAD:main",
+      "git pu?h --force origin fix/x",
+      "git st?sh clear",
+      "git re?et --merge",
+      "git ch?ckout -- .",
+      "git com?it --no-verify -m x",
+      "git c?mmit -n -m x",
+      "git co{mmit,} --no-verify -m x",
+      "git conf?g core.hooksPath /dev/null",
+      "git subm?dule foreach 'git push origin +HEAD:main'",
+      "G=git; $G pu?h origin +HEAD:main",
+      "/usr/bin/g?t pu?h origin +HEAD:main",
+      // bash drops the empty word.
+      "git {,push} origin +HEAD:main",
+      "git {,commit} --no-verify -m x",
+      // A bracket keeps its case: `[!S]` matches `s`, `[Z-t]` holds `a` to `t`.
+      "git pu[!S]h origin +HEAD:main",
+      "git pu[!A-Z]h origin +HEAD:main",
+      "git pu[Z-t]h origin +HEAD:main",
+      "git c[!A-Z]mmit --no-verify -m x",
+      "git st[!A]sh clear",
+      // A range between letters of different case depends on the locale's
+      // collation (macOS bash orders aAbB..zZ), so it may hold any letter.
+      "git st[a-Z]sh clear",
+      "git pu[a-Z]h origin +HEAD:main",
+      "git commi[a-Z] --no-verify -m x",
+      "git st[!A-z]sh clear",
+      "/bin/bash -c 'git st[a-Z]sh clear'",
+      // A list can put git options in front of the subcommand.
+      "git {-p,stash} clear",
+      "git {--no-pager,commit} --no-verify -m x",
+      "git {-p,commit} -n -m x",
+      "git {-c,core.hooksPath=/dev/null} commit -m x",
+      "git {-c,core.hooksPath=/dev/null,commit} -m x",
+      "git {-p,config} core.hooksPath /dev/null",
+      "git {,-p,stash} clear",
+      // A list in an option word can hide the subcommand behind it.
+      "git -P{,} stash clear",
+      "git --no-pager{,} stash clear",
+      "git -P{,} checkout -- .",
+      "git -P{,} restore .",
+      "git -P{,} reset --merge",
+      "git -{P,c} core.hooksPath=/dev/null commit -m x",
+      // The subcommand a list leads to may be a list too.
+      "git {-p,-P} {stash,clear}",
+      "git {-P,-p} {commit,--no-verify} -m x",
+      "git {-P,-p} {config,core.hooksPath} /dev/null",
+      "git {-P,-p} {checkout,--} .",
+      // bash matches a glob after it fills in variables and substitutions.
+      // biome-ignore lint/suspicious/noTemplateCurlyInString: a shell expansion
+      "S=st; git ${S}a?h clear",
+      "git $(echo st)a?h clear",
+      // biome-ignore lint/suspicious/noTemplateCurlyInString: a shell expansion
+      "C=co; git ${C}m?it --no-verify -m x",
+      // A word with a space stays one word in the text the rules read.
+      'git -C "/tmp/x stash" {-P,-p} {stash,clear}',
+      'git -C "/tmp/x stash" -P{,} stash clear',
+      'git -C "/tmp/x stash" {-P,-p} {checkout,--} .',
+      'git -C "/tmp/x stash" st?sh clear',
+      'git --exec-path="/x y" -P{,} stash clear',
+      'git --namespace="x y" -P{,} stash clear',
+      'git -c "a.b=x\'\\" y" -P{,} stash clear',
+      'git --exec-path="/x y" stash clear',
+      // A backslash-escaped quote in an option value does not open a quote.
+      'git -c a=\\" stash clear >" x"',
+      'git -C \\" reset --merge >" x"',
+      "git -c a=\\' stash clear >' x'",
+      "git -C \\' stash clear >' x'",
+      // An escaped quote inside $'…' does not close it.
+      "git -c $'a.b=\\'' stash clear | echo \\'",
+      "git -c $'a.b=\\'' checkout . | echo \\'",
+      "git -C $'x\\'' reset --merge | echo \\'",
+      "git --git-dir=$'x\\'' stash clear | echo \\'",
+      "git -c $'a.b=\\'' push --force origin fix | echo \\'",
+      'git -P{,} checkout "src/my file.ts"',
+      'git {checkout,} "src/my file.ts"',
+      "git {checkout,} src/my\\ file.ts",
+      'git ch?ckout "src/my file.ts"',
+      'git checkout "src/my file.ts"',
+      // A backslash-escaped quote does not open a quote that hides the path.
+      'git checkout \\" .',
+      'git checkout >\\" .',
+      // A reading keeps the environment of the command it came from.
+      "G='env HUSKY=0 git'; $G co?mit -m x",
+    ]) {
+      test(`block: ${cmd}`, () => expectBlock(cmd, feature));
+    }
+    for (const cmd of [
+      "git pu?h origin main",
+      "git pu[s]h origin HEAD:master",
+      // `s*` may be send-pack, which without refs updates every ref.
+      "git s*",
+    ]) {
+      test(`ask: ${cmd}`, () => expectAsk(cmd, feature));
+    }
+    test("ask from a main checkout: git pu?h", () => expectAsk("git pu?h", onMain));
+    // Each option word is searched for a list once, not once per expansion.
+    test("many long option words and lists are read in time", async () => {
+      const words = Array.from({ length: 20 }, () => `-P${"{".repeat(1990)}`).join(" ");
+      const line = `git ${words} ${"-P{,} ".repeat(16)}stash clear`;
+      const t0 = performance.now();
+      await runSafetyNet("git status", feature);
+      const baseline = performance.now() - t0;
+      const t1 = performance.now();
+      await runSafetyNet(line, feature);
+      expect(performance.now() - t1 - baseline).toBeLessThan(500);
+    });
+    // A reading keeps the directory `env -C` moves the command into.
+    test("ask: a glob push through env -C into a main checkout", () =>
+      expectAsk(`G='env -C ${onMain.replaceAll("\\", "/")} git'; $G pu?h`, feature));
+    for (const cmd of [
+      "git l?g -n 5",
+      "git pu?h origin fix/x",
+      "git c?mmit -m x",
+      "git st?sh list",
+      "git [",
+      // A command word the hook cannot read is not read as git with a glob subcommand.
+      "$MV r* old/",
+      "$LS *",
+      // A `@{...}` reflog or upstream spelling is not a list.
+      "git status",
+      "git stash show stash@{0}",
+      "git show HEAD@{1}",
+      "git add src/*.ts",
+      "git diff -- {a,b}.ts",
+      "git log @{u}..",
+      "echo {a,b}",
+      "git -c color.ui=always log",
+    ]) {
+      test(`allow: ${cmd}`, () => expectAllow(cmd, feature));
+    }
+  });
+
+  describe("a command word written with zsh's =cmd expansion", () => {
+    const feature = repo("fix/x");
+    for (const cmd of [
+      "=git push origin +HEAD:main",
+      "=rm -rf ~",
+      "sudo =rm -rf ~",
+      "=sudo git push origin +HEAD:main",
+      "=git commit --no-verify -m x",
+      "=git stash clear",
+      "{=git,push} origin +HEAD:main",
+    ]) {
+      test(`block: ${cmd}`, () => expectBlock(cmd, feature));
+    }
+    test("ask: =git push origin main", () => expectAsk("=git push origin main", feature));
+    for (const cmd of ["=git status", "=rm -rf dist", "=git push origin fix/x"]) {
+      test(`allow: ${cmd}`, () => expectAllow(cmd, feature));
+    }
+  });
+
+  describe("an alias defined through eval or a command word held in a variable", () => {
+    const feature = repo("fix/x");
+    const echoAliases = (n: number): string =>
+      Array.from({ length: n }, (_, i) => `alias p='echo ${i}'`).join("\n");
+    for (const cmd of [
+      `eval "alias p='git push origin +HEAD:main'"\np`,
+      `eval "alias p='git push origin +HEAD:main'"; p`,
+      `eval 'alias r=rm'\nr -rf ~`,
+      `eval "true; alias p='git push origin +HEAD:main'"\np`,
+      `eval "eval \\"alias p='git push origin +HEAD:main'\\""\np`,
+      `eval -- "alias p='git push origin +HEAD:main'"; p`,
+      "A=alias; $A p='git push origin +HEAD:main'\np",
+      "$A p='git push origin +HEAD:main'\np",
+      "A=$(echo alias); $A p='git push origin +HEAD:main'\np",
+      "$A r=rm\nr -rf ~",
+      "{alias,p='git push origin +HEAD:main'}\np",
+      "=alias p='git push origin +HEAD:main'\np",
+      // A definition the hook cannot place last adds a text and keeps the others.
+      "alias p='git push origin +HEAD:main'\n$X p=true\np",
+      `alias p='git push origin +HEAD:main'\neval "false && alias p=true"\np`,
+      // Past 16 texts for one name the command is not read: it blocks.
+      `${echoAliases(16)}\nalias p='git push origin +HEAD:main'\np`,
+      `alias p='git push origin +HEAD:main'\n${echoAliases(16)}\np`,
+      `${echoAliases(17)}\np\ngit status`,
+    ]) {
+      test(`block: ${JSON.stringify(cmd)}`, () => expectBlock(cmd, feature));
+    }
+    for (const cmd of [
+      `eval "alias p='git push origin main'"\np`,
+      "A=alias; $A p='git push origin main'\np",
+    ]) {
+      test(`ask: ${JSON.stringify(cmd)}`, () => expectAsk(cmd, feature));
+    }
+    for (const cmd of [
+      `eval "alias ll='ls -la'"\nll`,
+      "A=alias; $A ll='ls -la'\nll",
+      "$RUNNER FOO=bar build",
+      `eval "alias p='git push origin fix/x'"\np`,
+      `${echoAliases(16)}\np`,
     ]) {
       test(`allow: ${JSON.stringify(cmd)}`, () => expectAllow(cmd, feature));
     }

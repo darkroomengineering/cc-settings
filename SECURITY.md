@@ -595,8 +595,14 @@ rules it holds for; one that names none holds for the push rule:
   word may have run `cd`, `git checkout` or `export`.
 - **Globs, brace lists and aliases in a command word.** A command word that
   holds `?`, `*` or a closed `[...]` is also read as `git` and as `rm` when
-  the glob matches that name, in any letter case:
-  `/usr/bin/g?t push origin +HEAD:main` and `/bin/r[m] -rf ~` block, while
+  the glob matches that name, in any letter case. The glob keeps its own
+  case: a letter matches in either case, and a bracket matches when it holds
+  the letter in either case, so `[!S]` and `[!A-Z]` match `s`. Which
+  letters a range between letters of different case holds depends on the
+  locale's collation (macOS bash orders aAbB..zZ), so `[a-Z]`, `[Z-t]` and
+  `[!A-z]` match any letter. `/usr/bin/g?t push origin +HEAD:main`,
+  `/usr/bin/g[!A-Z]t push origin +HEAD:main`, `/usr/bin/g[a-Z]t push origin
+  +HEAD:main`, `/bin/r[m] -rf ~` and `/bin/r[Z-n] -rf ~` block, while
   a character class, an equivalence class or a collating symbol in the
   brackets (`[[:alpha:]]`, `[[=g=]]`, `[[.g.]]`) matches any character, and
   `/bin/l? -la` and the test command `[` match neither. A glob with no
@@ -605,14 +611,59 @@ rules it holds for; one that names none holds for the push rule:
   the command word is also read expanded, an outer list before the lists
   inside it: `{git,push} origin main` asks, and `{rm,-rf} ~`,
   `{{git,push},origin,+HEAD:main}` and `{git,push,--force,origin,fix/x}`
-  block. `alias NAME=TEXT` is recorded wherever it sits on the
-  line, and a later command word `NAME` also runs TEXT followed by its
-  arguments, read as a script: `alias p='git push origin +HEAD:main'`
-  followed by `p` blocks, and so does `alias r=rm` followed by `r -rf ~`.
-  Every rule reads these added commands. After a
-  command word with a matching glob, a brace list or an alias, the hook
-  trusts no directory, branch or variable for the rest of the command, so a
-  later push that relies on the current branch asks.
+  block. A command word that starts with `=` is also read without it,
+  because zsh runs `=git` as the full path of git: `=git push origin
+  +HEAD:main` and `=rm -rf ~` block. `alias NAME=TEXT` is recorded wherever
+  it sits on the line, and a later command word `NAME` also runs TEXT
+  followed by its arguments, read as a script: `alias p='git push origin
+  +HEAD:main'` followed by `p` blocks, and so does `alias r=rm` followed by
+  `r -rf ~`. An alias an `eval` script defines is recorded the same way,
+  since `eval` runs in the same shell (`eval "alias p='...'"`), and so is
+  one that another form of the command word defines (`{alias,p='...'}`,
+  `=alias p='...'`) and each `NAME=TEXT` argument of a command word the
+  hook cannot read, which may be `alias` (`A=alias; $A p='...'`). A new
+  text is added to the ones a name already has and never replaces them,
+  because the hook does not know which definition ran last:
+  `alias p='git push origin +HEAD:main'` followed by `$X p=true` and `p`
+  still blocks. A name keeps at most 16 texts; a command word whose name has
+  more blocks, because any text left unread may be the one that runs. Every
+  rule reads these added commands. Each added command keeps the environment,
+  directory and xargs state of the command word it comes from. After a
+  command word with a matching glob, a brace list, a `=`
+  or an alias, the hook trusts no directory, branch or variable for the
+  rest of the command, so a later push that relies on the current branch
+  asks.
+- **Globs and brace lists in a git subcommand.** The shell matches a glob
+  against file names, so `git pu?h` runs push beside a file named `push`.
+  When the word after `git` and its options holds `?`, `*`, a closed `[...]`
+  or a `{a,b}` list, or a git option before it holds a list, the rules that
+  read the command, and the rules that read its text, also read it once for
+  each subcommand a rule checks (`checkout`, `commit`, `config`, `merge`,
+  `push`, `reset`, `restore`, `send-pack`, `stash`, `submodule`, `subtree`)
+  that the glob matches, with the same letter-case rules as a command word.
+  Lists are expanded from the left, one word at a time, up to and including
+  the subcommand. Every word a list makes goes into the command, with the
+  empty words bash drops left out, and the subcommand is found again after
+  each expansion, since a list can put git options in front of it, sit in an
+  option word that hides it, or lead to another list:
+  `git pu?h origin +HEAD:main`, `git st[!A]sh clear`,
+  `git co{mmit,} --no-verify -m x`, `git {,push} origin +HEAD:main`,
+  `git {-p,stash} clear`, `git {-c,core.hooksPath=/dev/null} commit -m x`,
+  `git -P{,} stash clear`, `git -{P,c} core.hooksPath=/dev/null commit -m x`
+  and `git {-p,-P} {stash,clear}` block, and `git s*` asks because it may be
+  `send-pack`. A list the hook does not expand is read as each of them in
+  the subcommand position, and asks in an option word. Past 16 expansions
+  the rest is not read and the command asks. A glob in the subcommand word
+  as typed is matched after variables and substitutions are filled in, as
+  bash does (`S=st; git ${S}a?h clear` blocks). The same holds when git
+  comes from a variable the hook trusts, with that variable's environment
+  and directory (`G='env HUSKY=0 git'; $G co?mit -m x` blocks). A word with
+  whitespace, a quote or a backslash stays one word in the text the rules
+  read (`git -C "/tmp/x stash" {-P,-p} {stash,clear}`,
+  `git --exec-path="/x y" -P{,} stash clear` and `/bin/r? -rf "x'" ~`
+  block). A glob or a list in `git remote set-url`, `add` or `rename`
+  counts as a remote change, so a later push to a remote that was on the
+  local disk asks, as it does after the literal command.
 - **Git subcommands that are not literal text.** When the word after `git`
   and its options holds a variable or a substitution, the push rule and the
   git hook rule read the command more than once. A variable the hook trusts
@@ -754,14 +805,35 @@ Known limits, open for a follow-up:
   `g? pr create ...`, `c?t ~/.ssh/id_rsa` and `b?sh -c '...'` are not read
   as gh, cat or a shell. A glob or a brace list is not read in a `git` word
   behind a wrapper outside the parser's list
-  (`script -q /dev/null g?t push ...`), and a glob is not read in a git
-  subcommand (`git pu?h origin +HEAD:main`).
-- zsh's `=cmd` expansion of a command word (`=git push ...`, `=rm -rf ~`) is
-  not read.
+  (`script -q /dev/null g?t push ...`), and neither is a glob in the git
+  subcommand or a `=` in front of git there
+  (`script -q /dev/null =git pu?h ...`).
+- A glob in a git subcommand is read as the subcommand alone. When it
+  matches several files, the shell passes the other file names as more
+  arguments, which the hook does not see. It is not read behind a command
+  word the hook cannot read (`$G pu?h origin +HEAD:main`), since reading
+  every such word as git would ask or block on `$MV r* old/`. The
+  AI-attribution check matches `git commit` in the raw text only, so a
+  commit spelled `git c?mmit` or `git -C . commit` passes it.
+- A quoted git subcommand passes the rules that read the command as text,
+  which see the quotes: `git "stash" clear`, `git st''ash clear`,
+  `git $'st\x61sh' clear`, `git "reset" --merge` and `git "checkout" -- .`.
+- A `git remote` change counts only when `remote` is typed:
+  `R=remote; git $R set-url origin /other/repo` is not seen as one, so a
+  later push to a remote that was on the local disk is still not checked.
+- A variable in a git subcommand is filled in only where the word sits before
+  brace lists are expanded: `X=st; git {-P,-p} ${X}a?h clear` passes.
+- zsh's alternation and glob qualifiers in a git subcommand are not read:
+  `git (push|x) origin +HEAD:main`, `git pu(s)h ...` and `git pu?h(N) ...`.
+- The default text of a `${X:-word}` command word is not read when `X` is
+  unset: `${X:-eval} "alias p='...'"` and `${R:-rm} -rf ~` pass.
 - A zsh global alias (`alias -g`), which expands outside command position, is
   read as an ordinary alias. An alias defined in a shell startup file is not
-  seen, nor is one defined by a command the hook does not read as `alias`
-  (`eval "alias p='...'"`, `A=alias; $A p='...'`).
+  seen, nor is one defined by text the hook cannot read: an `eval` of a
+  substitution or a variable (`eval "$(cat aliases.sh)"`), or a sourced
+  file. An alias name is read only as typed: a name built by a brace list or
+  a variable (`alias {p,q}='...'`, `alias $N='...'`) and an entry set through
+  `BASH_ALIASES[p]=...` are not recorded.
 - A line that nests shells and holds several possible directories is read
   once per reading at each level, so a crafted line can run past the hook's
   timeout. A timeout blocks the command.
