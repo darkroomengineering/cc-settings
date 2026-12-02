@@ -649,8 +649,11 @@ function checkGitSubcommand(
       return;
     }
     case "restore": {
-      const hasStaged = words.some((t) => t === "--staged" || t === "-S");
-      const hasWorktree = words.some((t) => t === "--worktree" || t === "-W");
+      // Words after `--` are paths, even one spelled `--worktree`.
+      const end = words.indexOf("--");
+      const options = end < 0 ? words : words.slice(0, end);
+      const hasStaged = options.some((t) => t === "--staged" || t === "-S");
+      const hasWorktree = options.some((t) => t === "--worktree" || t === "-W");
       if (hasStaged) {
         if (hasWorktree)
           block(

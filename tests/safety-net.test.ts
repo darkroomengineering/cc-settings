@@ -539,6 +539,9 @@ describe("TS safety-net — a git subcommand is read without its quotes", () => 
     'git -c "user.name=stash clear" status',
     'git -C "/tmp/x stash" status',
     'git checkout "main"',
+    // After `--`, `--worktree` is a path.
+    'git restore --staged -- "--worktree"',
+    "git restore --staged -- --worktree",
   ]) {
     test(`allow: ${cmd}`, () => expectAllow(cmd));
   }
