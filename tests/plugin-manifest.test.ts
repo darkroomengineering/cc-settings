@@ -133,6 +133,14 @@ describe("plugin manifest — mcpServers match their source of truth", () => {
     }
   });
 
+  // Plugin installs run the server in the main session, so it must not read or
+  // write the user's own Chrome profile.
+  test("the plugin's chrome-devtools server runs on a throwaway profile", async () => {
+    const plugin = await readJson(".claude-plugin/plugin.json");
+    const servers = (plugin.mcpServers ?? {}) as Record<string, McpServerConfig>;
+    expect(servers["chrome-devtools"]?.args).toContain("--isolated");
+  });
+
   test("plugin servers carry only documented plugin-manifest fields", async () => {
     const plugin = await readJson(".claude-plugin/plugin.json");
     const pluginServers = (plugin.mcpServers ?? {}) as Record<string, McpServerConfig>;
