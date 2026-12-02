@@ -504,6 +504,53 @@ describe("TS safety-net — git destructive → BLOCK", () => {
   }
 });
 
+describe("TS safety-net — a git subcommand is read without its quotes", () => {
+  for (const cmd of [
+    'git "stash" clear',
+    "git st''ash clear",
+    "git $'st\\x61sh' clear",
+    'git "reset" --merge',
+    'git "checkout" -- .',
+    'git "push" --force origin feature',
+    // biome-ignore lint/suspicious/noTemplateCurlyInString: a shell variable
+    "X=st; git {-P,-p} ${X}a?h clear",
+    "X=stash; git {-P,-p} $X clear",
+    "S=stash; git $S clear",
+    // bash reads `$"..."` as the quoted text.
+    'git $"stash" clear',
+    // A quoted push gets the decision of the unquoted one, which the generic
+    // force check blocks before `--dry-run` is read.
+    'git "push" --dry-run --force origin main',
+    "git push --dry-run --force origin main",
+    // A quote or backslash ends a variable name: `$S'ash'` is `$S` then `ash`.
+    'S=st; git "$S"ash clear',
+    "S=st; git $S'ash' clear",
+    "S=st; git $S\\ash clear",
+    'S=st; git $S""ash clear',
+    'E=; git st"$E"ash clear',
+    'X=st; git {-P,-p} "$X"a?h clear',
+  ]) {
+    test(`block: ${cmd}`, () => expectBlock(cmd));
+  }
+  for (const cmd of [
+    'git "log" --oneline',
+    'git commit -m "stash clear"',
+    'echo "git stash clear"',
+    'git "status"',
+    'git checkout -b "my branch"',
+    'git stash push -m "clear"',
+    'git commit -m "--merge"',
+    'git -c "user.name=stash clear" status',
+    'git -C "/tmp/x stash" status',
+    'git checkout "main"',
+    // After `--`, `--worktree` is a path.
+    'git restore --staged -- "--worktree"',
+    "git restore --staged -- --worktree",
+  ]) {
+    test(`allow: ${cmd}`, () => expectAllow(cmd));
+  }
+});
+
 describe("TS safety-net — force-with-lease without a refspec uses the current branch", () => {
   function repoOn(branch: string): string {
     const dir = mkdtempSync(join(tmpdir(), "cc-safety-net-branch-"));
@@ -2293,6 +2340,8 @@ describe("TS safety-net — updates of main or master", () => {
       "$GIT push origin main",
       // The remote decides whether the push is local; an unreadable one is not.
       "git push $REMOTE fix/x",
+      // A git subcommand the hook cannot read may have changed the push config.
+      "git $X status; git push origin fix/x",
     ]) {
       test(`ask: ${cmd}`, () => expectAsk(cmd, feature));
     }
@@ -2406,6 +2455,17 @@ describe("TS safety-net — updates of main or master", () => {
           "git remote set-ur? origin https://github.com/x/y.git",
           "git rem?te set-url origin https://github.com/x/y.git",
           "git remote {set-url,x} origin https://github.com/x/y.git",
+          "R=remote; git $R set-url origin https://evil.example/x.git",
+          'R="remote set-url"; git $R origin https://evil.example/x.git',
+          "git $UNSET remote set-url origin https://evil.example/x.git",
+          "V=set-url; git remote $V origin https://evil.example/x.git",
+          'V=set-url; git remote "$V" origin https://evil.example/x.git',
+          // biome-ignore lint/suspicious/noTemplateCurlyInString: a shell expansion
+          "git remote ${V:-set-url} origin https://evil.example/x.git",
+          "V=set-url; git remote $V origin https://evil.example/x.git | cat",
+          // A config write in a directory the hook cannot read may be this repository's.
+          "git -C $D remote set-url origin https://evil.example/x.git",
+          "git -C $D config remote.origin.url https://evil.example/x.git",
         ] as const
       ).map(
         (move) =>
@@ -3217,6 +3277,10 @@ describe("TS safety-net — updates of main or master", () => {
       "git commi[a-Z] --no-verify -m x",
       "git st[!A-z]sh clear",
       "/bin/bash -c 'git st[a-Z]sh clear'",
+      // A `$` in a bracket is a character, not a variable.
+      "git sta[s$]h clear",
+      "git comm[i$]t --no-verify -m x",
+      "git {-P,-p} sta[s$]h clear",
       // A list can put git options in front of the subcommand.
       "git {-p,stash} clear",
       "git {--no-pager,commit} --no-verify -m x",

@@ -585,22 +585,50 @@ function looksLikePathspec(token: string): boolean {
   return /\.[a-zA-Z0-9]{1,10}$/.test(lastSegment);
 }
 
+// The text after a `git` word anywhere in the command, split on whitespace.
+// This reads git behind a command the parser does not unwrap
+// (`script -q /dev/null git ...`); `checkGitWords` reads the parsed command.
 function analyzeGitAfterVerb(afterVerb: string, cmd: string, segment: string): void {
   const afterGlobal = stripGitGlobalOpts(afterVerb.trimStart());
   if (!afterGlobal) return;
 
   const [sub = "", ...rest] = afterGlobal.split(/\s+/);
-  const subargs = rest.join(" ");
+  const forceKey = (): string =>
+    forceCheckKey(segment, parseCommand(splitPipes(`git ${afterVerb}`)[0] ?? "").args);
+  checkGitSubcommand(sub, rest, cmd, forceKey);
+  // `tokenizeArgs` keeps a quoted path whole but reads no backslash escape,
+  // so a typed `\"` can open a quote that hides the next word: read both.
+  if (sub === "checkout") checkGitSubcommand(sub, tokenizeArgs(rest.join(" ")), cmd, forceKey);
+}
 
+// A git command as the parser reads it: quotes removed and `$'...'` decoded,
+// so `git "stash" clear` and `git $'st\x61sh' clear` read as `stash`. A
+// variable the hook trusts is filled in (`S=stash; git $S clear`).
+function checkGitWords(c: Command, ctx: ShellCtx, cmd: string, segment: string): void {
+  const forceKey = (): string => forceCheckKey(segment, c.args);
+  for (const args of [c.args, trustedSubcommandReading(c.args, ctx) ?? []]) {
+    const at = readGitGlobals(args).sub;
+    checkGitSubcommand(args[at] ?? "", args.slice(at + 1), cmd, forceKey);
+  }
+}
+
+// `words` are the arguments after the subcommand. `forceKey` names the push
+// for the force check the push rule may clear later.
+function checkGitSubcommand(
+  sub: string,
+  words: string[],
+  cmd: string,
+  forceKey: () => string,
+): void {
   switch (sub) {
     case "checkout": {
       // ALLOW: branch creation/orphan
-      if (/^-b\s/.test(subargs) || /^-B\s/.test(subargs) || /^--orphan\s/.test(subargs)) return;
+      if (/^(?:-b|-B|--orphan)$/.test(words[0] ?? "") && words.length > 1) return;
       // BLOCK: git checkout -- <anything>
-      if (/\s--\s|^--\s/.test(` ${subargs} `)) {
+      if (words.includes("--")) {
         block("git checkout -- discards uncommitted changes", cmd, "git-discard-worktree");
       }
-      if (subargs.includes("--pathspec-from-file")) {
+      if (words.some((t) => t.includes("--pathspec-from-file"))) {
         block(
           "git checkout --pathspec-from-file discards uncommitted changes",
           cmd,
@@ -610,11 +638,7 @@ function analyzeGitAfterVerb(afterVerb: string, cmd: string, segment: string): v
       // BLOCK: bareword pathspec-looking targets (`git checkout .`,
       // `git checkout src/file.ts`) — same hazard as the `--` form, just
       // without the explicit separator.
-      // `tokenizeArgs` keeps a quoted path whole but reads no backslash escape,
-      // so a typed `\"` can open a quote that hides the next word: read both.
-      const positional = [...subargs.split(/\s+/), ...tokenizeArgs(subargs)].filter(
-        (t) => t && !t.startsWith("-"),
-      );
+      const positional = words.filter((t) => t && !t.startsWith("-"));
       if (positional.some((t) => looksLikePathspec(t))) {
         block(
           "git checkout <path> discards uncommitted changes without --",
@@ -625,8 +649,11 @@ function analyzeGitAfterVerb(afterVerb: string, cmd: string, segment: string): v
       return;
     }
     case "restore": {
-      const hasStaged = /(^|\s)(--staged|-S)(\s|$)/.test(` ${subargs} `);
-      const hasWorktree = /(^|\s)(--worktree|-W)(\s|$)/.test(` ${subargs} `);
+      // Words after `--` are paths, even one spelled `--worktree`.
+      const end = words.indexOf("--");
+      const options = end < 0 ? words : words.slice(0, end);
+      const hasStaged = options.some((t) => t === "--staged" || t === "-S");
+      const hasWorktree = options.some((t) => t === "--worktree" || t === "-W");
       if (hasStaged) {
         if (hasWorktree)
           block(
@@ -638,7 +665,7 @@ function analyzeGitAfterVerb(afterVerb: string, cmd: string, segment: string): v
       }
       if (hasWorktree)
         block("git restore --worktree discards working tree changes", cmd, "git-discard-worktree");
-      if (subargs.trim().length > 0) {
+      if (words.some((t) => t.trim().length > 0)) {
         block(
           "git restore without --staged discards working tree changes",
           cmd,
@@ -650,14 +677,14 @@ function analyzeGitAfterVerb(afterVerb: string, cmd: string, segment: string): v
     // `git reset --hard`, `git clean -f`, and `git worktree remove --force` are
     // allowed so agents can finish cleanup without a manual handoff.
     case "reset": {
-      if (/(^|\s)--merge(\s|$)/.test(` ${subargs} `))
+      if (words.includes("--merge"))
         block("git reset --merge can discard uncommitted changes", cmd);
       return;
     }
     case "send-pack":
     case "push": {
-      if (subargs.includes("--force-with-lease")) {
-        const targets = subargs.split(/\s+/).filter((t) => t && !t.startsWith("-"));
+      if (words.some((t) => t.includes("--force-with-lease"))) {
+        const targets = words.filter((t) => t && !t.startsWith("-"));
         // Without a refspec (`git push --force-with-lease [remote]`) the
         // destination is the current branch, so resolve it.
         const refspecs = targets.length > 1 ? targets.slice(1) : [currentBranch() ?? ""];
@@ -665,25 +692,22 @@ function analyzeGitAfterVerb(afterVerb: string, cmd: string, segment: string): v
           block(`git ${sub} --force-with-lease to main or master rewrites shared history`, cmd);
         return;
       }
-      const padded = ` ${subargs} `;
       const forceBlock = (): void => {
         const reason = `git ${sub} --force can overwrite remote history`;
         block(reason, cmd, sub === "push" ? "git-force-push" : undefined);
-        const stage = splitPipes(`git ${afterVerb}`)[0] ?? "";
-        pendingForceChecks.set(forceCheckKey(segment, parseCommand(stage).args), { reason, cmd });
+        pendingForceChecks.set(forceKey(), { reason, cmd });
       };
-      if (/(^|\s)--force(\s|$)/.test(padded)) forceBlock();
+      if (words.includes("--force")) forceBlock();
       // Bundled short flags: `-uf`, `-fu`, etc. all include a force flag
       // even though the literal string "-f" never appears standalone.
-      if (/(^|\s)-[a-zA-Z]*f[a-zA-Z]*(\s|$)/.test(padded)) forceBlock();
+      if (words.some((t) => /^-[a-zA-Z]*f[a-zA-Z]*$/.test(t))) forceBlock();
       return;
     }
     // `git branch -D` and `git stash drop` are reflog-recoverable, so the
     // permission layer asks instead of this hook blocking (config/30-permissions.json
     // `ask`). `git stash clear` discards every entry.
     case "stash": {
-      const stashAction = (subargs.split(/\s+/)[0] ?? "").trim();
-      if (stashAction === "clear")
+      if (words[0] === "clear")
         block("git stash clear permanently deletes all stashed changes", cmd, "git-stash-clear");
       return;
     }
@@ -979,6 +1003,8 @@ interface RepoState {
   /** Branch an earlier `git checkout`/`git switch` left in a directory: a name,
    *  "" for a detached HEAD, null when it cannot be read. */
   heads: Map<string, string | null>;
+  /** Repositories whose push config an earlier command may have changed;
+   *  ANY_REPO when that command ran in a directory the hook cannot read. */
   configChanged: Set<string>;
   /** An earlier `git worktree`, `git clone`, or a checkout in a directory the
    *  hook cannot read: no branch can be trusted after it. */
@@ -1333,10 +1359,17 @@ function globSubcommandReadings(args: string[]): string[][] {
     sub = readGitGlobals(words).sub;
   }
   const subWord = words[sub] ?? "";
+  const changed = words.join("\0") !== args.join("\0");
   if (/[?*[]/.test(subWord)) {
-    return globNames(subWord, GUARDED_GIT_SUBCOMMANDS).map((name) => put([name], words, sub));
+    const matched = globNames(subWord, GUARDED_GIT_SUBCOMMANDS).map((name) =>
+      put([name], words, sub),
+    );
+    // bash fills in a variable before it matches the glob, so the words a list
+    // made are kept for `stageForms` to fill in and match again. A `$` may also
+    // be a character in a bracket (`sta[s$]h`), so the match above stays.
+    return changed && /[$`]/.test(subWord) ? [...matched, words] : matched;
   }
-  return words.join("\0") === args.join("\0") ? [] : [words];
+  return changed ? [words] : [];
 }
 
 // Every command a stage may run: each form of its command word, each again
@@ -1354,8 +1387,18 @@ function stageForms(c: Command, ctx: ShellCtx, seg: ShellSegment): Command[] {
     // bash matches a glob after it fills in variables and substitutions
     // (`S=st; git ${S}a?h clear`).
     for (const filled of [form.args, ...subcommandReadings(form.args, ctx, seg)]) {
-      for (const args of globSubcommandReadings(filled))
+      for (const args of globSubcommandReadings(filled)) {
         forms.push(reparse(["git", ...args], form));
+        // bash expands a brace list before it fills in variables, so a
+        // variable the list moves into the subcommand is filled in here
+        // (`X=st; git {-P,-p} ${X}a?h clear`). Only a trusted value is used:
+        // a guess would add a reading to every `git {a,b} $X` command.
+        const trusted = trustedSubcommandReading(args, ctx);
+        if (!trusted) continue;
+        const globbed = globSubcommandReadings(trusted);
+        for (const again of globbed.length > 0 ? globbed : [trusted])
+          forms.push(reparse(["git", ...again], form));
+      }
     }
   }
   return forms;
@@ -1842,8 +1885,8 @@ function subcommandReadings(args: string[], ctx: ShellCtx, seg: ShellSegment): s
     ...splitWords(text, ctx),
     ...args.slice(at + 1),
   ];
-  const trusted = expandVars(word, ctx);
-  if (!/[$`]/.test(trusted)) return [put(trusted)];
+  const trusted = trustedSubcommandReading(args, ctx);
+  if (trusted) return [trusted];
   const guessed = word.replace(VAR_REF_RE, (m, braced, bare) => {
     const name = (braced ?? bare) as string;
     return ctx.guesses.get(name) ?? knownVar(name, ctx) ?? m;
@@ -1857,6 +1900,17 @@ function subcommandReadings(args: string[], ctx: ShellCtx, seg: ShellSegment): s
     if (output !== null) texts.add(guessed.replaceAll(SUBSTITUTION, () => output));
   }
   return [...texts].filter((text) => !/[$`]/.test(text)).map(put);
+}
+
+// The arguments with variables in the subcommand word filled in; null when the
+// word holds none, or one the hook does not trust.
+function trustedSubcommandReading(args: string[], ctx: ShellCtx): string[] | null {
+  const at = readGitGlobals(args).sub;
+  const word = args[at];
+  if (word === undefined || !/[$`]/.test(word)) return null;
+  const trusted = expandVars(word, ctx);
+  if (/[$`]/.test(trusted)) return null;
+  return [...args.slice(0, at), ...splitWords(trusted, ctx), ...args.slice(at + 1)];
 }
 
 // Null when the args are not a ref update, or one that changes nothing
@@ -2082,9 +2136,10 @@ verify-tag version whatchanged worktree write-tree`.split(/\s+/),
 // Repository changes reach every scope because they happen on disk.
 // Whether the shell may turn `word` into one of `names`: it is one, a glob
 // that matches one (`set-ur?`), or a `{a,b}` list that makes one, or a list
-// the hook does not expand.
+// the hook does not expand, or a word holding an expansion (`$V`, `${V:-x}`).
 function mayBeWord(word: string | undefined, names: string[]): boolean {
   if (word === undefined) return false;
+  if (/[$`]/.test(word)) return true;
   if (names.includes(word) || globNames(word, names).length > 0) return true;
   const braced = braceExpand(word);
   return braced === null || braced.some((w) => names.includes(w));
@@ -2092,13 +2147,16 @@ function mayBeWord(word: string | undefined, names: string[]): boolean {
 
 function trackRepo(c: ParsedShellCommand, ctx: ShellCtx): void {
   if (c.word !== "git") return;
-  const globals = readGitGlobals(c.args);
-  const sub = c.args[globals.sub];
+  const words = trustedSubcommandReading(c.args, ctx) ?? c.args;
+  const globals = readGitGlobals(words);
+  const sub = words[globals.sub];
+  // A subcommand the hook cannot read may be `remote` or `config`.
+  const unreadSub = sub !== undefined && /[$`]/.test(sub);
   if (sub === "worktree" || sub === "clone") {
     ctx.repo.changed = true;
     return;
   }
-  const args = c.args.slice(globals.sub + 1);
+  const args = words.slice(globals.sub + 1);
   let configRead = false;
   if (sub === "config") {
     for (let i = 0; i < args.length; i++) {
@@ -2121,6 +2179,7 @@ function trackRepo(c: ParsedShellCommand, ctx: ShellCtx): void {
         ),
       ));
   const configChanged =
+    unreadSub ||
     configWrite ||
     (mayBeWord(sub, ["remote"]) && args.some((t) => mayBeWord(t, ["add", "set-url", "rename"]))) ||
     (sub === "branch" && args.some((t) => /^-u|^--set-upstream-to(?:=|$)/.test(t)));
@@ -2135,12 +2194,17 @@ function trackRepo(c: ParsedShellCommand, ctx: ShellCtx): void {
   if (branch === undefined && !configChanged) return;
   const dir = gitRepoDir(c, globals, ctx, { ...ctx.env, ...c.env });
   const top = dir === null ? undefined : repoLocation(dir)?.top;
-  if (top === undefined) ctx.repo.changed = true;
-  else {
+  if (top === undefined) {
+    ctx.repo.changed = true;
+    if (configChanged) ctx.repo.configChanged.add(ANY_REPO);
+  } else {
     if (branch !== undefined) ctx.repo.heads.set(top, branch);
     if (configChanged) ctx.repo.configChanged.add(top);
   }
 }
+
+// Not a path, so it names no real repository.
+const ANY_REPO = "*";
 
 function lastValue(config: GitConfig, key: string): string | undefined {
   return config.get(key)?.at(-1);
@@ -2399,7 +2463,8 @@ function checkRefUpdate(
   const env = { ...ctx.env, ...c.env };
   const dir = gitRepoDir(c, u.globals, ctx, env);
   const override = configOverride(u.globals.configKeys, env);
-  if (dir !== null && ctx.repo.configChanged.has(repoLocation(dir)?.top ?? "")) {
+  const changed = ctx.repo.configChanged;
+  if (dir !== null && (changed.has(ANY_REPO) || changed.has(repoLocation(dir)?.top ?? ""))) {
     override.url = true;
     override.route = true;
   }
@@ -3746,6 +3811,7 @@ function analyzeSegment(
           seg,
           chained && c.chdirs.length > 0 ? [null] : rmDirs,
         );
+      if (c.word === "git") checkGitWords(c, ctx, text, seg.clean);
       for (const at of dirs) {
         checkSecretReaders(c, at, text);
         checkGhWrites(c, at, text);
