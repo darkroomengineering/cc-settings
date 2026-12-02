@@ -1377,6 +1377,8 @@ const HELD_REF_RE = /\$\{[=~^]*([A-Za-z_]\w*)[^{}]*\}|\$([A-Za-z_]\w*)/g;
 // `${X:-word}`, `${X-word}`, `${X:=word}`, `${X=word}`, `${X:+word}` and
 // `${X+word}` may expand to `word`.
 const DEFAULT_WORD_RE = /\$\{[A-Za-z_]\w*:?[-=+]([^{}]*)\}/g;
+// A `${` reference other than a plain `${NAME}`.
+const UNREAD_REF_RE = /\$\{(?![A-Za-z_]\w*\})/;
 
 // The word with each reference that may expand to its default text replaced by
 // that text, innermost first (`${X:-${Y:-rm}}`).
@@ -1413,8 +1415,7 @@ function commandForms(c: Command, ctx: ShellCtx, seg: ShellSegment): Command[] {
     rest = rest.slice(1);
     open += (next.match(/\$\{/g)?.length ?? 0) - (next.match(/\}/g)?.length ?? 0);
   }
-  const defaults = fillDefaultWords(head);
-  if (defaults !== head) texts.set(defaults, rest);
+  if (head !== c.typed) texts.set(head, rest);
   // Every variable filled in with what the line last held for it, trusted or
   // not, so that a command split across them is read joined (`$G$H`).
   const joined = c.typed.replace(HELD_REF_RE, (m, braced, bare) => {
@@ -1432,6 +1433,16 @@ function commandForms(c: Command, ctx: ShellCtx, seg: ShellSegment): Command[] {
           c.args,
         );
     }
+  }
+  // Each text again with its default texts filled in (`${X:-$(echo rm)}`).
+  for (const [text, args] of [...texts]) {
+    // The parser cut this reference short; `head` holds it whole.
+    if (text === c.typed && head !== c.typed) continue;
+    const filled = fillDefaultWords(text);
+    // A reference left over (`${1:-rm}`, `${X#y}`, or one nested past
+    // MAX_ADDED_READINGS deep) may expand to text the hook does not read.
+    if (UNREAD_REF_RE.test(filled)) unfollowed = true;
+    if (filled !== text) texts.set(filled, args);
   }
   let unread = false;
   const readings = new Map<string, string[]>();

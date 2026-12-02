@@ -2980,6 +2980,21 @@ describe("TS safety-net — updates of main or master", () => {
       test(`block: ${JSON.stringify(cmd)}`, () => expectBlock(cmd, feature));
     }
     test("ask: ${G:-git} push origin main", () => expectAsk("${G:-git} push origin main", feature));
+    // The default text fills in after a substitution prints its text.
+    test("block: ${X:-$(echo rm)} -rf ~", () => expectBlock("${X:-$(echo rm)} -rf ~", feature));
+    // A reference the hook does not fill in may expand to anything.
+    const nested = (n: number): string =>
+      `${Array.from({ length: n }, (_, i) => `\${X${i}:-`).join("")}rm${"}".repeat(n)} -rf ~`;
+    for (const cmd of [
+      "${1:-rm} -rf ~",
+      "${A[0]:-rm} -rf ~",
+      "${:-rm} -rf ~",
+      "${X#y} -rf ~",
+      nested(17),
+    ]) {
+      test(`ask: ${cmd.slice(0, 40)}`, () => expectAsk(cmd, feature));
+    }
+    test("block: 16 nested defaults", () => expectBlock(nested(16), feature));
     for (const cmd of [
       "echo ${X:-default}",
       "cd ${DIR:-.}",
