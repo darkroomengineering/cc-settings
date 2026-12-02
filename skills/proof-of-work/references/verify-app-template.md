@@ -77,11 +77,12 @@ Run before the first drive, and again after any failed step:
 
 ## Drive
 
-Use the Playwright MCP, or the chrome-devtools MCP through the `tester` agent.
+Use connected Browsee MCP when it fits the flow. The `proof-of-work` skill's Browsee guide has the workflow. Otherwise use an authorized configured browser tool, such as Playwright MCP or the Claude `tester` agent's Chrome DevTools MCP.
 Prefer roles and accessible names (`getByRole("link", { name: "About" })`) over
 CSS selectors. Wait for an element or a network response, never a fixed sleep.
-Use an isolated browser session for the run. Refresh the accessibility snapshot
-after navigation or UI changes before interacting by reference. If the MCP
+Use an isolated browser profile or session for flows that require clean state.
+For other runs, use a task-owned tab. Refresh the accessibility snapshot after
+navigation or UI changes before interacting by reference. If the MCP
 tools are unavailable and `agent-browser` is installed, load its matching
 workflow with `agent-browser skills get core`.
 

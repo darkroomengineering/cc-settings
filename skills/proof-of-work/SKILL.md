@@ -1,11 +1,13 @@
 ---
 name: proof-of-work
-description: Run the machine-verifiable gate (typecheck, test, lint, plus a screenshot for UI) so a diff is review-ready. Triggers "proof of work", "is this review-ready", "prove it is green".
+description: Run typecheck, tests, lint, and browser or UI verification. Triggers "proof of work", "is this review-ready", "prove it is green", "QA this in the browser", "smoke-test localhost", or "use Browsee".
 ---
 
 # Proof of Work
 
 The Amdahl-shrink move from the Orchestration Tax: human review is the serial bottleneck, so don't spend it confirming what a machine can verify. An agent's diff is **review-ready** only when the machine-verifiable battery is green — types, tests, lint (and a screenshot for UI). What a machine can prove shouldn't cost a human's attention.
+
+For browser QA, read [the Browsee guide](references/browsee.md) when Browsee is installed or connected. It also covers authorized browser workflows such as signed-in tabs. For a browser-only request, use the guide directly and run the checks relevant to the request.
 
 ## The gate
 
@@ -24,7 +26,7 @@ This is the portable installed runner — it works in any repo. (`bun run proof`
 
 Projects can opt into **advisory** probes by depending on the tool — the gate then runs the project's pinned binary: **react-doctor** (React render/quality score, telemetry off) and/or **deslop** (framework-agnostic cross-file dead-code count). Advisory results are reported but never flip the verdict — deterministic signals alongside the hard gates, not blockers. Silent for projects that don't depend on them.
 
-For UI changes, attach a screenshot (via the `tester` agent, which starts the chrome-devtools MCP for the run) as the visual half of the proof — tests can't prove "looks right".
+For browser UI changes, attach a screenshot as visual proof. Use Browsee MCP in the calling session when connected and appropriate. The Claude `tester` agent can use its pinned Chrome DevTools MCP for isolated browser runs.
 
 ### App verification skill
 
@@ -65,10 +67,10 @@ Skip the Claude bridge branch below.
 
 Writers share the working tree unless the live host explicitly offers
 isolation. Only read-only reviewers may overlap; serialize any implementer and
-test-writer remediation with non-overlapping ownership. For UI proof, use the
-Chrome MCP only when the user configured it. Otherwise use native/manual
-screenshot tooling and state what could not be visually verified. This package
-does not auto-run unpinned registry MCP packages.
+test-writer remediation with non-overlapping ownership. For browser proof use
+the configured MCP that fits the task, with Browsee as described above. Use
+native screenshot tooling when appropriate and report what remains unverified.
+This package does not auto-run unpinned registry MCP packages.
 
 ## Advisory: cross-model semantic probe (when the Codex bridge is available)
 
