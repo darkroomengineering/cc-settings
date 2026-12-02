@@ -303,9 +303,14 @@ describe("PR count cache", () => {
     const home = await tempDir("needs-me-stale-claim");
     const out = await inHome(
       home,
-      `await m.claimPrRefresh("/repo/y");
-       const later = Date.now() + m.PR_CLAIM_STALE_MS + 1000;
-       const won = await Promise.all(Array.from({ length: 10 }, () => m.claimPrRefresh("/repo/y", later)));
+      `const { utimes } = await import("node:fs/promises");
+       const { homedir } = await import("node:os");
+       const { join } = await import("node:path");
+       await m.claimPrRefresh("/repo/y");
+       const claim = join(homedir(), ".claude", "tmp", m.prCacheName("/repo/y").replace(/\\.json$/, ".claim"));
+       const old = new Date(Date.now() - m.PR_CLAIM_STALE_MS - 1000);
+       await utimes(claim, old, old);
+       const won = await Promise.all(Array.from({ length: 10 }, () => m.claimPrRefresh("/repo/y")));
        console.log(won.filter(Boolean).length);`,
     );
     expect(out).toBe("1");
