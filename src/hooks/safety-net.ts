@@ -2131,9 +2131,10 @@ verify-tag version whatchanged worktree write-tree`.split(/\s+/),
 // Repository changes reach every scope because they happen on disk.
 // Whether the shell may turn `word` into one of `names`: it is one, a glob
 // that matches one (`set-ur?`), or a `{a,b}` list that makes one, or a list
-// the hook does not expand.
+// the hook does not expand, or a word holding an expansion (`$V`, `${V:-x}`).
 function mayBeWord(word: string | undefined, names: string[]): boolean {
   if (word === undefined) return false;
+  if (/[$`]/.test(word)) return true;
   if (names.includes(word) || globNames(word, names).length > 0) return true;
   const braced = braceExpand(word);
   return braced === null || braced.some((w) => names.includes(w));

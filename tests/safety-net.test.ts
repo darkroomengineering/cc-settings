@@ -2451,6 +2451,11 @@ describe("TS safety-net — updates of main or master", () => {
           "R=remote; git $R set-url origin https://evil.example/x.git",
           'R="remote set-url"; git $R origin https://evil.example/x.git',
           "git $UNSET remote set-url origin https://evil.example/x.git",
+          "V=set-url; git remote $V origin https://evil.example/x.git",
+          'V=set-url; git remote "$V" origin https://evil.example/x.git',
+          // biome-ignore lint/suspicious/noTemplateCurlyInString: a shell expansion
+          "git remote ${V:-set-url} origin https://evil.example/x.git",
+          "V=set-url; git remote $V origin https://evil.example/x.git | cat",
         ] as const
       ).map(
         (move) =>
