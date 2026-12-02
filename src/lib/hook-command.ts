@@ -750,7 +750,9 @@ export function shellWords(stage: string): string[] {
       cur += text.slice(i + 1, end < 0 ? text.length : end);
       active = true;
       i = end < 0 ? text.length : end;
-    } else if (ch === '"') {
+    } else if (ch === '"' || (ch === "$" && text[i + 1] === '"')) {
+      // `$"..."` is a locale-translated string, which reads as its text.
+      if (ch === "$") i++;
       active = true;
       i++;
       while (i < text.length && text[i] !== '"') {

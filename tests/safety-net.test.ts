@@ -516,6 +516,8 @@ describe("TS safety-net — a git subcommand is read without its quotes", () => 
     "X=st; git {-P,-p} ${X}a?h clear",
     "X=stash; git {-P,-p} $X clear",
     "S=stash; git $S clear",
+    // bash reads `$"..."` as the quoted text.
+    'git $"stash" clear',
   ]) {
     test(`block: ${cmd}`, () => expectBlock(cmd));
   }
