@@ -306,7 +306,8 @@ describe("mcp — claude.json installer", () => {
   // Claude Code starts and stops with each agent. Both pin the same version.
   // browser uses the server's default Chrome profile, the one
   // src/scripts/browser-signin.ts signs into; tester runs --isolated so a page
-  // under test never reaches those sessions (tester has Bash and no guard hook).
+  // under test never reaches those sessions. On the browsee fallback the tester
+  // does reach the user's sign-ins; its guard hook covers only the browsee tools.
   test("chrome-devtools ships only inside the tester and browser agents, same pin, no telemetry", async () => {
     const shipped = (await Bun.file(
       join(import.meta.dir, "..", "config", "20-mcp.json"),

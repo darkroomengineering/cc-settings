@@ -21,8 +21,8 @@ Agent files define reusable personas that Claude Code can delegate work to via `
 | `tools` / `allowedTools` | list | No | Tools the agent can access. Both field names are accepted. Format: `[Read, Write, Edit, Bash, Grep, Glob, Agent, ...]` |
 | `color` | string | No | Display color in the UI: `purple`, `green`, `red`, `yellow`, `blue`, `cyan`, `magenta`, `gold` |
 | `skills` | list | No | Skills to preload into the subagent context at startup. Claude Code preloads at most 32, each once (v2.1.295); a subagent with the Skill tool can still invoke the rest |
-| `mcpServers` | list | No | MCP servers scoped to this agent: a server name references a configured server; a one-key map defines one inline, which connects when the subagent starts and disconnects when it finishes (used by `tester` and `browser` for chrome-devtools; `browser` also references the user's `browsee` server as its fallback on a Mac without Chrome; tab ownership keeps it off the user's open tabs, but a tab it opens has every browsee sign-in, and only the Chrome path has a separate agent profile and the sign-in profile lock). Plugin agents ignore it |
-| `hooks` | object | No | Lifecycle hooks scoped to this specific subagent, in the settings.json `hooks` shape (`PreToolUse: [{ matcher, hooks: [{ type, command }] }]`; used by `browser` for its tool guard and its browsee tab records). Plugin agents ignore it |
+| `mcpServers` | list | No | MCP servers scoped to this agent: a server name references a configured server; a one-key map defines one inline, which connects when the subagent starts and disconnects when it finishes (used by `tester` and `browser` for chrome-devtools; `browser` and `tester` also reference the user's `browsee` server as their fallback on a Mac without Chrome; tab ownership keeps `browser` off the user's open tabs, but a tab either agent opens has every browsee sign-in, and only the Chrome path has a separate agent profile and the sign-in profile lock. unlike its isolated Chrome, the tester's browsee tabs carry the user's browsee sign-ins. `tester` also has Bash, so for it the whole browsee guard catches mistakes and does not stop deliberate misuse: Bash can forge tab records, start browsee's stdio helper directly, or edit the installed hook). Plugin agents ignore it |
+| `hooks` | object | No | Lifecycle hooks scoped to this specific subagent, in the settings.json `hooks` shape (`PreToolUse: [{ matcher, hooks: [{ type, command }] }]`; used by `browser` for its tool guard and its browsee tab records, and by `tester` for the same hooks on its browsee tools only). Plugin agents ignore it |
 | `maxTurns` | number | No | Maximum agentic turns before the subagent stops |
 | `disallowedTools` | list | No | Tools to deny (removed from inherited tool list) |
 | `background` | boolean | No | When `true`, always run this subagent as a background task |
@@ -89,7 +89,7 @@ color: purple
 | `maestro` | claude-opus-5-5 | -- | Read, Write, Edit, Bash, Grep, Glob, Agent, SendMessage | red |
 | `reviewer` | sonnet | project | Read, Grep, Glob, Bash, 3 read-only `linear-darkroom` tools | yellow |
 | `planner` | claude-fable-5-2 | project | Read, Grep, Glob | blue |
-| `tester` | inherit | -- | Read, Write, Edit, Bash, Grep, Glob | cyan |
+| `tester` | inherit | -- | Read, Write, Edit, Bash, Grep, Glob, 2 tldr tools, 6 chrome-devtools tools, 18 browsee tools | cyan |
 | `browser` | inherit | -- | Read, Write, 13 chrome-devtools tools, 18 browsee tools | magenta |
 | `deslopper` | inherit | -- | Read, Edit, Grep, Glob, Bash, Agent, AskUserQuestion, SendMessage | cyan |
 | `security-reviewer` | claude-opus-5-5 | -- | Read, Grep, Glob, Bash | red |

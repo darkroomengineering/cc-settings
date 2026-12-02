@@ -31,8 +31,7 @@
     "./agents/maestro.md",
     "./agents/planner.md",
     "./agents/reviewer.md",
-    "./agents/security-reviewer.md",
-    "./agents/tester.md"
+    "./agents/security-reviewer.md"
   ],
   "mcpServers": {
     "context7": {
@@ -45,7 +44,7 @@
     },
     "chrome-devtools": {
       "command": "bunx",
-      "args": ["-y", "chrome-devtools-mcp@1.11.0", "--no-usage-statistics"]
+      "args": ["-y", "chrome-devtools-mcp@1.11.0", "--no-usage-statistics", "--isolated"]
     }
   }
 }

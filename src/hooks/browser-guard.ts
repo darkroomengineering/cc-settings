@@ -1,8 +1,11 @@
 #!/usr/bin/env bun
-// Browser Guard: PreToolUse hook declared in agents/browser.md frontmatter, so it
-// runs only inside the browser agent. The agent's `tools` list does not filter
-// the tools of its MCP servers (inline chrome-devtools, referenced browsee);
-// this hook is the gate.
+// Browser Guard: PreToolUse hook declared in the frontmatter of agents/browser.md
+// (every tool it uses) and agents/tester.md (the browsee tools only; its matcher
+// leaves the tester's Read, Write, Bash and Chrome tools alone), so it runs only
+// inside those agents. An agent's `tools` list does not filter the tools of its
+// MCP servers (inline chrome-devtools, referenced browsee); this hook is the gate.
+// The tester passes `tester` as the first argument, which also asks before any
+// non-local host on the browsee tools that take a url.
 //
 //   exit 0               → ALLOW (silent)
 //   exit 0 + JSON stdout → ASK, the user approves in a permission prompt
@@ -326,6 +329,9 @@ export interface GuardContext {
   browseeOff: string | undefined;
   /** Whether this run opened the browsee tab. */
   ownsTab: (tab: number) => boolean;
+  /** Ask before a browsee tool opens any host that is not local. Set for the tester, whose
+   *  pages are code under test, never a signed-in site the user asked it to read. */
+  askRemote?: boolean;
 }
 
 const CLOSED: GuardContext = {
@@ -341,7 +347,7 @@ function decideBrowsee(tool: string, input: Record<string, unknown>, ctx: GuardC
   if (ctx.browseeOff) return block(`${tool}: ${ctx.browseeOff}`);
   if (!ALLOWED_BROWSEE_TOOLS.has(tool)) {
     return block(
-      `${tool} is not allowed in the browser agent; on browsee it only reads pages in tabs it opened (no sign-in, scripts, batches, settings, memory, routines, network capture or extensions).`,
+      `${tool} is not allowed; on browsee this agent only reads pages in tabs it opened (no sign-in, scripts, batches, settings, memory, routines, network capture or extensions).`,
     );
   }
   if (!BROWSEE_TABLESS_TOOLS.has(tool)) {
@@ -362,7 +368,11 @@ function decideBrowsee(tool: string, input: Record<string, unknown>, ctx: GuardC
   if (url && isMetadataHost(url.hostname)) {
     return block(`${tool} cannot open ${url.href}, a cloud metadata address.`);
   }
-  return checkUrl(tool, input) ?? ALLOW;
+  const local = checkUrl(tool, input);
+  if (local || !ctx.askRemote || !url) return local ?? ALLOW;
+  return ask(
+    `${tool} wants to open ${url.href}, on ${url.hostname}, which is not a local host. Allow it only if the page under test lives there.`,
+  );
 }
 
 /** The guard's whole decision, pure so tests can call it without stdin. */
@@ -498,6 +508,7 @@ export async function main(): Promise<void> {
   const decision = decide(payload.tool_name, payload.tool_input, base, {
     browseeOff: browseeOffReason(),
     ownsTab: (tab) => ownsTab(runDir, tab),
+    askRemote: process.argv[2] === "tester",
   });
   if (decision.kind === "block") processIO.block(decision.reason);
   if (decision.kind === "ask") processIO.ask(decision.reason);
