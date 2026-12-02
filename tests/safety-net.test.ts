@@ -3309,6 +3309,16 @@ describe("TS safety-net — updates of main or master", () => {
 
   describe("a zsh glob group or qualifier in a git subcommand or command word", () => {
     const feature = repo("fix/x");
+    const onMain = repo("main");
+    // The group reading starts from the state the line started with, not the
+    // state the reading as typed left behind.
+    for (const cmd of [
+      "git push origin +HEAD",
+      "git pu(s)h origin +HEAD",
+      "git (x|push) origin +HEAD",
+    ]) {
+      test(`block from a main checkout: ${cmd}`, () => expectBlock(cmd, onMain));
+    }
     for (const cmd of [
       "git (push|x) --force origin main",
       "git pu(s)h --force origin main",

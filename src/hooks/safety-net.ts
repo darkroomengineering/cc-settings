@@ -1041,6 +1041,20 @@ function cloneCtx(ctx: ShellCtx): ShellCtx {
   };
 }
 
+// A copy that shares no state with `ctx`, the repository and opaque-variable
+// state included.
+function forkCtx(ctx: ShellCtx): ShellCtx {
+  return {
+    ...cloneCtx(ctx),
+    repo: {
+      heads: new Map(ctx.repo.heads),
+      configChanged: new Set(ctx.repo.configChanged),
+      changed: ctx.repo.changed,
+    },
+    opaque: { ...ctx.opaque, names: new Set(ctx.opaque.names) },
+  };
+}
+
 const BLOCK_OPEN_RE =
   /^(?:(?:then|do|else|elif|[{!])\s+)*(?:if|while|until|for|select|case)(?:\s|$)/;
 const BLOCK_CLOSE_RE = /^(?:fi|done|esac)(?:\s|$)/;
@@ -3761,9 +3775,13 @@ function invalidateCheckoutBranches(ctx: ShellCtx): void {
 
 function analyzeShell(cmd: string, depth: number, inherited: ShellCtx): void {
   const scan = scanShell(cmd);
+  const globbed = zshGroupReadings(cmd);
+  // `repo` and `opaque` are shared by every scope of a line, so each group
+  // reading starts from a copy of them taken before the line was read.
+  const start = globbed.length > 0 ? forkCtx(inherited) : inherited;
   for (const reading of scan.readings ?? [scan]) analyzeReading(cmd, reading, depth, inherited);
   // Each reading has fewer `(` than the line, so the recursion ends.
-  for (const globbed of zshGroupReadings(cmd)) analyzeShell(globbed, depth, inherited);
+  for (const text of globbed) analyzeShell(text, depth, forkCtx(start));
 }
 
 function analyzeReading(cmd: string, scan: ShellScan, depth: number, inherited: ShellCtx): void {
