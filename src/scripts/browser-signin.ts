@@ -11,6 +11,7 @@ import { once } from "node:events";
 import { chmodSync, existsSync, mkdirSync, readlinkSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { browseeOffReason } from "../hooks/browser-guard.ts";
 
 export const USAGE = "usage: bun ~/.claude/src/scripts/browser-signin.ts <http(s) url>";
 
@@ -125,6 +126,19 @@ export function browseePath(
   return ["/Applications/browsee.app", join(home, "Applications", "browsee.app")].find(exists);
 }
 
+/** The browser agent runs on browsee here: the guard turns browsee on (macOS,
+ *  no Chrome where the agent's server looks) and browsee is installed. */
+export function usesBrowsee(
+  platform: NodeJS.Platform = process.platform,
+  home: string = homedir(),
+  exists: (path: string) => boolean = existsSync,
+): boolean {
+  return (
+    browseeOffReason(platform, exists) === undefined &&
+    browseePath(platform, home, exists) !== undefined
+  );
+}
+
 /** Browsee uses the user's own profile, so there is nothing to open here. */
 export function browseeHint(url: string): string {
   return [
@@ -151,13 +165,37 @@ export function chromeArgs(profile: string, url: string): string[] {
   ];
 }
 
-async function main(argv: readonly string[]): Promise<number> {
+export interface SigninDeps {
+  usesBrowsee: () => boolean;
+  chromePath: () => string | undefined;
+  profile: string;
+}
+
+const REAL: SigninDeps = {
+  usesBrowsee: () => usesBrowsee(),
+  chromePath: () => chromePath(),
+  profile: profileDir(),
+};
+
+/** Finds the browser before it touches the profile, so a Mac without Chrome
+ *  always gets the browsee hint and never a profile lock message. */
+export async function main(argv: readonly string[], deps: SigninDeps = REAL): Promise<number> {
   const parsed = parseArgs(argv);
   if (!parsed.ok) {
     console.error(parsed.message);
     return 2;
   }
-  const profile = profileDir();
+  if (deps.usesBrowsee()) {
+    console.error(browseeHint(parsed.url));
+    return 1;
+  }
+  const chrome = deps.chromePath();
+  if (!chrome) {
+    console.error("Google Chrome not found. Install it, or set CHROME_PATH to its executable.");
+    return 1;
+  }
+
+  const { profile } = deps;
   // Owner-only: the profile holds session cookies. chrome-devtools-mcp may have
   // created it first with the default mode.
   mkdirSync(profile, { recursive: true, mode: 0o700 });
@@ -168,16 +206,6 @@ async function main(argv: readonly string[]): Promise<number> {
     console.error(
       `The browser profile is in use: ${lock.detail}.\n` +
         "A browser agent run or another sign-in Chrome holds it. Wait for the run to finish or quit that Chrome, then retry.",
-    );
-    return 1;
-  }
-
-  const chrome = chromePath();
-  if (!chrome) {
-    console.error(
-      browseePath()
-        ? browseeHint(parsed.url)
-        : "Google Chrome not found. Install it, or set CHROME_PATH to its executable.",
     );
     return 1;
   }
