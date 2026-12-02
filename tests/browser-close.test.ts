@@ -16,12 +16,13 @@
 //  - the agent frontmatter drops the hook or makes it blocking
 
 import { describe, expect, test } from "bun:test";
-import { mkdirSync, symlinkSync } from "node:fs";
+import { existsSync, mkdirSync, symlinkSync } from "node:fs";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { hostname, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import {
   decide,
+  forgetTabs,
   hookOwner,
   type ProcInfo,
   type ProcTable,
@@ -29,6 +30,7 @@ import {
   WAIT_MS,
   waitForExit,
 } from "../src/hooks/browser-close.ts";
+import { recordTab, runTabsDir, tabsDir } from "../src/hooks/browser-guard.ts";
 import { parseFrontmatterStrict } from "../src/lib/frontmatter.ts";
 import type { LockState } from "../src/scripts/browser-signin.ts";
 import { spawnCapture } from "./support/proc.ts";
@@ -253,5 +255,26 @@ describe("agents/browser.md", () => {
     expect(entry).toBeDefined();
     expect(entry?.onFailure).toBeUndefined();
     expect((entry?.timeout ?? 0) * 1000).toBeGreaterThan(WAIT_MS);
+  });
+});
+
+describe("forgetTabs", () => {
+  test("deletes this run's browsee tab records and keeps other runs'", async () => {
+    const base = await mkdtemp(join(tmpdir(), "cc-browser-close-tabs-"));
+    try {
+      const mine = { session_id: "s", agent_id: "a" };
+      const other = { session_id: "s", agent_id: "b" };
+      for (const payload of [mine, other]) {
+        recordTab("mcp__browsee__tab_open", {}, '{"tab":5}', runTabsDir(base, payload) ?? "");
+      }
+      forgetTabs(base, mine);
+      expect(existsSync(runTabsDir(base, mine) ?? "")).toBe(false);
+      expect(existsSync(join(runTabsDir(base, other) ?? "", "5"))).toBe(true);
+      // No session id: nothing to key on, nothing deleted.
+      forgetTabs(base, {});
+      expect(existsSync(tabsDir(base))).toBe(true);
+    } finally {
+      await rm(base, { recursive: true, force: true });
+    }
   });
 });

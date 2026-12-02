@@ -15,7 +15,15 @@
 // Tool and field names match chrome-devtools-mcp@1.11.0 (build/src/tools/*.js)
 // and browsee 0.4.7 (the browsee-mcp helper's tools/list).
 
-import { chmodSync, existsSync, lstatSync, mkdirSync, realpathSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { isPlainObject, processIO } from "../lib/hook-runtime.ts";
@@ -41,7 +49,6 @@ export const ALLOWED_CHROME_TOOLS: ReadonlySet<string> = new Set([
 const BROWSEE_PREFIX = "mcp__browsee__";
 
 export const ALLOWED_BROWSEE_TOOLS: ReadonlySet<string> = new Set([
-  "tabs_list",
   "tab_open",
   "tab_focus",
   "tab_close",
@@ -66,10 +73,31 @@ export const ALLOWED_BROWSEE_TOOLS: ReadonlySet<string> = new Set([
  *  a `url`, but there it is a pattern to match, not an address to open. */
 const BROWSEE_URL_TOOLS: ReadonlySet<string> = new Set(["navigate", "tab_open", "fetch_url"]);
 
+/** Every allowed browsee tool except these two acts on a `tab`, which must be
+ *  one this run opened. Browsee drives the user's own browser, so a tab the run
+ *  did not open is one of the user's. */
+const BROWSEE_TABLESS_TOOLS: ReadonlySet<string> = new Set(["tab_open", "fetch_url"]);
+
+/** chrome-devtools-mcp@1.11.0 launches only this Chrome on macOS (Puppeteer's
+ *  stable-channel path, build/src/third_party/index.js); it reads neither
+ *  CHROME_PATH nor ~/Applications. browser-signin.ts's chromePath() looks wider,
+ *  so it would count a Chrome the agent's server cannot start. */
+export const AGENT_CHROME_MAC = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
+
+/** Why the browsee tools are off for this run, or undefined when they are the fallback. */
+export function browseeOffReason(
+  platform: NodeJS.Platform = process.platform,
+  exists: (path: string) => boolean = existsSync,
+): string | undefined {
+  if (platform !== "darwin") return "the browsee fallback is macOS only; use the Chrome tools.";
+  return exists(AGENT_CHROME_MAC) ? "Chrome is installed; use the Chrome tools." : undefined;
+}
+
 // The hosts the Chrome server's --blockedUrlPattern args block in agents/browser.md.
 // Browsee has no such flag, so on that path only the URL a tool is given is
 // checked; a redirect or subresource to one of these is not caught.
 const METADATA_HOSTS: ReadonlySet<string> = new Set([
+  "metadata",
   "169.254.169.254",
   "169.254.170.2",
   "100.100.100.200",
@@ -177,6 +205,23 @@ function isPrivateIPv4(host: string): boolean {
 // (64:ff9b::/96), as the WHATWG serializer prints them (`::ffff:7f00:1`).
 const EMBEDDED_V4_RE = /^(?:::|::ffff:|::ffff:0:|64:ff9b::)([0-9a-f]{1,4}):([0-9a-f]{1,4})$/;
 
+/** The dotted IPv4 inside an embedded-IPv4 IPv6 address (no brackets), or undefined. */
+function embeddedIPv4(v6: string): string | undefined {
+  const embedded = EMBEDDED_V4_RE.exec(v6);
+  if (!embedded) return undefined;
+  const hi = Number.parseInt(embedded[1] ?? "", 16);
+  const lo = Number.parseInt(embedded[2] ?? "", 16);
+  return `${hi >> 8}.${hi & 255}.${lo >> 8}.${lo & 255}`;
+}
+
+/** A cloud metadata host, including its IPv4 spelled inside IPv6 (`[::ffff:a9fe:a9fe]`). */
+export function isMetadataHost(hostname: string): boolean {
+  const host = hostname.toLowerCase().replace(/\.+$/, "");
+  if (METADATA_HOSTS.has(host)) return true;
+  const v4 = host.startsWith("[") ? embeddedIPv4(host.slice(1, -1)) : undefined;
+  return v4 !== undefined && METADATA_HOSTS.has(v4);
+}
+
 /** A host on this machine or the local network. Pass `URL.hostname`: the WHATWG
  *  parser has already normalized IPv4 spellings (`0x7f.1`, `2130706433`) to dotted
  *  decimal. A public name that resolves to a private address (DNS rebinding) is
@@ -188,13 +233,8 @@ export function isLocalHost(hostname: string): boolean {
     if (v6 === "::" || v6 === "::1") return true;
     // fc00::/7 unique local, fe80::/10 link-local, fec0::/10 site-local, NAT64 local-use.
     if (/^f[cd]/.test(v6) || /^fe[89a-f]/.test(v6) || v6.startsWith("64:ff9b:1:")) return true;
-    const embedded = EMBEDDED_V4_RE.exec(v6);
-    if (embedded) {
-      const hi = Number.parseInt(embedded[1] ?? "", 16);
-      const lo = Number.parseInt(embedded[2] ?? "", 16);
-      return isPrivateIPv4(`${hi >> 8}.${hi & 255}.${lo >> 8}.${lo & 255}`);
-    }
-    return false;
+    const v4 = embeddedIPv4(v6);
+    return v4 !== undefined && isPrivateIPv4(v4);
   }
   if (isPrivateIPv4(host)) return true;
   return (
@@ -281,25 +321,57 @@ function decideChrome(tool: string, input: Record<string, unknown>, base: string
   return ALLOW;
 }
 
-function decideBrowsee(tool: string, input: Record<string, unknown>): Decision {
+export interface GuardContext {
+  /** Why the browsee tools are off for this run; undefined when they are the fallback. */
+  browseeOff: string | undefined;
+  /** Whether this run opened the browsee tab. */
+  ownsTab: (tab: number) => boolean;
+}
+
+const CLOSED: GuardContext = {
+  browseeOff: "no browsee context was given; blocking by default.",
+  ownsTab: () => false,
+};
+
+function isTabId(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
+
+function decideBrowsee(tool: string, input: Record<string, unknown>, ctx: GuardContext): Decision {
+  if (ctx.browseeOff) return block(`${tool}: ${ctx.browseeOff}`);
   if (!ALLOWED_BROWSEE_TOOLS.has(tool)) {
     return block(
       `${tool} is not allowed in the browser agent; on browsee it only reads pages in tabs it opened (no sign-in, scripts, batches, settings, memory, routines, network capture or extensions).`,
     );
+  }
+  if (!BROWSEE_TABLESS_TOOLS.has(tool)) {
+    if (!isTabId(input.tab)) {
+      return block(`${tool} needs the tab id tab_open returned, got ${String(input.tab)}.`);
+    }
+    if (!ctx.ownsTab(input.tab)) {
+      return block(
+        `${tool} on tab ${input.tab}: this run did not open that tab. Act only on tabs you opened with tab_open.`,
+      );
+    }
   }
   if (!BROWSEE_URL_TOOLS.has(tool)) return ALLOW;
   if (typeof input.url !== "string") {
     return block(`${tool} needs an http or https url, got ${String(input.url)}.`);
   }
   const url = webUrl(input.url);
-  if (url && METADATA_HOSTS.has(url.hostname.toLowerCase().replace(/\.+$/, ""))) {
+  if (url && isMetadataHost(url.hostname)) {
     return block(`${tool} cannot open ${url.href}, a cloud metadata address.`);
   }
   return checkUrl(tool, input) ?? ALLOW;
 }
 
 /** The guard's whole decision, pure so tests can call it without stdin. */
-export function decide(toolName: unknown, toolInput: unknown, base: string): Decision {
+export function decide(
+  toolName: unknown,
+  toolInput: unknown,
+  base: string,
+  ctx: GuardContext = CLOSED,
+): Decision {
   if (typeof toolName !== "string" || toolName === "") {
     return block("hook payload has no tool_name; blocking by default.");
   }
@@ -308,7 +380,7 @@ export function decide(toolName: unknown, toolInput: unknown, base: string): Dec
     return decideChrome(toolName.slice(CHROME_PREFIX.length), input, base);
   }
   if (toolName.startsWith(BROWSEE_PREFIX)) {
-    return decideBrowsee(toolName.slice(BROWSEE_PREFIX.length), input);
+    return decideBrowsee(toolName.slice(BROWSEE_PREFIX.length), input, ctx);
   }
   if (toolName === "Write" || toolName === "Read") {
     const filePath = input.file_path;
@@ -321,11 +393,10 @@ export function decide(toolName: unknown, toolInput: unknown, base: string): Dec
   return ALLOW;
 }
 
-/** Create the findings dir owner-only, or refuse one another user owns: on a
- *  shared Linux /tmp anyone can create `claude-browser` first and read what lands
- *  in it. Returns a block reason, or undefined when the dir is safe. */
-export function secureFindingsDir(base: string): string | undefined {
-  const dir = findingsDir(base);
+/** Create `dir` owner-only, or refuse one another user owns: on a shared Linux
+ *  /tmp anyone can create it first and read or plant what lands in it. Returns a
+ *  block reason, or undefined when the dir is safe. */
+function secureDir(dir: string): string | undefined {
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const stat = lstatSync(dir);
   if (!stat.isDirectory()) return `${dir} is not a directory; remove it and retry.`;
@@ -337,12 +408,97 @@ export function secureFindingsDir(base: string): string | undefined {
   return undefined;
 }
 
+export function secureFindingsDir(base: string): string | undefined {
+  return secureDir(findingsDir(base));
+}
+
+/** Where each run records the browsee tabs it opened. A sibling of the findings
+ *  dir, never inside it: the agent's Write reaches the findings dir and could
+ *  otherwise forge a tab it does not own. */
+export function tabsDir(base: string): string {
+  return join(base, "claude-browser-tabs");
+}
+
+export function secureTabsDir(base: string): string | undefined {
+  return secureDir(tabsDir(base));
+}
+
+/** One run of the agent: its session plus the subagent's `agent_id`, which
+ *  Claude Code sends on every hook fired inside a subagent, SubagentStop included.
+ *  Undefined without a session id, so every tab call blocks. */
+export function runTabsDir(base: string, payload: Record<string, unknown>): string | undefined {
+  const session = payload.session_id;
+  if (typeof session !== "string" || session === "") return undefined;
+  const agent = typeof payload.agent_id === "string" ? payload.agent_id : "";
+  const key = (agent ? `${session}-${agent}` : session).replace(/[^A-Za-z0-9_-]/g, "_");
+  return join(tabsDir(base), key);
+}
+
+/** One empty file per owned tab, so parallel tab_open hooks never race on a shared file. */
+export function ownsTab(runDir: string | undefined, tab: number): boolean {
+  return runDir !== undefined && isTabId(tab) && existsSync(join(runDir, String(tab)));
+}
+
+function responseText(response: unknown): string | undefined {
+  if (typeof response === "string") return response;
+  const blocks = Array.isArray(response)
+    ? response
+    : isPlainObject(response) && Array.isArray(response.content)
+      ? response.content
+      : undefined;
+  if (!blocks) return undefined;
+  const texts = blocks.filter((b) => isPlainObject(b) && b.type === "text");
+  const only = texts.length === 1 ? texts[0] : undefined;
+  return isPlainObject(only) && typeof only.text === "string" ? only.text : undefined;
+}
+
+/** The tab id in a tab_open result. Browsee returns the text `{"tab":25}`; an MCP
+ *  tool_response arrives as that string or as `[{type:"text",text}]` blocks.
+ *  Anything else records nothing, so the tab stays unusable. */
+export function openedTab(response: unknown): number | undefined {
+  const text = responseText(response);
+  if (text === undefined) return undefined;
+  try {
+    const parsed: unknown = JSON.parse(text);
+    return isPlainObject(parsed) && isTabId(parsed.tab) ? parsed.tab : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** PostToolUse: own the tab tab_open returned, and give up a tab tab_close closed.
+ *  PostToolUse fires only after a call succeeds, so a failed close keeps ownership. */
+export function recordTab(
+  toolName: unknown,
+  toolInput: unknown,
+  toolResponse: unknown,
+  runDir: string,
+): void {
+  if (toolName === `${BROWSEE_PREFIX}tab_open`) {
+    const tab = openedTab(toolResponse);
+    if (tab === undefined) return;
+    mkdirSync(runDir, { recursive: true, mode: 0o700 });
+    writeFileSync(join(runDir, String(tab)), "");
+  } else if (toolName === `${BROWSEE_PREFIX}tab_close`) {
+    const tab = isPlainObject(toolInput) ? toolInput.tab : undefined;
+    if (isTabId(tab)) rmSync(join(runDir, String(tab)), { force: true });
+  }
+}
+
 export async function main(): Promise<void> {
-  const payload = await processIO.hookInput<{ tool_name: string; tool_input: unknown }>();
+  const payload = await processIO.hookInput<Record<string, unknown>>();
   const base = realpathSync(tmpdir());
-  const unsafe = secureFindingsDir(base);
+  const unsafe = secureFindingsDir(base) ?? secureTabsDir(base);
   if (unsafe) processIO.block(`[Browser] ${unsafe}`);
-  const decision = decide(payload.tool_name, payload.tool_input, base);
+  const runDir = runTabsDir(base, payload);
+  if (payload.hook_event_name === "PostToolUse") {
+    if (runDir) recordTab(payload.tool_name, payload.tool_input, payload.tool_response, runDir);
+    return;
+  }
+  const decision = decide(payload.tool_name, payload.tool_input, base, {
+    browseeOff: browseeOffReason(),
+    ownsTab: (tab) => ownsTab(runDir, tab),
+  });
   if (decision.kind === "block") processIO.block(decision.reason);
   if (decision.kind === "ask") processIO.ask(decision.reason);
 }
