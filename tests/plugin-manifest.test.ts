@@ -38,16 +38,19 @@ async function readJson(relPath: string): Promise<Record<string, unknown>> {
   return JSON.parse(await readFile(join(ROOT, relPath), "utf8"));
 }
 
-/** Inline MCP servers declared in agents/*.md frontmatter, keyed by server name. */
-async function agentInlineServers(): Promise<Record<string, McpServerConfig>> {
-  const out: Record<string, McpServerConfig> = {};
+/** Inline MCP servers declared in agents/*.md frontmatter, every definition per server name. */
+async function agentInlineServers(): Promise<Record<string, McpServerConfig[]>> {
+  const out: Record<string, McpServerConfig[]> = {};
   const dir = join(ROOT, "agents");
   for (const file of (await readdir(dir)).filter((f) => f.endsWith(".md"))) {
     const block = extractFrontmatterBlock(await readFile(join(dir, file), "utf8"));
     const fm = Bun.YAML.parse(block ?? "") as { mcpServers?: unknown } | null;
     if (!Array.isArray(fm?.mcpServers)) continue;
     for (const item of fm.mcpServers) {
-      if (typeof item === "object" && item !== null) Object.assign(out, item);
+      if (typeof item !== "object" || item === null) continue;
+      for (const [name, server] of Object.entries(item as Record<string, McpServerConfig>)) {
+        (out[name] ??= []).push(server);
+      }
     }
   }
   return out;
@@ -111,25 +114,30 @@ describe("plugin manifest — mcpServers match their source of truth", () => {
 
     for (const [name, server] of Object.entries(pluginServers)) {
       const fromConfig = configServers[name];
-      const source = fromConfig ?? agentServers[name];
+      const candidates = fromConfig ? [fromConfig] : (agentServers[name] ?? []);
       expect(
-        source,
+        candidates.length,
         `plugin server "${name}" is in neither config/20-mcp.json nor an agent's mcpServers`,
-      ).toBeDefined();
-      if (!source) continue;
-      expect(server.command).toBe(source.command as string | undefined);
-      expect(transport(server)).toBe(transport(source));
-      expect(server.url).toBe(source.url as string | undefined);
-      if (fromConfig) {
-        expect(server.args).toEqual(source.args as string[] | undefined);
-      } else {
-        // The agent definition may append flags (--no-usage-statistics); the
+      ).toBeGreaterThan(0);
+      // Several agents can define the same server with different flags; the
+      // plugin copy must match one of them. readdir order differs by OS, so
+      // never compare against just the last one read.
+      const matches = (source: McpServerConfig) => {
+        if (server.command !== source.command) return false;
+        if (transport(server) !== transport(source)) return false;
+        if (server.url !== source.url) return false;
+        if (fromConfig) return Bun.deepEquals(server.args, source.args);
+        // The agent definition may append flags after the plugin's; the
         // package and its pinned version must still match.
         const sourceArgs = source.args ?? [];
         const pluginArgs = server.args ?? [];
-        expect(pluginArgs.length > 0 || sourceArgs.length === 0).toBe(true);
-        expect(sourceArgs.slice(0, pluginArgs.length)).toEqual(pluginArgs);
-      }
+        if (pluginArgs.length === 0 && sourceArgs.length > 0) return false;
+        return Bun.deepEquals(sourceArgs.slice(0, pluginArgs.length), pluginArgs);
+      };
+      expect(
+        candidates.some(matches),
+        `plugin server "${name}" matches no source definition: ${JSON.stringify(server)}`,
+      ).toBe(true);
     }
   });
 
