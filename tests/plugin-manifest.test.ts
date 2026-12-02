@@ -49,7 +49,7 @@ async function agentInlineServers(): Promise<Record<string, McpServerConfig[]>> 
     for (const item of fm.mcpServers) {
       if (typeof item !== "object" || item === null) continue;
       for (const [name, server] of Object.entries(item as Record<string, McpServerConfig>)) {
-        (out[name] ??= []).push(server);
+        out[name] = [...(out[name] ?? []), server];
       }
     }
   }
