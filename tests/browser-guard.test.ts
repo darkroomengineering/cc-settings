@@ -988,7 +988,10 @@ describe("as a process", () => {
       expect(r.stdout).toBe("");
       const run = join(home, "claude-browser-tabs", "sess-1-agent-a");
       expect(ownsTab(run, 25)).toBe(true);
-      expect(statSync(join(home, "claude-browser-tabs")).mode & 0o777).toBe(0o700);
+      // Windows synthesizes mode bits, so 0o700 never reads back there.
+      if (process.platform !== "win32") {
+        expect(statSync(join(home, "claude-browser-tabs")).mode & 0o777).toBe(0o700);
+      }
     } finally {
       await rm(home, { recursive: true, force: true });
     }
