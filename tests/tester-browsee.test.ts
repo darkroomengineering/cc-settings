@@ -7,6 +7,8 @@
 //  - a tester run acts on a tab another run opened
 //  - a browsee tool passes while Chrome is installed
 //  - a blocked browsee tool tells the tester it is the browser agent
+//  - a tester run opens a public host without the user being asked, or the
+//    browser agent starts asking
 
 import { describe, expect, test } from "bun:test";
 import { mkdtempSync, realpathSync, rmSync } from "node:fs";
@@ -115,6 +117,63 @@ describe("agents/tester.md", () => {
     const raw = await Bun.file(join(ROOT, "agents/browser.md")).text();
     expect(raw).toContain("browser-close.ts");
     expect(raw).not.toContain("--tabs-only");
+  });
+});
+
+describe("tester mode", () => {
+  const OPEN = { browseeOff: undefined, ownsTab: () => true };
+  const TESTER = { ...OPEN, askRemote: true };
+  const calls: Array<[string, Record<string, unknown>]> = [
+    ["tab_open", { url: "https://example.com/page" }],
+    ["navigate", { tab: 5, url: "https://example.com/page" }],
+    ["fetch_url", { url: "https://example.com/page" }],
+  ];
+
+  test("asks before a public host, naming it, on every tool that takes a url", () => {
+    for (const [tool, input] of calls) {
+      const d = decide(browsee(tool), input, HOME, TESTER);
+      expect(d.kind).toBe("ask");
+      if (d.kind === "ask") {
+        expect(d.reason.startsWith("[Browser] ")).toBe(true);
+        expect(d.reason).toContain("example.com");
+      }
+    }
+  });
+
+  test("the browser agent still opens the same hosts without asking", () => {
+    for (const [tool, input] of calls) {
+      expect(decide(browsee(tool), input, HOME, OPEN)).toEqual({ kind: "allow" });
+    }
+  });
+
+  test("local hosts decide as they do for the browser agent, and metadata hosts still block", () => {
+    for (const url of [
+      "http://localhost:3000/",
+      "http://127.0.0.1/",
+      "http://[::1]/",
+      "http://app.localhost/",
+    ]) {
+      const input = { url };
+      expect(decide(browsee("tab_open"), input, HOME, TESTER)).toEqual(
+        decide(browsee("tab_open"), input, HOME, OPEN),
+      );
+    }
+    const metadata = { url: "http://169.254.169.254/" };
+    expect(decide(browsee("tab_open"), metadata, HOME, TESTER).kind).toBe("block");
+  });
+
+  test("a tool without a url does not ask", () => {
+    expect(decide(browsee("snapshot"), { tab: 5 }, HOME, TESTER)).toEqual({ kind: "allow" });
+  });
+
+  test("only the tester's guard command passes the mode", async () => {
+    const command = async (agent: string) => {
+      const md = await Bun.file(join(ROOT, "agents", `${agent}.md`)).text();
+      const fm = parseFrontmatterStrict(md).data as unknown as AgentFrontmatter;
+      return fm.hooks.PreToolUse[0]?.hooks[0]?.command ?? "";
+    };
+    expect(await command("tester")).toMatch(/browser-guard\.ts" tester$/);
+    expect(await command("browser")).toMatch(/browser-guard\.ts"$/);
   });
 });
 

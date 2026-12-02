@@ -17,7 +17,7 @@ hooks:
     - matcher: "mcp__browsee__.*"
       hooks:
         - type: command
-          command: bun --no-env-file --config="$HOME/.claude/src/bunfig.toml" "$HOME/.claude/src/hooks/browser-guard.ts"
+          command: bun --no-env-file --config="$HOME/.claude/src/bunfig.toml" "$HOME/.claude/src/hooks/browser-guard.ts" tester
           timeout: 5
           onFailure: block
   PostToolUse:
@@ -85,7 +85,7 @@ These tools are for local E2E. Chrome runs on a fresh temporary profile each tim
 
 Typical flow: navigate, snapshot to get `uid`s, click/fill/press, then screenshot or snapshot as the saved artifact. For visual QA, check aria-labels and structure in the snapshot and layout in the screenshot.
 
-On a Mac without Google Chrome in `/Applications`, the Chrome tools cannot start, so use the `mcp__browsee__*` tools for the whole run: `tab_open` each page, read it with `snapshot` or `screenshot`, and `tab_close` every tab you opened before you return. Browsee is the user's own signed-in browser, so its tabs carry the user's sign-ins, and the guard asks before opening `localhost`, so report a dev server you cannot reach instead of working around it; with Chrome installed, the guard blocks every browsee tool.
+On a Mac without Google Chrome in `/Applications`, the Chrome tools cannot start, so use the `mcp__browsee__*` tools for the whole run: `tab_open` each page, read it with `snapshot` or `screenshot`, and `tab_close` every tab you opened before you return. Browsee is the user's own signed-in browser, so its tabs carry the user's sign-ins, and the guard asks the user before it opens any page, `localhost` included, so report a page you cannot reach instead of working around it; with Chrome installed, the guard blocks every browsee tool.
 
 **Coverage goals**
 
