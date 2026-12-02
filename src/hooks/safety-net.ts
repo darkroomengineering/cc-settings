@@ -1514,23 +1514,47 @@ function trackState(c: Command, ctx: ShellCtx, seg: ShellSegment): void {
   } else trackAliases(c, ctx, 0);
 }
 
+// bash and zsh reject `$` in an alias name, so no command word is this key. It
+// holds the texts of aliases whose name the hook cannot read: any command word
+// may run them.
+const ANY_ALIAS = "$";
+const ALIAS_TABLE_RE = /^(?:BASH_ALIASES|aliases)\[(.*?)\](\+?)=(.*)$/s;
+
+// The names an alias name word may give: each word a `{a,b}` list in it makes,
+// with its variables filled in, or ANY_ALIAS when one cannot be read.
+function aliasNames(word: string, ctx: ShellCtx): string[] {
+  return (braceExpand(word) ?? [ANY_ALIAS])
+    .filter(Boolean)
+    .map((name) => (/[$`]/.test(name) ? (expandCommandWord(name, ctx) ?? ANY_ALIAS) : name));
+}
+
 // Records the aliases a command may define: `alias NAME=TEXT`; each one an
 // `eval` script defines, since eval runs in this shell; and each `NAME=TEXT`
 // argument of a command word the hook cannot read, which may be `alias`
 // (`A=alias; $A p='...'`). A text is added to the ones NAME already has, never
 // put in their place, because the hook does not know which definition ran
-// last (`$X p=true`, `false && alias p=true`).
+// last (`$X p=true`, `false && alias p=true`). An entry set in bash's
+// `BASH_ALIASES` or zsh's `aliases` table defines an alias too.
 function trackAliases(c: Command, ctx: ShellCtx, depth: number): void {
-  if (c.typed === "alias" || /[$`]/.test(c.typed)) {
+  const record = (name: string, text: string): void => {
+    const texts = ctx.aliases.get(name);
+    if (texts === null || texts?.includes(text)) return;
+    const next = [...(texts ?? []), text];
+    ctx.aliases.set(name, next.length > MAX_ADDED_READINGS ? null : next);
+  };
+  const entry = c.typed.match(ALIAS_TABLE_RE);
+  if (entry) {
+    const [, key, append, text] = entry as [string, string, string, string];
+    for (const name of aliasNames(key, ctx)) {
+      // `+=` appends to the text the name has.
+      const before = append ? [...(ctx.aliases.get(name) ?? []), ""] : [""];
+      for (const start of before) record(name, start + text);
+    }
+  } else if (c.typed === "alias" || /[$`]/.test(c.typed)) {
     for (const t of c.args) {
       const m = t.match(/^([^=\s]+)=(.*)$/s);
       if (!m) continue;
-      const name = m[1] as string;
-      const text = m[2] as string;
-      const texts = ctx.aliases.get(name);
-      if (texts === null || texts?.includes(text)) continue;
-      const next = [...(texts ?? []), text];
-      ctx.aliases.set(name, next.length > MAX_ADDED_READINGS ? null : next);
+      for (const name of aliasNames(m[1] as string, ctx)) record(name, m[2] as string);
     }
   } else if (c.typed === "eval" && depth < MAX_DEPTH) {
     // bash and zsh take `eval -- script`.
@@ -3590,12 +3614,16 @@ function unwrapShellStage(
     inner.elseDirs = [];
     scripts.push(foreach);
   }
-  const aliasTexts = ctx.aliases.get(c.typed);
+  const named = ctx.aliases.get(c.typed);
+  const unnamed = c.typed === "" ? undefined : ctx.aliases.get(ANY_ALIAS);
   // The shell does not expand an alias again inside its own text.
   inner.aliases.delete(c.typed);
+  inner.aliases.delete(ANY_ALIAS);
   // Any text left unread may be the one that runs, so this does not ask.
-  if (aliasTexts === null) block(`alias ${c.typed} has too many definitions to analyze`, c.word);
-  for (const alias of aliasTexts ?? []) {
+  if (named === null || unnamed === null) {
+    block(`alias ${c.typed} has too many definitions to analyze`, c.word);
+  }
+  for (const alias of [...(named ?? []), ...(unnamed ?? [])]) {
     // The script quotes each argument, which hides a flag from the rules that
     // read text (`alias r=rm`, then `r -rf ~`).
     checkSegmentText([alias, ...c.args].join(" "), seg);
@@ -3698,7 +3726,9 @@ function analyzeSegment(
     // What a command word that is not literal text runs is not known, and an
     // alias runs its text in this shell, so neither is the directory, the
     // branch or any variable after it.
-    if (forms.length > 1 || ctx.aliases.has(typed.typed)) {
+    const aliased =
+      ctx.aliases.has(typed.typed) || (typed.typed !== "" && ctx.aliases.has(ANY_ALIAS));
+    if (forms.length > 1 || aliased) {
       ctx.dir = null;
       ctx.elseDirs = [];
       ctx.chainDirs = [];

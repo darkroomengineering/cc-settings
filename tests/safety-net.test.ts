@@ -3350,6 +3350,17 @@ describe("TS safety-net — updates of main or master", () => {
       `${echoAliases(16)}\nalias p='git push origin +HEAD:main'\np`,
       `alias p='git push origin +HEAD:main'\n${echoAliases(16)}\np`,
       `${echoAliases(17)}\np\ngit status`,
+      // A name built by a brace list or a variable, or set in the alias table.
+      "alias {p,q}='git push --force origin main'; q",
+      "N=p; alias $N='git push --force origin main'; p",
+      "alias $(echo p)='git push --force origin main'; p",
+      "BASH_ALIASES[p]='git push --force origin main'; p",
+      "BASH_ALIASES[$N]='git push --force origin main'; p",
+      "aliases[p]='git push --force origin main'; p",
+      "alias p='git push origin'; BASH_ALIASES[p]+=' +HEAD:main'; p",
+      // A name the hook cannot read may be any later command word.
+      "alias $UNKNOWN='git push origin +HEAD:main'; ls",
+      "alias $UNKNOWN='rm -rf ~'; ls",
     ]) {
       test(`block: ${JSON.stringify(cmd)}`, () => expectBlock(cmd, feature));
     }
@@ -3365,6 +3376,13 @@ describe("TS safety-net — updates of main or master", () => {
       "$RUNNER FOO=bar build",
       `eval "alias p='git push origin fix/x'"\np`,
       `${echoAliases(16)}\np`,
+      "alias ll='ls -la'; ll",
+      "alias {ll,la}='ls -la'; la",
+      "N=ll; alias $N='ls -la'; ll",
+      "BASH_ALIASES[ll]='ls -la'; ll",
+      // An alias body is not expanded again inside itself.
+      "alias $UNKNOWN='ls -la'; ls",
+      "source ~/.zshrc",
     ]) {
       test(`allow: ${JSON.stringify(cmd)}`, () => expectAllow(cmd, feature));
     }
