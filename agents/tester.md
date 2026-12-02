@@ -28,7 +28,7 @@ hooks:
   Stop:
     - hooks:
         - type: command
-          command: bun --no-env-file --config="$HOME/.claude/src/bunfig.toml" "$HOME/.claude/src/hooks/browser-close.ts"
+          command: bun --no-env-file --config="$HOME/.claude/src/bunfig.toml" "$HOME/.claude/src/hooks/browser-close.ts" --tabs-only
           timeout: 10
 maxTurns: 30
 effort: medium

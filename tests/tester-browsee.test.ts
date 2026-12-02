@@ -94,6 +94,22 @@ describe("agents/tester.md", () => {
     const stop = hooks.Stop.flatMap((group) => group.hooks);
     expect(stop.some((h) => h.command.includes("/.claude/src/hooks/browser-close.ts"))).toBe(true);
   });
+
+  // The close decision picks the only chrome-devtools server under the session.
+  // When the tester's server has already exited, that server is a concurrent
+  // browser run's, so the tester's Stop hook must never signal Chrome.
+  test("the Stop hook only forgets tab records and never quits Chrome", async () => {
+    const { hooks } = await testerFrontmatter();
+    const stop = hooks.Stop.flatMap((group) => group.hooks);
+    expect(stop.length).toBeGreaterThan(0);
+    for (const h of stop) expect(h.command).toMatch(/browser-close\.ts" --tabs-only$/);
+  });
+
+  test("the browser agent's Stop hook still quits its Chrome", async () => {
+    const raw = await Bun.file(join(ROOT, "agents/browser.md")).text();
+    expect(raw).toContain("browser-close.ts");
+    expect(raw).not.toContain("--tabs-only");
+  });
 });
 
 describe("a tester run on the guard", () => {

@@ -575,7 +575,7 @@ session start, as a top-level `systemMessage`.
 
 This hook is declared in the browser agent's frontmatter, not in `config/40-hooks.json`, so it runs only inside that agent and `audit:hooks` does not scan it.
 
-The `tester` agent declares the same three hooks (this guard, the tab records below, and `browser-close.ts`) so its browser checks fall back to browsee on a Mac without Chrome. Its PreToolUse matcher is `mcp__browsee__.*` only: its Chrome tools (`--isolated` profile), `Read`, `Write` and `Bash` are not gated, and every browsee rule below applies to it unchanged. The tab records sit outside the findings dir, but the tester has `Bash`, `Write` and `Edit`, so it can create one; for the tester, tab ownership catches mistakes and does not stop a deliberate bypass. Plugin agents ignore `hooks`, so `tester` and `browser` are left out of the plugin's `agents` list.
+The `tester` agent declares the same three hooks (this guard, the tab records below, and `browser-close.ts --tabs-only`, which deletes the tab records and never quits a Chrome) so its browser checks fall back to browsee on a Mac without Chrome. Its PreToolUse matcher is `mcp__browsee__.*` only: its Chrome tools (`--isolated` profile), `Read`, `Write` and `Bash` are not gated, and every browsee rule below applies to it unchanged. The tab records sit outside the findings dir, but the tester has `Bash`, `Write` and `Edit`, so it can create one; for the tester, tab ownership catches mistakes and does not stop a deliberate bypass. Plugin agents ignore `hooks`, so `tester` and `browser` are left out of the plugin's `agents` list.
 
 | Script | Purpose | Async |
 |--------|---------|-------|

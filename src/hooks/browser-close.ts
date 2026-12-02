@@ -22,7 +22,9 @@
 // chrome-devtools-mcp then closes Chrome over CDP, so the hook does nothing there.
 //
 // The tester's Chrome runs --isolated on a temporary profile, never the one this
-// hook checks, so for the tester only the tab records below are deleted.
+// hook checks, so the tester passes --tabs-only and the hook deletes only its tab
+// records. Without the flag, a tester whose server had already exited would see a
+// concurrent browser run's server as the only one and quit that run's Chrome.
 //
 // On every platform it first deletes the run's browsee tab records
 // (browser-guard.ts), which the guard writes on the browsee fallback.
@@ -145,7 +147,7 @@ async function main(): Promise<void> {
   } catch {
     // The records are keyed on this run, so a leftover one grants nothing later.
   }
-  if (process.platform === "win32") return;
+  if (process.platform === "win32" || process.argv.includes("--tabs-only")) return;
   const lock = profileLock(profileDir());
   if (lock.state !== "in-use") return;
   const ps = Bun.spawnSync(["ps", "-A", "-o", "pid=,ppid=,comm="]);
