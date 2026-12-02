@@ -1524,8 +1524,8 @@ const ALIAS_TABLE_RE = /^(?:BASH_ALIASES|aliases)\[(.*?)\](\+?)=(.*)$/s;
 // with its variables filled in, or ANY_ALIAS when one cannot be read.
 function aliasNames(word: string, ctx: ShellCtx): string[] {
   return (braceExpand(word) ?? [ANY_ALIAS])
-    .filter(Boolean)
-    .map((name) => (/[$`]/.test(name) ? (expandCommandWord(name, ctx) ?? ANY_ALIAS) : name));
+    .map((name) => (/[$`]/.test(name) ? (expandCommandWord(name, ctx) ?? ANY_ALIAS) : name))
+    .filter(Boolean);
 }
 
 // Records the aliases a command may define: `alias NAME=TEXT`; each one an
@@ -3753,7 +3753,7 @@ function invalidateCheckoutBranches(ctx: ShellCtx): void {
 function analyzeShell(cmd: string, depth: number, inherited: ShellCtx): void {
   const scan = scanShell(cmd);
   for (const reading of scan.readings ?? [scan]) analyzeReading(cmd, reading, depth, inherited);
-  // The rewritten line holds no group, so this recurses once.
+  // Each rewrite removes a `(`, so the recursion ends.
   const globbed = zshGroupsAsBraces(cmd);
   if (globbed !== null) analyzeShell(globbed, depth, inherited);
 }
