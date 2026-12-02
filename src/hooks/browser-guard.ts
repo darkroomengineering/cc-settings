@@ -1,8 +1,9 @@
 #!/usr/bin/env bun
-// Browser Guard: PreToolUse hook declared in agents/browser.md frontmatter, so it
-// runs only inside the browser agent. The agent's `tools` list does not filter
-// the tools of its MCP servers (inline chrome-devtools, referenced browsee);
-// this hook is the gate.
+// Browser Guard: PreToolUse hook declared in the frontmatter of agents/browser.md
+// (every tool it uses) and agents/tester.md (the browsee tools only; its matcher
+// leaves the tester's Read, Write, Bash and Chrome tools alone), so it runs only
+// inside those agents. An agent's `tools` list does not filter the tools of its
+// MCP servers (inline chrome-devtools, referenced browsee); this hook is the gate.
 //
 //   exit 0               → ALLOW (silent)
 //   exit 0 + JSON stdout → ASK, the user approves in a permission prompt
@@ -341,7 +342,7 @@ function decideBrowsee(tool: string, input: Record<string, unknown>, ctx: GuardC
   if (ctx.browseeOff) return block(`${tool}: ${ctx.browseeOff}`);
   if (!ALLOWED_BROWSEE_TOOLS.has(tool)) {
     return block(
-      `${tool} is not allowed in the browser agent; on browsee it only reads pages in tabs it opened (no sign-in, scripts, batches, settings, memory, routines, network capture or extensions).`,
+      `${tool} is not allowed; on browsee this agent only reads pages in tabs it opened (no sign-in, scripts, batches, settings, memory, routines, network capture or extensions).`,
     );
   }
   if (!BROWSEE_TABLESS_TOOLS.has(tool)) {

@@ -1,8 +1,8 @@
 #!/usr/bin/env bun
-// Browser Close: Stop hook declared in agents/browser.md frontmatter. Claude Code
-// runs it as SubagentStop when the browser agent finishes, while the agent's
-// chrome-devtools server is still up. Right after it, Claude Code stops that
-// server with SIGINT, and Puppeteer's SIGINT handler SIGKILLs Chrome, so Chrome
+// Browser Close: Stop hook declared in the frontmatter of agents/browser.md and
+// agents/tester.md. Claude Code runs it as SubagentStop when either agent
+// finishes, while the agent's chrome-devtools server is still up. Right after it,
+// Claude Code stops that server with SIGINT, and Puppeteer's SIGINT handler SIGKILLs Chrome, so Chrome
 // never commits its pending cookie writes or records a clean exit. This hook asks
 // that Chrome to quit first (SIGTERM, which Chrome on macOS and Linux treats as a
 // normal quit) and waits for it to exit.
@@ -20,6 +20,9 @@
 //
 // Windows: Claude Code closes the server's stdin instead of signalling it, and
 // chrome-devtools-mcp then closes Chrome over CDP, so the hook does nothing there.
+//
+// The tester's Chrome runs --isolated on a temporary profile, never the one this
+// hook checks, so for the tester only the tab records below are deleted.
 //
 // On every platform it first deletes the run's browsee tab records
 // (browser-guard.ts), which the guard writes on the browsee fallback.
