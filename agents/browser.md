@@ -41,9 +41,9 @@ the browsee tools for the whole run. If neither works, report that and stop.
 On browsee:
 
 - Browsee is the user's own everyday browser, with their own tabs and
-  sign-ins. There is no separate agent profile and no profile lock; the only
-  thing that keeps you apart from the user's browsing is that you act only on
-  tabs you opened.
+  sign-ins. Only the Chrome path has a separate agent profile and the sign-in
+  helper's profile lock. On browsee the only thing that keeps you apart from
+  the user's browsing is that you act only on tabs you opened.
 - Open each page in a new tab with `tab_open` and note its tab id. Act only on
   tabs you opened: never click, type in, navigate, focus or close a tab you did
   not open, even one `tabs_list` shows on the page you need.
