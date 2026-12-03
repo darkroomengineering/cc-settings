@@ -376,9 +376,9 @@ export async function releasePrRefresh(cwd: string, generation: number): Promise
  *  background refresher, never on the statusline's path.
  *  SHORTCUT: pruning a key's newest claim lets generation 0 be created again,
  *  so a claimant that read that claim just before the prune and one that reads
- *  the emptied directory can both win. ceiling: needs a directory idle for a
- *  week and two claims racing the prune; costs one extra `gh` call. upgrade:
- *  keep each key's newest claim if duplicate refreshes ever show up. */
+ *  the emptied directory can both win.
+ *  ceiling: a directory idle for a week and two claims racing the prune; costs one extra `gh` call
+ *  upgrade: keep each key's newest claim if duplicate refreshes ever show up */
 export async function prunePrCache(now = Date.now()): Promise<void> {
   const dir = join(claudePath("tmp"), PR_CACHE_DIR);
   const names = await readdir(dir).catch(() => [] as string[]);
