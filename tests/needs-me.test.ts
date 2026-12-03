@@ -292,9 +292,9 @@ describe("PR count cache", () => {
       home,
       `const won = await Promise.all(Array.from({ length: 10 }, () => m.claimPrRefresh("/repo/x")));
        const again = await m.claimPrRefresh("/repo/x");
-       await m.releasePrRefresh("/repo/x");
+       await m.releasePrRefresh("/repo/x", won.find((g) => g !== null));
        const afterRelease = await m.claimPrRefresh("/repo/x");
-       console.log(JSON.stringify({ won: won.filter(Boolean).length, again, afterRelease }));`,
+       console.log(JSON.stringify({ won: won.filter((g) => g !== null).length, again: again !== null, afterRelease: afterRelease !== null }));`,
     );
     expect(JSON.parse(out)).toEqual({ won: 1, again: false, afterRelease: true });
   });
@@ -311,9 +311,110 @@ describe("PR count cache", () => {
        const old = new Date(Date.now() - m.PR_CLAIM_STALE_MS - 1000);
        await utimes(claim, old, old);
        const won = await Promise.all(Array.from({ length: 10 }, () => m.claimPrRefresh("/repo/y")));
-       console.log(won.filter(Boolean).length);`,
+       console.log(won.filter((g) => g !== null).length);`,
     );
     expect(out).toBe("1");
+  });
+
+  test("a refresher that outlived its claim leaves the successor's claim held", async () => {
+    const home = await tempDir("needs-me-late-release");
+    const out = await inHome(
+      home,
+      `const late = await m.claimPrRefresh("/repo/z");
+       const successor = await m.claimPrRefresh("/repo/z", Date.now() + m.PR_CLAIM_STALE_MS + 1000);
+       await m.releasePrRefresh("/repo/z", late);
+       const third = await m.claimPrRefresh("/repo/z");
+       console.log(JSON.stringify({ late, successor, third }));`,
+    );
+    expect(JSON.parse(out)).toEqual({ late: 0, successor: 1, third: null });
+  });
+
+  // Every interleaving of two more claimants with one claimant's filesystem
+  // calls: `a` and `b` are the steps (0 = before it starts) after which an
+  // intruder claims. The `node:fs/promises` mock exists only in this spawned
+  // process. Whatever the order, one claim of the stale claim wins.
+  test("claims of a stale claim interleaved at every filesystem step yield one winner", async () => {
+    const home = await tempDir("needs-me-interleave");
+    const script = `
+      import { mock } from "bun:test";
+      import { homedir } from "node:os";
+      import { join } from "node:path";
+      const real = { ...(await import("node:fs/promises")) };
+      let step = 0;
+      let watching = false;
+      let schedule = {};
+      const wrapped = Object.fromEntries(
+        Object.entries(real).map(([name, fn]) => [
+          name,
+          typeof fn !== "function" ? fn : async (...args) => {
+            const out = await fn(...args);
+            if (watching) {
+              step += 1;
+              const intruders = schedule[step] ?? [];
+              watching = false;
+              try { for (const run of intruders) await run(); } finally { watching = true; }
+            }
+            return out;
+          },
+        ]),
+      );
+      mock.module("node:fs/promises", () => wrapped);
+      const m = await import(${JSON.stringify(LIB)});
+
+      let n = 0;
+      async function scenario(a, b) {
+        const cwd = "/repo/interleave-" + n++;
+        await m.claimPrRefresh(cwd);
+        const claim = join(homedir(), ".claude", "tmp", m.prCacheName(cwd).replace(/\\.json$/, ".claim"));
+        const old = new Date(Date.now() - m.PR_CLAIM_STALE_MS - 1000);
+        await real.utimes(claim, old, old);
+        const results = [];
+        const intrude = () => m.claimPrRefresh(cwd).then((won) => results.push(won !== null));
+        schedule = { [a]: [...(schedule[a] ?? []), intrude] };
+        schedule[b] = [...(schedule[b] ?? []), intrude];
+        for (const run of schedule[0] ?? []) await run();
+        step = 0;
+        watching = true;
+        const won = await m.claimPrRefresh(cwd);
+        watching = false;
+        schedule = {};
+        results.push(won !== null, (await m.claimPrRefresh(cwd)) !== null);
+        return results;
+      }
+
+      // Count the steps one claim of a stale claim takes.
+      let steps = 0;
+      {
+        const cwd = "/repo/interleave-count";
+        await m.claimPrRefresh(cwd);
+        const claim = join(homedir(), ".claude", "tmp", m.prCacheName(cwd).replace(/\\.json$/, ".claim"));
+        const old = new Date(Date.now() - m.PR_CLAIM_STALE_MS - 1000);
+        await real.utimes(claim, old, old);
+        step = 0;
+        watching = true;
+        await m.claimPrRefresh(cwd);
+        watching = false;
+        steps = step;
+      }
+      const bad = [];
+      let pairs = 0;
+      for (let a = 0; a <= steps; a++) {
+        for (let b = a; b <= steps; b++) {
+          pairs += 1;
+          const results = await scenario(a, b);
+          const wins = results.filter(Boolean).length;
+          if (wins !== 1) bad.push({ a, b, results });
+        }
+      }
+      console.log(JSON.stringify({ steps, pairs, bad }));
+    `;
+    const { stdout, exit } = await spawnCapture(["bun", "-e", script], {
+      env: { HOME: home, USERPROFILE: home, CC_SETTINGS_HOME: undefined },
+    });
+    expect(exit).toBe(0);
+    const out = JSON.parse(stdout.trim().split("\n").pop() ?? "");
+    expect(out.steps).toBeGreaterThanOrEqual(3);
+    expect(out.bad).toEqual([]);
   });
 
   test("an entry under a colliding key is not read as this directory's", async () => {
@@ -574,8 +675,8 @@ describe.skipIf(process.platform === "win32")("needs-me CLI", () => {
       home,
       `console.log(await m.claimPrRefresh(${JSON.stringify(cwd)}));`,
     );
-    expect(claimed).toBe("true");
-    const { exit } = await spawnCapture(["bun", SCRIPT, "--refresh-prs", cwd], {
+    expect(claimed).toBe("0");
+    const { exit } = await spawnCapture(["bun", SCRIPT, "--refresh-prs", cwd, claimed], {
       cwd,
       env: {
         HOME: home,
@@ -592,7 +693,7 @@ describe.skipIf(process.platform === "win32")("needs-me CLI", () => {
     expect(entry).toMatchObject({ cwd, open: 2 });
     const reclaimed = await inHome(
       home,
-      `console.log(await m.claimPrRefresh(${JSON.stringify(cwd)}));`,
+      `console.log((await m.claimPrRefresh(${JSON.stringify(cwd)})) !== null);`,
     );
     expect(reclaimed).toBe("true");
   });

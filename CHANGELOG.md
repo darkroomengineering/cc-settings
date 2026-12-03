@@ -4,6 +4,10 @@ All notable changes to cc-settings are documented here.
 
 > **Versioning** — cc-settings uses a single version number matching the installer (`src/setup.ts` `VERSION` constant, written to `~/.claude/.cc-settings-version` sentinel). Historical entries below 10.0 predate this unification; the jump from v8.x to v10.x in April 2026 realigned the product version with the installer version that was already ahead.
 
+## [Unreleased]
+
+- Two statuslines can no longer both start a PR refresh when they find the same stale claim. A takeover moved the old claim aside and put it back if it had grabbed a fresh one, and a third process could create a claim in that gap, so two refreshers ran; it failed the Windows test run after the last merge. A claim is now one exclusive create of the next numbered file (`<key>.claim`, `<key>.claim.1`, ...), so exactly one process wins every interleaving, and the refresher backdates its claim instead of deleting it so a number is never reused. A refresher killed mid-run still blocks that directory for 30 seconds (OSS-312).
+
 ## [16.9.0] — 2026-12-03
 
 cc-settings is synced with Claude Code v2.1.335 and Codex v0.173.0, and the Codex safety net blocks a command when the hook itself fails (OSS-313).
