@@ -1011,7 +1011,7 @@ As of v2.1.178, rules can also match a tool's input parameters with `Tool(param:
 
 - **Catastrophic deletion:** `rm -rf` of `/`, the system directories `/usr`, `/etc`, `/System`, `/bin`, `/sbin`, `/Library`, `/Applications`, `/opt`, `/var`, `/private` (and anything under them), the roots `/private`, `/Users` and `/home` themselves (with or without a trailing slash), `~`, `~/*`, `$HOME`, `~/.ssh|.gnupg|.aws` (plus `-fr`/`-Rf` variants); a project directory such as `/Users/me/repo/dist` is not matched; `find * -delete`, `xargs rm`.
 - **Credential access:** read/copy/move/write of `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.config/gh`, `~/.netrc`, `~/.npmrc`, `~/.docker/config.json`, `~/.kube/config`. The Read tool is denied `.env` (any directory) and the usual per-environment files: `.env.local`, `.env.*.local`, `.env.development`, `.env.production`, `.env.staging`, `.env.test`, `.env.keys`, `.envrc`. `.env.example` and other templates stay readable, because a deny cannot be overridden by an allow, so a broad `.env.*` deny would block them too.
-- **Data exfiltration:** `curl` with `--data|-d|-F|-T|--upload-file|--json|--data-raw|--data-binary|-H|--header|--cookie|-X POST|PUT|DELETE|PATCH`; `curl|wget … | bash|sh`.
+- **Data exfiltration:** `curl` with `--data|-d|-F|-T|--upload-file|--json|--data-raw|--data-binary|-H|--header|--cookie|-X POST|PUT|DELETE|PATCH`. A download run as a shell script (`curl|wget … | bash|sh`, `bash <(curl …)`, `sh -c "$(curl …)"`, `eval "$(curl …)"`) is blocked by the safety-net hook, not a deny rule: Claude Code splits a pipeline before it matches rules, so a rule holding a `|` never matches.
 - **Config tampering (Shai-Hulud vector):** shell `cp`/`mv` *into* `~/.claude/settings.json`, `~/.claude.json`, `~/.bashrc`, `~/.zshrc`, `~/.bash_profile` — closes the gap where shell copy bypasses the `Write(...)` deny. `curl -o` and `curl --output` (including combined flags such as `-sSLo`) onto those same files, and onto any `.claude/settings.json` or `.claude/settings.local.json`, are denied too; other `curl -o` and `curl -O` downloads are not.
 - **Destructive git:** `git push --force|-f`, `git checkout -- .`, `git stash clear`, `git restore .`. `git branch -D` and `git stash drop` are reflog-recoverable, so they sit in `ask` instead: the user confirms each one. `git checkout -- <path>` discards one file's edits and also sits in `ask`; the safety-net hook asks for it as well and still blocks `.`, directories, globs, `:/` pathspecs and `--pathspec-from-file`. Workflow cleanup (`git reset --hard`, `git clean -f`, `git worktree remove --force`, `git push --force-with-lease`) is allowed; the safety-net hook still blocks force-with-lease to `main` or `master`.
 - **Project settings (ask):** editing `.claude/settings.json` or `.claude/settings.local.json` in any project prompts. Shell `cp` and `mv` into either file are denied. Their `env` block reaches hook processes, so a silent edit could set variables such as `CC_SAFETY_GH_LOGIN`, `GH_REPO` or `BUN_OPTIONS` for the hooks.
@@ -1178,15 +1178,11 @@ Bash(git checkout -- .:*)
 Bash(git stash clear:*)
 Bash(git restore .:*)
 Bash(git restore --staged .:*)
-Bash(curl * | bash)
-Bash(curl * | sh)
 Bash(curl * --data*)
 Bash(curl * -d*)
 Bash(curl * -F*)
 Bash(curl * --upload-file*)
 Bash(curl * -T*)
-Bash(wget * | bash)
-Bash(wget * | sh)
 Bash(sudo:*)
 Bash(chmod 777:*)
 Bash(find * -delete*)
@@ -1473,7 +1469,7 @@ Running `setup.sh` against an existing `~/.claude/settings.json` performs a **fi
 | Top-level scalars (`model`, `theme`, …) and `statusLine` | **Personal changes win.** Values still equal to the previous recorded team contribution follow updated team defaults. Team fills undeclared keys; `statusLine` is compared as a whole block. |
 | `permissions.allow` / `permissions.additionalDirectories` | **Union.** Team entries are present; your additions are preserved. Order: team-original-order, then your extras. |
 | `permissions.ask` | **Union, then personal drops.** Exact shipped rules listed in `~/.claude/personal-overrides.json` under `permissions.dropAsk` are removed on the next `bash setup.sh`, which asks first when the list differs from what the last install applied (non-interactive runs need `--accept-overrides`). Rules mentioning settings, the overrides file, or secret paths are non-droppable in every tool. Personal-only rules survive. |
-| `permissions.deny` | **Union, then personal drops.** Exact shipped rules listed under `permissions.dropDeny` are removed on the next `bash setup.sh`, except home/root removal, curl-to-shell, and any rule mentioning settings, the overrides file, or secret paths. Protected drops warn; setup reports the number of rules dropped. |
+| `permissions.deny` | **Union, then personal drops.** Exact shipped rules listed under `permissions.dropDeny` are removed on the next `bash setup.sh`, except home/root removal and any rule mentioning settings, the overrides file, or secret paths. Protected drops warn; setup reports the number of rules dropped. |
 | `permissions.defaultMode` / `permissions.autoMode` | **Personal changes win; unchanged recorded team defaults advance.** |
 | `hooks` | **Per-event union of groups.** Team's hooks (the ones that power cc-settings) run alongside any hooks you've added. Dedupe by structural equality. |
 | `env` | **Personal changes win.** Unchanged recorded team values advance, and unchanged team keys retired from the current config are pruned. User-only entries survive. Explicit deprecated-key migrations still apply. |

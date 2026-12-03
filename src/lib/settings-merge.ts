@@ -180,6 +180,13 @@ export const RETIRED_PERMISSION_RULES = new Set<string>([
   "Bash(rm -rf /*)",
   "Bash(rm -fr /*)",
   "Bash(git checkout -- *)",
+  // Rules that could never match: Claude Code splits a pipeline before it
+  // matches a rule, so no command it checks holds a `|`. The safety net blocks
+  // a download piped into a shell instead.
+  "Bash(curl * | bash)",
+  "Bash(curl * | sh)",
+  "Bash(wget * | bash)",
+  "Bash(wget * | sh)",
   // Older configs shipped these mixing a `*` wildcard with the trailing `:*`
   // prefix form. Claude Code reads that `*` literally, so the rules never
   // matched and warn at startup. config/ carries the working `*` forms.
@@ -407,8 +414,6 @@ const NON_DROPPABLE_DENY_RULES = new Set([
   "Bash(rm -fr ~/*)",
   "Bash(rm -Rf /:*)",
   "Bash(rm -Rf ~:*)",
-  "Bash(curl * | bash)",
-  "Bash(curl * | sh)",
 ]);
 
 function droppable(rule: string, protectedRules: ReadonlySet<string>): boolean {

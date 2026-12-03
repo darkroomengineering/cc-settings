@@ -261,8 +261,8 @@ describe("personal permission overrides", () => {
       "Bash(cat ~/.ssh/*)",
       "Bash(cp ~/.aws/*)",
       "Bash(mv ~/.gnupg/*)",
-      "Bash(curl * | bash)",
-      "Bash(curl * | sh)",
+      "Bash(rm -Rf /:*)",
+      "Bash(rm -Rf ~:*)",
       "Bash(curl *-*o ~/.zshrc*)",
       "Bash(curl *--output *.claude/settings.json*)",
     ];

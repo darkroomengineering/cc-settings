@@ -3838,6 +3838,29 @@ function processSubstitutionOutput(inner: string): string | null {
 // feeding it, a `<( ... )` script operand, or `eval`'s joined arguments.
 const STDIN_PATHS = new Set(["/dev/stdin", "/dev/fd/0", "/proc/self/fd/0"]);
 
+// A shell's words after its options, and whether an option (`-s`, alone or in
+// a bundle such as `-xs`) makes it read its script from stdin. `--` and `-` end
+// the options; `-o` and `-O` in a bundle take the next word as their value.
+function shellOperands(args: string[]): { operands: string[]; readsStdin: boolean } {
+  let readsStdin = false;
+  let i = 0;
+  for (; i < args.length; i++) {
+    const t = args[i] as string;
+    if (t === "--" || t === "-") {
+      i++;
+      break;
+    }
+    if (!/^[-+]./.test(t)) break;
+    if (t.startsWith("--")) {
+      if (t === "--rcfile" || t === "--init-file") i++;
+      continue;
+    }
+    if (t.startsWith("-") && t.includes("s")) readsStdin = true;
+    if (/[oO]/.test(t)) i++;
+  }
+  return { operands: args.slice(i), readsStdin };
+}
+
 // The scripts a shell, `source` or `.` stage names as `<( ... )` operands, and
 // whether it reads its script from stdin; null for any other command or a `-c`.
 function scriptOperands(
@@ -3852,7 +3875,10 @@ function scriptOperands(
 
   const scripts: string[] = [];
   const files: string[] = [];
-  for (const t of positionals(c.args, source ? [] : ["-o", "-O", "+o", "+O"])) {
+  const { operands, readsStdin } = source
+    ? { operands: positionals(c.args), readsStdin: false }
+    : shellOperands(c.args);
+  for (const t of operands) {
     const sub = t.match(PROCESS_SUBSTITUTION_RE);
     const output = sub ? processSubstitutionOutput(seg.subs[Number(sub[1])] ?? "") : null;
     if (output !== null) scripts.push(output);
@@ -3860,7 +3886,7 @@ function scriptOperands(
   }
   // Without a script file argument the shell reads its script from stdin, and
   // `/dev/stdin` and its aliases name stdin as the script file.
-  const stdin = files.length === 0 || c.args.includes("-s") || STDIN_PATHS.has(files[0] as string);
+  const stdin = readsStdin || files.length === 0 || STDIN_PATHS.has(files[0] as string);
   return { scripts, stdin };
 }
 
@@ -3879,6 +3905,73 @@ function scriptsRunBy(c: Command, previous: Command | undefined, seg: ShellSegme
     if (piped !== null) scripts.push(piped);
   }
   return scripts;
+}
+
+const DOWNLOADERS = new Set(["curl", "wget"]);
+
+// Whether a `$( ... )` or `<( ... )` body runs a download.
+function downloadsIn(body: string): boolean {
+  return scanShell(body).segments.some((s) =>
+    splitPipes(s.clean).some((stage) => DOWNLOADERS.has(parseCommand(stage).word)),
+  );
+}
+
+// Whether a heredoc on `c` runs a download: bash expands `$( ... )` and backticks
+// in the body unless the delimiter is quoted (`<<'EOF'`, `<<"EOF"`, `<<\EOF`).
+function heredocDownloads(c: Command, seg: ShellSegment): boolean {
+  const literal = new Map<string, boolean>();
+  for (const m of seg.clean.matchAll(/<<(?!<)-?\s*(\S+)/g)) {
+    const raw = m[1] as string;
+    const word = raw.replace(/['"\\]/g, "");
+    literal.set(word, (literal.get(word) ?? true) && raw !== word);
+  }
+  return c.heredocWords.some((word) => {
+    const body = seg.heredocs.find((h) => h.word === word)?.body;
+    if (body === undefined || literal.get(word) === true) return false;
+    // The scanner reads each substitution in an expanding body as a segment of its own.
+    return scanShell(`cat <<__BODY__\n${body}__BODY__`)
+      .segments.slice(1)
+      .some((s) => splitPipes(s.clean).some((stage) => DOWNLOADERS.has(parseCommand(stage).word)));
+  });
+}
+
+// A shell, `source`, `.` or `eval` that runs what `curl` or `wget` fetched, with
+// no chance to read it first: the download is piped to a shell's stdin, or is
+// the script operand, a `-c` string or `eval`'s text (`bash <(curl ...)`,
+// `sh -c "$(curl ...)"`). A substitution placeholder carries no index, so any
+// download in the segment's substitutions counts for a word that holds one.
+function checkDownloadedScripts(c: Command, earlier: Command[], seg: ShellSegment): void {
+  const fromDownload = (text: string): boolean =>
+    text.includes(SUBSTITUTION) && seg.subs.some(downloadsIn);
+  const processDownload = (text: string | undefined): boolean => {
+    const sub = text?.match(PROCESS_SUBSTITUTION_RE);
+    return sub !== null && sub !== undefined && downloadsIn(seg.subs[Number(sub[1])] ?? "");
+  };
+  let runs = false;
+  const script = shellCommandString(c);
+  if (c.word === "eval") {
+    runs = c.args.some(fromDownload);
+  } else if (script !== undefined) {
+    runs = fromDownload(script);
+  } else {
+    const operands = scriptOperands(c, seg);
+    if (operands !== null) {
+      const [first] = positionals(c.args, ["-o", "-O", "+o", "+O"]);
+      runs =
+        processDownload(first) ||
+        c.reads.some(processDownload) ||
+        (operands.stdin &&
+          (c.hereStrings.some(fromDownload) ||
+            heredocDownloads(c, seg) ||
+            earlier.some((stage) => DOWNLOADERS.has(stage.word) || stage.args.some(fromDownload))));
+    }
+  }
+  if (runs) {
+    block(
+      "a downloaded script would run without review; download it to a file first and read it",
+      [c.word, ...c.args].join(" "),
+    );
+  }
 }
 
 // The command `git submodule foreach` runs in each submodule, as one script
@@ -4125,6 +4218,7 @@ function analyzeSegment(
           chained && c.chdirs.length > 0 ? [null] : rmDirs,
         );
       if (c.word === "git") checkGitWords(c, ctx, text, seg.clean);
+      checkDownloadedScripts(c, stages.slice(0, i), seg);
       for (const at of dirs) {
         checkSecretReaders(c, at, text);
         checkGhWrites(c, at, text);
@@ -4693,7 +4787,7 @@ function groupTexts(group: string[], last: boolean): string[] | null {
 // markers appear. The markers let a reader (`cat`, `<`, `curl @file`, ...) reach
 // the secret-reader rule without listing every reader here.
 const FAST_PATH_VERBS_RE =
-  /\b(rm|git|gh|push|find|xargs|kill|pkill|killall|fuser|bash|sh|zsh|python|python3|node|ruby|perl)\b/i;
+  /\b(rm|git|gh|push|find|xargs|kill|pkill|killall|fuser|bash|sh|zsh|python|python3|node|ruby|perl|curl|wget)\b/i;
 const SECRET_MARKER_RE =
   /\.(?:ssh|aws|gnupg|netrc|git-credentials|npmrc|kube)\b|\.docker\/config|hosts\.yml|\.env(?:rc|\b)|dotenvx/i;
 
