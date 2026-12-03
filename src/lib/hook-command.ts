@@ -1038,7 +1038,7 @@ const WRAPPER_VALUE_FLAGS: Record<string, string[]> = {
     "--logging-format",
   ],
   // `flock FILE COMMAND...` and `flock FILE -c COMMAND`.
-  flock: ["-w", "-E", "--wait", "--timeout", "--conflict-exit-code"],
+  flock: ["-w", "-E", "--wait", "--timeout", "--conflict-exit-code", "--start", "--length"],
   // watch runs its words through `sh -c`; `-x` runs them as they are.
   watch: ["-n", "-q", "-s", "--interval", "--equexit", "--shotsdir"],
   xargs: [

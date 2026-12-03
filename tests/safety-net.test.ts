@@ -772,6 +772,8 @@ describe("TS safety-net — commands a wrapper, find or xargs runs", () => {
     "flock /tmp/l git stash clear",
     'flock /tmp/l git "stash" clear',
     "flock -w 5 /tmp/l git commit --no-verify -m x",
+    'flock --start 0 /tmp/l git "stash" clear',
+    'flock --length=1 --length 1 /tmp/l git "stash" clear',
     "flock -c 'git stash clear' /tmp/l",
     "flock /tmp/l -c 'git stash clear'",
     "flock -xc 'git stash clear' /tmp/l",
