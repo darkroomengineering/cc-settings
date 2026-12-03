@@ -519,6 +519,9 @@ function run(cmd: string, shared: Shared, startScope: number): void {
     // the command both ways.
     let arith: number | null = null;
     let expr = 0;
+    // Open `${`: a `#` inside is text, never a comment, as long as a `}` can
+    // still close it (bash rejects a `${` that never closes).
+    let braces = 0;
     const shiftHere = (): boolean => {
       if (arith === null && expr === 0) return false;
       shared.ambiguous = true;
@@ -609,7 +612,12 @@ function run(cmd: string, shared: Shared, startScope: number): void {
         subs.push(readSubstitution());
       } else if (ch === "`") {
         substitute(readBacktick());
-      } else if (ch === "#" && escapedUntil !== i && (cur === "" || /\s$/.test(cur))) {
+      } else if (
+        ch === "#" &&
+        escapedUntil !== i &&
+        !(braces > 0 && cmd.includes("}", i)) &&
+        (cur === "" || /\s$/.test(cur))
+      ) {
         // A comment runs to the end of the line.
         while (i < n && cmd[i] !== "\n" && cmd[i] !== "\r") i++;
       } else if (ch === "<" && cmd[i + 1] === "<" && cmd[i + 2] === "<") {
@@ -673,9 +681,12 @@ function run(cmd: string, shared: Shared, startScope: number): void {
         }
         i++;
       } else {
-        if (ch === "{" && cmd[i - 1] === "$") expr++;
-        else if (ch === "[" && /[\w$]/.test(cmd[i - 1] ?? "")) expr++;
+        if (ch === "{" && cmd[i - 1] === "$") {
+          expr++;
+          braces++;
+        } else if (ch === "[" && /[\w$]/.test(cmd[i - 1] ?? "")) expr++;
         else if ((ch === "}" || ch === "]") && expr > 0) expr--;
+        if (ch === "}" && braces > 0) braces--;
         cur += ch;
         i++;
       }
@@ -763,6 +774,7 @@ export function shellWords(stage: string, quoted?: boolean[]): string[] {
   // the text after it: `${S}ash`, not the variable `Sash`.
   let live = -1;
   let cut = false;
+  let braces = 0; // open `${`: a `#` inside is text, not a comment
   const add = (s: string, expands = false): void => {
     if (cut && /^\w/.test(s)) {
       const name = /\$([A-Za-z_]\w*)$/.exec(cur);
@@ -788,7 +800,7 @@ export function shellWords(stage: string, quoted?: boolean[]): string[] {
     const ch = text[i] as string;
     if (/\s/.test(ch)) {
       push();
-    } else if (ch === "#" && !active) {
+    } else if (ch === "#" && !active && !(braces > 0 && text.includes("}", i))) {
       break; // a comment: the rest of the line is not part of the command
     } else if (ch === "\\") {
       cut = true;
@@ -836,6 +848,8 @@ export function shellWords(stage: string, quoted?: boolean[]): string[] {
       quoted?.push(false);
       i += op.length - 1;
     } else {
+      if (ch === "{" && text[i - 1] === "$") braces++;
+      else if (ch === "}" && braces > 0) braces--;
       add(ch, ch === "$");
     }
   }

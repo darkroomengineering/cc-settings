@@ -4209,6 +4209,7 @@ function groupReadingsOf(
   let text = "";
   let spanEnd = -1;
   let unclosed = false;
+  let braces = 0; // open `${`: a `#` inside is text, not a comment
   let at: GroupWords = { word: "", count: 0, first: "", last: "", cond: false };
   // One entry per open `(` that is not a group: the words around a `$(`, `<(`
   // or `x=(`, which its `)` returns to, or null for a subshell.
@@ -4317,7 +4318,7 @@ function groupReadingsOf(
       // A quote that never closes is read as a character, so it does not hide
       // the rest of the line.
       at.word += j < 0 || j >= cmd.length ? copy(i + 1) : copy(j + 1);
-    } else if (ch === "#" && at.word === "") {
+    } else if (ch === "#" && at.word === "" && !(braces > 0 && cmd.includes("}", i))) {
       let j = i;
       while (j < cmd.length && cmd[j] !== "\n" && cmd[j] !== "\r") j++;
       copy(j);
@@ -4387,6 +4388,8 @@ function groupReadingsOf(
       else newCommand();
       copy(i + 1);
     } else if (ch !== "(") {
+      if (ch === "{" && cmd[i - 1] === "$") braces++;
+      else if (ch === "}" && braces > 0) braces--;
       at.word += copy(i + 1);
     } else if (
       at.word === "" &&

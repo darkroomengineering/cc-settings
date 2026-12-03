@@ -2213,6 +2213,33 @@ describe("TS safety-net — updates of main or master", () => {
       expectBlock("cat <<EOF\n$(rm -rf ~)\nEOF"));
   });
 
+  describe("# inside ${...} is not a comment", () => {
+    for (const cmd of [
+      `echo \${x:-a #b}; rm -rf ~`,
+      `echo \${x:-#}; rm -rf ~`,
+      `echo \${x:-a; #b}; rm -rf ~`,
+      `echo \${x:-\${y:-a #b}}; rm -rf ~`,
+      `echo \${x:-a #b}\nrm -rf ~`,
+      `git push \${x:-a #b} --force origin fix/x`,
+    ]) {
+      test(`block: ${JSON.stringify(cmd)}`, () => expectBlock(cmd));
+    }
+    for (const cmd of [
+      `echo \${#arr[@]}`,
+      `echo \${#arr}; ls`,
+      `echo \${x#prefix}`,
+      `echo \${x:-a #b}`,
+      "x=1 # comment; rm -rf ~",
+      "echo a#b",
+      `echo \${x} # rm -rf ~`,
+      `echo \${#arr} # rm -rf ~`,
+      `echo \${x#prefix} # rm -rf ~`,
+    ]) {
+      test(`allow: ${JSON.stringify(cmd)}`, () => expectAllow(cmd));
+    }
+    test("block: a command after echo a#b is still read", () => expectBlock("echo a#b; rm -rf ~"));
+  });
+
   describe("other commands that update a branch", () => {
     const feature = repo("fix/x");
     for (const cmd of [
