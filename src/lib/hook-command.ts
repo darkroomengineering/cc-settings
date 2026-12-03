@@ -1011,6 +1011,32 @@ const WRAPPER_VALUE_FLAGS: Record<string, string[]> = {
   ionice: ["-c", "-n", "-p"],
   stdbuf: ["-i", "-o", "-e"],
   timeout: ["-s", "-k", "--signal", "--kill-after"],
+  gtimeout: ["-s", "-k", "--signal", "--kill-after"],
+  unbuffer: [],
+  setsid: [],
+  "sandbox-exec": ["-f", "-n", "-p", "-D"],
+  // macOS `script [-q] [-t time] FILE COMMAND...` and Linux `script -c COMMAND FILE`.
+  script: [
+    "-t",
+    "-T",
+    "-B",
+    "-E",
+    "-I",
+    "-O",
+    "-o",
+    "-m",
+    "--log-io",
+    "--echo",
+    "--log-in",
+    "--log-out",
+    "--log-timing",
+    "--output-limit",
+    "--logging-format",
+  ],
+  // `flock FILE COMMAND...` and `flock FILE -c COMMAND`.
+  flock: ["-w", "-E", "--wait", "--timeout", "--conflict-exit-code"],
+  // watch runs its words through `sh -c`; `-x` runs them as they are.
+  watch: ["-n", "-q", "-s", "--interval", "--equexit", "--shotsdir"],
   xargs: ["-I", "-n", "-P", "-L", "-d", "-a", "-E", "-s", "-J", "-R", "-S"],
   xcrun: ["--sdk", "-sdk", "--toolchain", "-toolchain"],
   arch: ["-arch", "-d", "-e"],
@@ -1028,6 +1054,30 @@ function xargsReshapes(flag: string): boolean {
   }
   return false;
 }
+
+// `script -c CMD` and `flock -c CMD` run CMD through `sh -c`. Short options
+// without a value may share the word (`script -qc CMD`, `flock -xc CMD`).
+const COMMAND_FLAG_RE: Record<string, RegExp> = {
+  script: /^-[aeFfkqrdp]*c(.*)$/s,
+  flock: /^-[sexnouF]*c(.*)$/s,
+};
+
+// The command `script -c` or `flock -c` runs, and how many words the flag
+// takes; null for any other flag.
+function commandFlag(
+  wrapper: string,
+  flag: string,
+  next: string | undefined,
+): { command: string | undefined; width: number } | null {
+  const re = COMMAND_FLAG_RE[wrapper];
+  const m = re ? (flag.match(re) ?? flag.match(/^--command(?:=(.*))?$/s)) : null;
+  if (!m) return null;
+  return m[1] ? { command: m[1], width: 1 } : { command: next, width: 2 };
+}
+
+// Wrappers with one operand before the command: timeout's duration, the file
+// script logs to and the file flock locks.
+const OPERAND_WRAPPERS = new Set(["timeout", "gtimeout", "script", "flock"]);
 const ASSIGNMENT_RE = /^([A-Za-z_][A-Za-z0-9_]*)=(.*)$/s;
 
 /** Reads one pipeline stage: assignments, wrappers and shell keywords in front
@@ -1105,9 +1155,32 @@ export function parseShellCommand(stage: string): ParsedShellCommand {
     if (!valueFlags) break;
     if (wrapper === "xargs") viaXargs = true;
     i++;
-    while (i < words.length && (words[i] as string).startsWith("-")) {
+    // timeout's duration, script's log file and flock's lock file follow the
+    // options; script and flock read options after it too (`flock FILE -c CMD`).
+    let operand = OPERAND_WRAPPERS.has(wrapper);
+    let script: string | undefined;
+    let direct = false;
+    while (i < words.length) {
       const flag = words[i] as string;
+      if (!flag.startsWith("-")) {
+        if (!operand) break;
+        operand = false;
+        i++;
+        if (wrapper === "timeout" || wrapper === "gtimeout") break;
+        continue;
+      }
+      if (flag === "--") {
+        i += operand ? 2 : 1;
+        break;
+      }
       if (wrapper === "xargs" && xargsReshapes(flag)) reshapes = true;
+      const command = commandFlag(wrapper, flag, words[i + 1]);
+      if (command) {
+        script = command.command;
+        i += command.width;
+        continue;
+      }
+      if (wrapper === "watch" && /^(?:-[bcCegprtw]*x|--exec)$/.test(flag)) direct = true;
       // env reads its short flags in clusters (`-iC DIR`, `-vu NAME`, `-vS 'cmd'`):
       // the first one that takes a value ends the cluster, with the value
       // attached to it or in the next word.
@@ -1140,10 +1213,13 @@ export function parseShellCommand(stage: string): ParsedShellCommand {
             ? words[i + 1]
             : flag.match(/^--chdir=(.*)$/s)?.[1];
       if (chdir !== undefined) chdirs.push(chdir);
-      i += flag === "--" ? 1 : valueFlags.includes(flag) ? 2 : 1;
-      if (flag === "--") break;
+      // Linux script's `-t` takes its value only in the same word (`-tFILE`).
+      const optional = wrapper === "script" && flag === "-t" && words[i + 1]?.startsWith("-");
+      i += valueFlags.includes(flag) && !optional ? 2 : 1;
     }
-    if (wrapper === "timeout") i++; // the duration
+    if (wrapper === "watch" && !direct && i < words.length) script = words.slice(i).join(" ");
+    // The command string runs as a script of its own, the way `sh -c` runs one.
+    if (script !== undefined) words.splice(i, words.length - i, "sh", "-c", script);
   }
   return {
     env,

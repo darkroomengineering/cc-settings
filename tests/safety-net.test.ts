@@ -748,6 +748,67 @@ describe("TS safety-net — shell wrappers safe → ALLOW", () => {
   test("sh -c 'ls -la'", () => expectAllow("sh -c 'ls -la'"));
 });
 
+// A quoted subcommand, a hook skip and a secret read are seen only by the rules
+// that read parsed words, so these rows fail when a wrapper is not unwrapped.
+describe("TS safety-net — commands a wrapper runs", () => {
+  for (const cmd of [
+    "script -q /dev/null git stash clear",
+    "script -q /dev/null git reset --merge",
+    'script -q /dev/null git "stash" clear',
+    "script -q /dev/null git commit --no-verify -m x",
+    "script -c 'git stash clear'",
+    "script -qc 'git stash clear' /dev/null",
+    "script --command='git stash clear' out.log",
+    "script out.log -c 'git stash clear'",
+    "script -t -c 'git stash clear'",
+    "script -t 0 /dev/null cat ~/.ssh/id_rsa",
+    "gtimeout 5 git stash clear",
+    'gtimeout 5 git "stash" clear',
+    "gtimeout -s KILL 5 cat ~/.ssh/id_rsa",
+    "gtimeout --kill-after 5 10 git commit --no-verify -m x",
+    "unbuffer git stash clear",
+    'unbuffer git "stash" clear',
+    "unbuffer -p rm -rf ~",
+    "flock /tmp/l git stash clear",
+    'flock /tmp/l git "stash" clear',
+    "flock -w 5 /tmp/l git commit --no-verify -m x",
+    "flock -c 'git stash clear' /tmp/l",
+    "flock /tmp/l -c 'git stash clear'",
+    "flock -xc 'git stash clear' /tmp/l",
+    "setsid git stash clear",
+    'setsid git "stash" clear',
+    "setsid -f git push --force origin main",
+    "watch git stash clear",
+    'watch git "stash" clear',
+    "watch -n 1 'git stash clear'",
+    "watch -n1 'git stash clear'",
+    "watch --interval 1 'git stash clear'",
+    "watch -d -n 1 'git stash clear'",
+    "watch -x git commit --no-verify -m x",
+    "sandbox-exec -p '(version 1)' git stash clear",
+    "sandbox-exec -p '(version 1)' git \"stash\" clear",
+    'sandbox-exec -f prof.sb git "stash" clear',
+    "sandbox-exec -n no-network cat ~/.ssh/id_rsa",
+  ]) {
+    test(`block: ${cmd}`, () => expectBlock(cmd));
+  }
+  for (const cmd of [
+    "script -q out.log ls",
+    "script -q /dev/null git status",
+    "script -c 'git status' out.log",
+    "gtimeout 5 git status",
+    "unbuffer ls",
+    "flock /tmp/l ls",
+    "flock -c 'ls' /tmp/l",
+    "setsid -f sleep 1",
+    "watch -n 2 git status",
+    "watch -x git status",
+    "sandbox-exec -f prof.sb ls",
+  ]) {
+    test(`allow: ${cmd}`, () => expectAllow(cmd));
+  }
+});
+
 describe("TS safety-net — interpreters → BLOCK", () => {
   test("python -c os.system rm -rf /", () =>
     expectBlock("python -c 'import os; os.system(\"rm -rf /\")'"));
@@ -4487,6 +4548,21 @@ describe("shared scanner and parser — arithmetic shifts and wrappers", () => {
     ["xcrun --sdk macosx git status", "git", ["status"]],
     ["arch -arm64 git status", "git", ["status"]],
     ["coproc git status", "git", ["status"]],
+    ["gtimeout --signal KILL 10 git status", "git", ["status"]],
+    ["unbuffer -p git status", "git", ["status"]],
+    ["setsid -f git status", "git", ["status"]],
+    ["sandbox-exec -p '(version 1)' -D A=b git status", "git", ["status"]],
+    ["script -q /dev/null git status", "git", ["status"]],
+    ["script -t 0 out.log git status", "git", ["status"]],
+    ["flock -w 5 /tmp/l git status", "git", ["status"]],
+    ["watch -x git status", "git", ["status"]],
+    // A command string runs the way `sh -c` runs it.
+    ["script -qc 'git status' /dev/null", "sh", ["-c", "git status"]],
+    ["script out.log -c 'git status'", "sh", ["-c", "git status"]],
+    ["flock -c 'git status' /tmp/l", "sh", ["-c", "git status"]],
+    ["flock /tmp/l --command='git status'", "sh", ["-c", "git status"]],
+    ["watch -n 1 git status", "sh", ["-c", "git status"]],
+    ["watch 'git status'", "sh", ["-c", "git status"]],
     // Only the wrapper is folded: the command word keeps its spelling.
     ["SUDO GIT status", "GIT", ["status"]],
   ] as const) {
