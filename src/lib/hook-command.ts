@@ -432,6 +432,18 @@ function run(cmd: string, shared: Shared, startScope: number): void {
     return inner;
   }
 
+  // Whether the `$((` at `i` is arithmetic. Bash and zsh read it as a command
+  // substitution holding a subshell when the `)` that closes the inner `(` is
+  // not the `))` (`$((x) ; git stash clear)` runs the second command).
+  function isArithmetic(): boolean {
+    let depth = 0;
+    for (let j = i + 2; j < n; j++) {
+      if (cmd[j] === "(") depth++;
+      else if (cmd[j] === ")" && --depth === 0) return cmd[j + 1] === ")";
+    }
+    return true;
+  }
+
   // `$((...))` is arithmetic, not a command.
   function skipArithmetic(): string {
     let depth = 0;
@@ -562,7 +574,7 @@ function run(cmd: string, shared: Shared, startScope: number): void {
             i++;
             closed = true;
             break;
-          } else if (c === "$" && cmd[i + 1] === "(" && cmd[i + 2] === "(") {
+          } else if (c === "$" && cmd[i + 1] === "(" && cmd[i + 2] === "(" && isArithmetic()) {
             cur += skipArithmetic();
           } else if (c === "$" && cmd[i + 1] === "(") {
             cur += SUBSTITUTION;
@@ -578,7 +590,7 @@ function run(cmd: string, shared: Shared, startScope: number): void {
         if (!closed) shared.unterminated = true;
       } else if (ch === "$" && cmd[i + 1] === "'") {
         cur += readAnsiC();
-      } else if (ch === "$" && cmd[i + 1] === "(" && cmd[i + 2] === "(") {
+      } else if (ch === "$" && cmd[i + 1] === "(" && cmd[i + 2] === "(" && isArithmetic()) {
         cur += skipArithmetic();
       } else if (ch === "$" && cmd[i + 1] === "(") {
         substitute(readSubstitution());
