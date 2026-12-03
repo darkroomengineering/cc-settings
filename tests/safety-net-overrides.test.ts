@@ -232,12 +232,16 @@ describe("personal safety-net overrides", () => {
     ).toBe("block");
   });
   test("force override preserves lease and send-pack behavior", async () => {
+    const lease = "git push --force-with-lease origin $UNKNOWN";
+    expect(await decision(lease)).toBe("ask");
+    expect(await decision(lease, ["git-force-push"])).toBe("ask");
+    // A plain --force beside the lease is a plain force push.
     for (const command of [
-      "git push --force-with-lease origin $UNKNOWN",
       "git push --force --force-with-lease origin $UNKNOWN",
+      "git push --force-with-lease -f origin $UNKNOWN",
     ]) {
-      expect(await decision(command)).toBe("ask");
-      expect(await decision(command, ["git-force-push"])).toBe("ask");
+      expect(await decision(command)).toBe("block");
+      expect(await decision(command, ["git-force-push"])).toBe("block");
     }
     expect(await decision("git send-pack --force origin feature", ["git-force-push"])).toBe(
       "block",

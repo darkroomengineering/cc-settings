@@ -2249,6 +2249,80 @@ describe("TS safety-net — updates of main or master", () => {
       expectBlock("cat <<EOF\n$(rm -rf ~)\nEOF"));
   });
 
+  describe("# inside ${...} is not a comment", () => {
+    for (const cmd of [
+      `echo \${x:-a #b}; rm -rf ~`,
+      `echo \${x:-#}; rm -rf ~`,
+      `echo \${x:-a; #b}; rm -rf ~`,
+      `echo \${x:-\${y:-a #b}}; rm -rf ~`,
+      `echo \${x:-a #b}\nrm -rf ~`,
+      `git push \${x:-a #b} --force origin fix/x`,
+    ]) {
+      test(`block: ${JSON.stringify(cmd)}`, () => expectBlock(cmd));
+    }
+    for (const cmd of [
+      `echo \${#arr[@]}`,
+      `echo \${#arr}; ls`,
+      `echo \${x#prefix}`,
+      `echo \${x:-a #b}`,
+      "x=1 # comment; rm -rf ~",
+      "echo a#b",
+      `echo \${x} # rm -rf ~`,
+      `echo \${#arr} # rm -rf ~`,
+      `echo \${x#prefix} # rm -rf ~`,
+    ]) {
+      test(`allow: ${JSON.stringify(cmd)}`, () => expectAllow(cmd));
+    }
+    test("block: a command after echo a#b is still read", () => expectBlock("echo a#b; rm -rf ~"));
+    // `\$` and `$$` are not expansions, so a `{` after them opens nothing and
+    // the `#` after it is a real comment: its quote must not swallow the next line.
+    for (const dollars of ["\\$", "$$", "\\$$$"]) {
+      test(`block: # after ${dollars}{ is a comment`, () =>
+        expectBlock(`echo ${dollars}{ # '\ng\\it stash clear\n: \\' }`));
+    }
+  });
+
+  describe("quoted heredoc: backslash-newline is literal", () => {
+    for (const open of ["<<'EOF'", "<<-'EOF'", '<<"EOF"', "<<\\EOF", "<<-\\EOF"]) {
+      test(`block: ${open} body line ending in a backslash, then EOF, then git stash clear`, () =>
+        expectBlock(`cat ${open}\nfoo \\\nEOF\ngit stash clear`));
+      test(`block: ${open} body line ending in a backslash, then EOF, then rm -rf ~`, () =>
+        expectBlock(`cat ${open}\nfoo \\\nEOF\nrm -rf ~`));
+    }
+    test("block: a << split by backslash-newline still opens a quoted heredoc", () =>
+      expectBlock("cat <\\\n<'EOF'\nfoo \\\nEOF\ngit stash clear"));
+    test("allow: <<'EOF' body that ends in a backslash stays text", () =>
+      expectAllow("cat <<'EOF'\nrm -rf ~ \\\ngit stash clear\nEOF\nls"));
+    test("allow: an unquoted heredoc still joins backslash-newline", () =>
+      expectAllow("cat <<EOF\nfoo \\\nEOF\ngit stash clear"));
+    test("block: backslash-newline outside a heredoc still joins words", () =>
+      expectBlock("git stash \\\nclear"));
+    test("block: a fake quoted heredoc marker in quotes does not stop line joining", () =>
+      expectBlock("echo '<<\"X\"'; git stash \\\nclear\nX"));
+  });
+
+  describe("--force-with-lease does not mask --force", () => {
+    const feature = repo("fix/x");
+    for (const cmd of [
+      "git push --force-with-lease --force origin main",
+      "git push --force --force-with-lease origin main",
+      "git push --force-with-lease --force origin fix/x",
+      "git push --force --force-with-lease origin fix/x",
+      "git push -f --force-with-lease origin fix/x",
+      "git push --force-with-lease -f origin fix/x",
+      "git push --force-with-lease -uf origin fix/x",
+      "git push --force-with-lease=fix/x --force origin fix/x",
+    ]) {
+      test(`block: ${cmd}`, () => expectBlock(cmd, feature));
+    }
+    for (const cmd of [
+      "git push --force-with-lease origin fix/x",
+      "git push --force-with-lease=fix/x origin fix/x",
+    ]) {
+      test(`allow: ${cmd}`, () => expectAllow(cmd, feature));
+    }
+  });
+
   describe("other commands that update a branch", () => {
     const feature = repo("fix/x");
     for (const cmd of [
