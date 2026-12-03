@@ -4724,7 +4724,7 @@ function groupTexts(group: string[], last: boolean): string[] | null {
 // markers appear. The markers let a reader (`cat`, `<`, `curl @file`, ...) reach
 // the secret-reader rule without listing every reader here.
 const FAST_PATH_VERBS_RE =
-  /\b(rm|git|gh|push|find|xargs|kill|pkill|killall|fuser|bash|sh|zsh|python|python3|node|ruby|perl)\b/i;
+  /\b(rm|git|gh|push|find|xargs|kill|pkill|killall|fuser|bash|sh|zsh|python|python3|node|ruby|perl|curl|wget)\b/i;
 const SECRET_MARKER_RE =
   /\.(?:ssh|aws|gnupg|netrc|git-credentials|npmrc|kube)\b|\.docker\/config|hosts\.yml|\.env(?:rc|\b)|dotenvx/i;
 
