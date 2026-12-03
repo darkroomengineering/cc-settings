@@ -226,6 +226,97 @@ describe("permissionsStrategy", () => {
     expect(ctx.accounting.permissionsPruned).toBe(3);
   });
 
+  test("over-matching deny rules are pruned from an older install; the narrowed rules arrive", async () => {
+    const ctx = makeCtx();
+    const team = (await composeSettings(join(import.meta.dir, ".."))).permissions as Record<
+      string,
+      unknown
+    >;
+    const teamDeny = team.deny as string[];
+    const teamAsk = team.ask as string[];
+    const oldRules = [
+      "Bash(curl * -o*)",
+      "Bash(curl * -O*)",
+      "Bash(rm -rf /*)",
+      "Bash(rm -fr /*)",
+      "Bash(git checkout -- *)",
+    ];
+    for (const rule of oldRules) expect(teamDeny).not.toContain(rule);
+    for (const rule of [
+      "Bash(rm -rf /usr*)",
+      "Bash(rm -fr /Users)",
+      "Bash(rm -rf /home)",
+      "Bash(rm -rf /private)",
+      "Bash(rm -rf /Users/)",
+      "Bash(rm -fr /home/)",
+      "Bash(rm -fr /private/)",
+    ])
+      expect(teamDeny).toContain(rule);
+    expect(teamAsk).toContain("Bash(git checkout -- *)");
+    expect(teamDeny).toContain("Bash(git checkout -- .:*)");
+
+    const user = { deny: ["Bash(sudo:*)", ...oldRules] };
+    const result = await permissionsStrategy("permissions", team, user, ctx);
+    expect(result.keep).toBe(true);
+    if (!result.keep) return;
+    const merged = result.value as Record<string, string[]>;
+    for (const rule of oldRules) expect(merged.deny).not.toContain(rule);
+    for (const rule of ["Bash(rm -rf /usr*)", "Bash(rm -fr /Users)", "Bash(rm -rf /home)"])
+      expect(merged.deny).toContain(rule);
+    expect(ctx.accounting.permissionsPruned).toBe(oldRules.length);
+  });
+
+  test("with a baseline, a retired deny rule is pruned only when the previous install shipped it", async () => {
+    const team = { deny: ["Bash(sudo:*)"] };
+    const user = { deny: ["Bash(sudo:*)", "Bash(curl * -o*)", "Bash(rm -rf /*)"] };
+
+    const own = makeCtx({ baselineSettings: { permissions: { deny: ["Bash(sudo:*)"] } } });
+    const kept = await permissionsStrategy("permissions", team, user, own);
+    if (!kept.keep) throw new Error("expected keep");
+    expect((kept.value as Record<string, string[]>).deny).toEqual([
+      "Bash(sudo:*)",
+      "Bash(curl * -o*)",
+      "Bash(rm -rf /*)",
+    ]);
+    expect(own.accounting.permissionsPruned).toBe(0);
+
+    const shipped = makeCtx({
+      baselineSettings: { permissions: { deny: ["Bash(sudo:*)", "Bash(curl * -o*)"] } },
+    });
+    const pruned = await permissionsStrategy("permissions", team, user, shipped);
+    if (!pruned.keep) throw new Error("expected keep");
+    expect((pruned.value as Record<string, string[]>).deny).toEqual([
+      "Bash(sudo:*)",
+      "Bash(rm -rf /*)",
+    ]);
+    expect(shipped.accounting.permissionsPruned).toBe(1);
+
+    const legacy = makeCtx();
+    const exact = await permissionsStrategy("permissions", team, user, legacy);
+    if (!exact.keep) throw new Error("expected keep");
+    expect((exact.value as Record<string, string[]>).deny).toEqual(["Bash(sudo:*)"]);
+    expect(legacy.accounting.permissionsPruned).toBe(2);
+  });
+
+  test("a user's own ask or allow copy of an over-matching deny rule is kept", async () => {
+    const ctx = makeCtx();
+    const result = await permissionsStrategy(
+      "permissions",
+      { deny: ["Bash(sudo:*)"], ask: ["Bash(git checkout -- *)"] },
+      {
+        allow: ["Bash(curl * -o*)", "Bash(rm -rf /*)"],
+        ask: ["Bash(curl * -O*)", "Bash(git checkout -- *)"],
+      },
+      ctx,
+    );
+    expect(result.keep).toBe(true);
+    if (!result.keep) return;
+    const merged = result.value as Record<string, string[]>;
+    expect(merged.allow).toEqual(["Bash(curl * -o*)", "Bash(rm -rf /*)"]);
+    expect(merged.ask).toEqual(["Bash(git checkout -- *)", "Bash(curl * -O*)"]);
+    expect(ctx.accounting.permissionsPruned).toBe(0);
+  });
+
   test("stale wildcard deny rules from older installs are pruned against the shipped config", async () => {
     const ctx = makeCtx();
     const team = (await composeSettings(join(import.meta.dir, ".."))).permissions as Record<

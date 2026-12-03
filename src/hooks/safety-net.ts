@@ -30,6 +30,8 @@ import { appendFile, mkdir } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, posix, relative, resolve, sep } from "node:path";
 import {
+  continuationReadings,
+  opensExpansion,
   type ParsedShellCommand,
   PROCESS_SUBSTITUTION_RE,
   parseShellCommand,
@@ -586,6 +588,19 @@ function looksLikePathspec(token: string): boolean {
   return /\.[a-zA-Z0-9]{1,10}$/.test(lastSegment);
 }
 
+// A `git checkout --` path that restores more than the files it names: the
+// whole tree (`.`, `..`, `./`), a directory (trailing slash), a glob, pathspec
+// magic (`:/`, `:(top)`), or text the shell expands to something unread.
+function isBulkCheckoutPath(token: string): boolean {
+  return (
+    token === "." ||
+    token === ".." ||
+    token.endsWith("/") ||
+    token.startsWith(":") ||
+    /[*?[\]{}$`~\\]/.test(token)
+  );
+}
+
 // The text after a `git` word anywhere in the command, split on whitespace.
 // This reads git behind a command the parser does not unwrap
 // (`script -q /dev/null git ...`); `checkGitWords` reads the parsed command.
@@ -625,9 +640,19 @@ function checkGitSubcommand(
     case "checkout": {
       // ALLOW: branch creation/orphan
       if (/^(?:-b|-B|--orphan)$/.test(words[0] ?? "") && words.length > 1) return;
-      // BLOCK: git checkout -- <anything>
-      if (words.includes("--")) {
-        block("git checkout -- discards uncommitted changes", cmd, "git-discard-worktree");
+      // ASK: git checkout -- <specific files>. BLOCK: no path, or a bulk
+      // restore (`.`, a glob, a pathspec magic, a directory, an expansion).
+      const separator = words.indexOf("--");
+      if (separator >= 0) {
+        const paths = words.slice(separator + 1).filter((t) => t.length > 0);
+        if (paths.length > 0 && !paths.some(isBulkCheckoutPath)) {
+          ask(
+            "git checkout -- discards uncommitted changes to the named files",
+            "git-discard-worktree",
+          );
+        } else {
+          block("git checkout -- discards uncommitted changes", cmd, "git-discard-worktree");
+        }
       }
       if (words.some((t) => t.includes("--pathspec-from-file"))) {
         block(
@@ -639,7 +664,9 @@ function checkGitSubcommand(
       // BLOCK: bareword pathspec-looking targets (`git checkout .`,
       // `git checkout src/file.ts`) — same hazard as the `--` form, just
       // without the explicit separator.
-      const positional = words.filter((t) => t && !t.startsWith("-"));
+      const positional = (separator < 0 ? words : words.slice(0, separator)).filter(
+        (t) => t && !t.startsWith("-"),
+      );
       if (positional.some((t) => looksLikePathspec(t))) {
         block(
           "git checkout <path> discards uncommitted changes without --",
@@ -691,7 +718,6 @@ function checkGitSubcommand(
         const refspecs = targets.length > 1 ? targets.slice(1) : [currentBranch() ?? ""];
         if (refspecs.some((t) => /(^|:)(refs\/heads\/)?(main|master)$/.test(t)))
           block(`git ${sub} --force-with-lease to main or master rewrites shared history`, cmd);
-        return;
       }
       const forceBlock = (): void => {
         const reason = `git ${sub} --force can overwrite remote history`;
@@ -2684,8 +2710,7 @@ function checkRefUpdate(
   // The generic force check can yield only after this contextual reading
   // proves every destination is outside main and master.
   const plainForce = args.some((arg) => arg === "--force" || /^-[a-zA-Z]*f[a-zA-Z]*$/.test(arg));
-  const lease = args.some((arg) => arg.includes("--force-with-lease"));
-  if (allowedChecks.has("git-force-push") && plainForce && !lease && (unknown || u.submodules)) {
+  if (allowedChecks.has("git-force-push") && plainForce && (unknown || u.submodules)) {
     block(
       `git ${u.verb} --force has an unresolved destination and may overwrite main or master`,
       cmd,
@@ -4156,12 +4181,13 @@ const GROUP_BODY_RE = /[\s;&<>]/;
 // neither is `$(`, `<(`, `=(` or `()`. `ambiguous`: the line holds a `<<` that
 // may be a shift (ShellScan.readings), so it is read with heredocs and without.
 function zshGroupReadings(cmd: string, ambiguous: boolean): string[] {
-  // bash and zsh delete a backslash-newline pair before they split words.
-  const joined = cmd.replace(/\\\r?\n/g, "");
-  const withHeredocs = groupReadingsOf(joined, true);
-  // A heredoc whose delimiter line never comes may be one the hook misread.
-  if (!ambiguous && !withHeredocs.unclosed) return withHeredocs.readings;
-  return [...new Set([...withHeredocs.readings, ...groupReadingsOf(joined, false).readings])];
+  const readingsOf = (joined: string): string[] => {
+    const withHeredocs = groupReadingsOf(joined, true);
+    // A heredoc whose delimiter line never comes may be one the hook misread.
+    if (!ambiguous && !withHeredocs.unclosed) return withHeredocs.readings;
+    return [...withHeredocs.readings, ...groupReadingsOf(joined, false).readings];
+  };
+  return [...new Set(continuationReadings(cmd).flatMap(readingsOf))];
 }
 
 // The words read so far of the command a `(` sits in.
@@ -4209,6 +4235,7 @@ function groupReadingsOf(
   let text = "";
   let spanEnd = -1;
   let unclosed = false;
+  let braces = 0; // open `${`: a `#` inside is text, not a comment
   let at: GroupWords = { word: "", count: 0, first: "", last: "", cond: false };
   // One entry per open `(` that is not a group: the words around a `$(`, `<(`
   // or `x=(`, which its `)` returns to, or null for a subshell.
@@ -4317,7 +4344,7 @@ function groupReadingsOf(
       // A quote that never closes is read as a character, so it does not hide
       // the rest of the line.
       at.word += j < 0 || j >= cmd.length ? copy(i + 1) : copy(j + 1);
-    } else if (ch === "#" && at.word === "") {
+    } else if (ch === "#" && at.word === "" && !(braces > 0 && cmd.includes("}", i))) {
       let j = i;
       while (j < cmd.length && cmd[j] !== "\n" && cmd[j] !== "\r") j++;
       copy(j);
@@ -4387,6 +4414,8 @@ function groupReadingsOf(
       else newCommand();
       copy(i + 1);
     } else if (ch !== "(") {
+      if (ch === "{" && opensExpansion(cmd, i)) braces++;
+      else if (ch === "}" && braces > 0) braces--;
       at.word += copy(i + 1);
     } else if (
       at.word === "" &&

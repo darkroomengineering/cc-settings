@@ -56,9 +56,9 @@ async function decision(command: string, allow?: string[], cwd = repo): Promise<
 
 describe("personal safety-net overrides", () => {
   test("a malformed CLI list cannot grant a valid preceding ID", async () => {
-    expect(
-      await decision("git checkout -- src/file.ts", ["git-discard-worktree", "git-push-main\n"]),
-    ).toBe("block");
+    expect(await decision("git checkout -- .", ["git-discard-worktree", "git-push-main\n"])).toBe(
+      "block",
+    );
   });
   test("runtime ignores the overrides file and environment but dispatch accepts its argument", async () => {
     const home = join(fixture, "runtime-home");
@@ -91,7 +91,7 @@ describe("personal safety-net overrides", () => {
         stdin: new Blob([
           JSON.stringify({
             tool_name: "Bash",
-            tool_input: { command: "git checkout -- src/file.ts" },
+            tool_input: { command: "git checkout -- ." },
             cwd: repo,
           }),
         ]),
@@ -106,7 +106,8 @@ describe("personal safety-net overrides", () => {
     ["process-search-kill", "pkill -f server", "block"],
     ["process-search-kill", "kill $(pgrep server)", "block"],
     ["process-search-kill", "lsof -ti :3000 | xargs kill", "block"],
-    ["git-discard-worktree", "git checkout -- src/file.ts", "block"],
+    ["git-discard-worktree", "git checkout -- .", "block"],
+    ["git-discard-worktree", "git checkout -- src/file.ts", "ask"],
     ["git-discard-worktree", "git checkout src/file.ts", "block"],
     ["git-discard-worktree", "git restore src/file.ts", "block"],
     ["git-stash-clear", "git stash clear", "block"],
@@ -231,12 +232,16 @@ describe("personal safety-net overrides", () => {
     ).toBe("block");
   });
   test("force override preserves lease and send-pack behavior", async () => {
+    const lease = "git push --force-with-lease origin $UNKNOWN";
+    expect(await decision(lease)).toBe("ask");
+    expect(await decision(lease, ["git-force-push"])).toBe("ask");
+    // A plain --force beside the lease is a plain force push.
     for (const command of [
-      "git push --force-with-lease origin $UNKNOWN",
       "git push --force --force-with-lease origin $UNKNOWN",
+      "git push --force-with-lease -f origin $UNKNOWN",
     ]) {
-      expect(await decision(command)).toBe("ask");
-      expect(await decision(command, ["git-force-push"])).toBe("ask");
+      expect(await decision(command)).toBe("block");
+      expect(await decision(command, ["git-force-push"])).toBe("block");
     }
     expect(await decision("git send-pack --force origin feature", ["git-force-push"])).toBe(
       "block",

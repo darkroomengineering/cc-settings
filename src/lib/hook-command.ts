@@ -283,8 +283,10 @@ export interface ShellScan {
    *  with every one as a shift. Neither is trusted alone: a shift read as a
    *  heredoc swallows the lines after it, and a heredoc read as a shift has its
    *  body scanned as commands, where a quote can swallow them too. A rule that
-   *  follows state from one command to the next reads each of them. */
-  readings?: [ShellScan, ShellScan];
+   *  follows state from one command to the next reads each of them. The same
+   *  holds for a command with a quoted heredoc that has a backslash-newline
+   *  in its body (continuationReadings): one reading for each way to read it. */
+  readings?: ShellScan[];
 }
 
 interface Heredoc {
@@ -309,6 +311,73 @@ function joinContinuations(text: string): string {
   return text.replace(/\\\r?\n/g, "");
 }
 
+// The text with each backslash-newline pair kept literal in the bodies of
+// heredocs whose delimiter is quoted (bash joins it everywhere else). The
+// heredocs are found by a loose scan of the text for `<<WORD`, so a `<<` in a
+// quote, a comment or an arithmetic shift can pass for one: `all` reads every
+// `<<WORD`, and without it only the quoted ones, which a shift cannot be.
+function keepQuotedHeredocLines(text: string, all: boolean): string {
+  const lines = text.split("\n");
+  const out: string[] = [];
+  let k = 0;
+  const logicalLine = (): string => {
+    let line = lines[k++] as string;
+    while (k < lines.length && /\\\r?$/.test(line)) {
+      line = line.replace(/\\\r?$/, "") + (lines[k++] as string);
+    }
+    return line;
+  };
+  while (k < lines.length) {
+    const line = logicalLine();
+    out.push(line);
+    const pending: Array<{ word: string; strip: boolean; quoted: boolean }> = [];
+    for (let at = line.indexOf("<<"); at >= 0; at = line.indexOf("<<", at + 2)) {
+      if (line[at + 2] === "<") {
+        at++;
+        continue;
+      }
+      const strip = line[at + 2] === "-";
+      let j = at + (strip ? 3 : 2);
+      while (line[j] === " " || line[j] === "\t") j++;
+      const marker = readHeredocWord(line, j);
+      if (marker === null) continue;
+      if (all || marker.quoted) pending.push({ word: marker.word, strip, quoted: marker.quoted });
+      at = marker.end - 2;
+    }
+    for (const { word, strip, quoted } of pending) {
+      while (k < lines.length) {
+        const body = quoted ? (lines[k++] as string) : logicalLine();
+        out.push(body);
+        if ((strip ? body.replace(/^\t+/, "") : body).replace(/\r$/, "") === word) break;
+      }
+    }
+  }
+  return out.join("\n");
+}
+
+/** The readings of `cmd` with its line continuations joined: the text bash
+ *  reads, and a text for each guess at which heredocs have a quoted delimiter,
+ *  whose bodies keep a backslash-newline literal. A guess can be wrong, so a
+ *  caller reads them all. The joined text comes first. */
+export function continuationReadings(cmd: string): string[] {
+  const joined = joinContinuations(cmd);
+  // `<<` can itself be split by a backslash-newline, so look in the joined text.
+  if (joined === cmd || !joined.includes("<<")) return [joined];
+  return [
+    ...new Set([joined, keepQuotedHeredocLines(cmd, false), keepQuotedHeredocLines(cmd, true)]),
+  ];
+}
+
+/** Whether the `{` at `at` opens a `${` the shell expands: the `$` before it
+ *  neither is escaped nor is the second half of a `$$`. */
+export function opensExpansion(text: string, at: number): boolean {
+  let dollars = 0;
+  while (text[at - 1 - dollars] === "$") dollars++;
+  let slashes = 0;
+  while (text[at - 1 - dollars - slashes] === "\\") slashes++;
+  return (dollars - (slashes % 2)) % 2 === 1;
+}
+
 function read(text: string, shifts: boolean): Shared {
   const shared: Shared = {
     segments: [],
@@ -326,7 +395,34 @@ function toScan({ segments, scopeParents, unterminated }: Shared): ShellScan {
 }
 
 export function scanShell(cmd: string): ShellScan {
-  const text = joinContinuations(cmd);
+  const [scan, ...others] = continuationReadings(cmd).map(scanJoined) as [
+    ShellScan,
+    ...ShellScan[],
+  ];
+  if (others.length === 0) return scan;
+  // The commands another reading finds that the first does not get a scope of
+  // their own, as in scanJoined.
+  const known = new Set(scan.segments.map((s) => s.clean));
+  const scopeParents = [...scan.scopeParents];
+  const segments = [...scan.segments];
+  for (const other of others) {
+    const scope = scopeParents.length;
+    scopeParents.push(0);
+    for (const seg of other.segments) {
+      if (known.has(seg.clean)) continue;
+      known.add(seg.clean);
+      segments.push({ ...seg, scope, joiner: "\n" });
+    }
+  }
+  return {
+    unterminated: scan.unterminated || others.some((o) => o.unterminated),
+    scopeParents,
+    segments,
+    readings: [...(scan.readings ?? [scan]), ...others.flatMap((o) => o.readings ?? [o])],
+  };
+}
+
+function scanJoined(text: string): ShellScan {
   const shifted = read(text, true);
   if (!shifted.ambiguous) return toScan(shifted);
   const heredoc = read(text, false);
@@ -519,6 +615,9 @@ function run(cmd: string, shared: Shared, startScope: number): void {
     // the command both ways.
     let arith: number | null = null;
     let expr = 0;
+    // Open `${`: a `#` inside is text, never a comment, as long as a `}` can
+    // still close it (bash rejects a `${` that never closes).
+    let braces = 0;
     const shiftHere = (): boolean => {
       if (arith === null && expr === 0) return false;
       shared.ambiguous = true;
@@ -609,7 +708,12 @@ function run(cmd: string, shared: Shared, startScope: number): void {
         subs.push(readSubstitution());
       } else if (ch === "`") {
         substitute(readBacktick());
-      } else if (ch === "#" && escapedUntil !== i && (cur === "" || /\s$/.test(cur))) {
+      } else if (
+        ch === "#" &&
+        escapedUntil !== i &&
+        !(braces > 0 && cmd.includes("}", i)) &&
+        (cur === "" || /\s$/.test(cur))
+      ) {
         // A comment runs to the end of the line.
         while (i < n && cmd[i] !== "\n" && cmd[i] !== "\r") i++;
       } else if (ch === "<" && cmd[i + 1] === "<" && cmd[i + 2] === "<") {
@@ -673,9 +777,12 @@ function run(cmd: string, shared: Shared, startScope: number): void {
         }
         i++;
       } else {
-        if (ch === "{" && cmd[i - 1] === "$") expr++;
-        else if (ch === "[" && /[\w$]/.test(cmd[i - 1] ?? "")) expr++;
+        if (ch === "{" && cmd[i - 1] === "$") {
+          expr++;
+          if (opensExpansion(cmd, i)) braces++;
+        } else if (ch === "[" && /[\w$]/.test(cmd[i - 1] ?? "")) expr++;
         else if ((ch === "}" || ch === "]") && expr > 0) expr--;
+        if (ch === "}" && braces > 0) braces--;
         cur += ch;
         i++;
       }
@@ -763,6 +870,7 @@ export function shellWords(stage: string, quoted?: boolean[]): string[] {
   // the text after it: `${S}ash`, not the variable `Sash`.
   let live = -1;
   let cut = false;
+  let braces = 0; // open `${`: a `#` inside is text, not a comment
   const add = (s: string, expands = false): void => {
     if (cut && /^\w/.test(s)) {
       const name = /\$([A-Za-z_]\w*)$/.exec(cur);
@@ -788,7 +896,7 @@ export function shellWords(stage: string, quoted?: boolean[]): string[] {
     const ch = text[i] as string;
     if (/\s/.test(ch)) {
       push();
-    } else if (ch === "#" && !active) {
+    } else if (ch === "#" && !active && !(braces > 0 && text.includes("}", i))) {
       break; // a comment: the rest of the line is not part of the command
     } else if (ch === "\\") {
       cut = true;
@@ -836,6 +944,8 @@ export function shellWords(stage: string, quoted?: boolean[]): string[] {
       quoted?.push(false);
       i += op.length - 1;
     } else {
+      if (ch === "{" && opensExpansion(text, i)) braces++;
+      else if (ch === "}" && braces > 0) braces--;
       add(ch, ch === "$");
     }
   }
