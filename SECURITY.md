@@ -544,9 +544,8 @@ safety-net uses. The permission prompt and the deny-list remain the boundary.
 - Interpreter one-liners that read secrets (`python3 -c`, `node -e`,
   `bun -e`), `grep -r` over a directory that holds a secret file, and paths
   built at runtime, including globs in the command word (`dotenv? get K`).
-- Brace expansion, `xargs` stdin, and a variable passed as an argument that
-  build a home secret path (`cat ~/.{ssh,x}/id_rsa`,
-  `echo ~/.ssh/id_rsa | xargs cat`, `f=~/.ssh/id_rsa; cat "$f"`), and a
+- Brace expansion and a variable passed as an argument that build a home
+  secret path (`cat ~/.{ssh,x}/id_rsa`, `f=~/.ssh/id_rsa; cat "$f"`), and a
   `.env` name that a `{a..b}` sequence spells (`cat .e{n..n}v`). A `.env` word
   next to a reader blocks when it is typed, held in a variable, piped to
   `xargs`, or made by a `{a,b}` list (`cat {.en,}v`, `grep .{KEY,/.env}`,
@@ -626,7 +625,12 @@ rules it holds for; one that names none holds for the push rule:
   is reported.
 - **Wrappers.** The parser reads the command behind `sudo`, `env`, `time`,
   `caffeinate`, `command`, `exec`, `builtin`, `nohup`, `nice`, `ionice`,
-  `stdbuf`, `timeout`, `xargs`, `xcrun`, `arch` and the `coproc` keyword. That
+  `stdbuf`, `timeout`, `gtimeout`, `unbuffer`, `setsid`, `sandbox-exec`,
+  `script`, `flock`, `watch`, `xargs`, `xcrun`, `arch` and the `coproc`
+  keyword. `script -c CMD`, `flock -c CMD` and `watch` (without `-x`) run
+  their command through `sh -c`, so the parser reads them as `sh -c CMD`,
+  with `script`'s and `flock`'s options read on both sides of their file
+  (`flock FILE -c CMD`, `script -qc CMD /dev/null`). That
   includes env's flag clusters (`env -vS 'git push origin main'`,
   `env -iC DIR`, `env -vu NAME`), `env -P`, `env --unset`, `timeout --signal`
   and `--kill-after`, and `sudo --chdir DIR` or `--chdir=DIR`. Wrapper names
@@ -853,7 +857,7 @@ rules it holds for; one that names none holds for the push rule:
   reading; commit's `-n` blocks only when the word reads as `commit`.
 - **Git behind another command.** A `git` word among the arguments of a
   command outside the wrapper list is read as a push that runs where the
-  outer command runs: `script -q /dev/null git push origin main` asks.
+  outer command runs: `chronic git push origin main` asks.
   `echo` and `printf` are exempt. The first eight such words are read; a
   command with more asks, and one that names git more than 256 times blocks,
   because it is not read to the end. The command
@@ -900,10 +904,19 @@ a nameref or sources a file (either can set `IFS`), a command word
   ask. A forced push to main that sits past a cap therefore asks; it does not
   block.
 - **xargs.** The words a literal `echo` or `printf` pipes into `xargs` are
-  added to the push. The push also asks when that text holds a quote, a
-  backslash escape or a `printf` format, or when `xargs` is told to split or
-  place its input another way (`-0`, `-d`, `-I`, `-J`, `-a`, `-E` and their
-  long forms).
+  added to the command it runs, which every rule reads
+  (`echo stash clear | xargs git` blocks). The words are unknown when that
+  text holds a quote, a backslash escape or a `printf` format, when `xargs`
+  is told to split or place its input another way (`-0`, `-d`, `-I`, `-J`,
+  `-a`, `-E` and their long forms), or when the input is a file or another
+  command's output. Unknown words make a push ask, and every rule asks when
+  they follow `rm`, a `git` without its subcommand, or a git subcommand some
+  rule reads (`cat f | xargs git` and `find . | xargs rm` ask;
+  `cat f | xargs git add` passes).
+- **find.** Every rule reads the command each `-exec`, `-execdir`, `-ok` and
+  `-okdir` runs, up to its `;` or `{} +`, as a command of its own
+  (`find . -exec git "stash" clear \;` blocks). The `dir` forms run in the
+  directory of each file found, which the hook does not read.
 - **Git config.** A `+` on a `remote.<name>.push` line counts as forced, so a
   bare push through it onto main blocks. With `push.default=upstream`, git
   sends a branch pushed without a destination to its upstream
@@ -942,7 +955,7 @@ Known limits, open for a follow-up:
   (`D='git push origin main x'; $D/y`). The parser keeps only the last path
   segment of a command word, so the variable is gone before the hook reads it.
 - A wrapper outside the parser's list is followed by the push rule only
-  (`script -q /dev/null gh pr create ...` is not read by the gh rule). The
+  (`chronic gh pr create ...` is not read by the gh rule). The
   git hook, gh and secret-reader rules do not see the command behind it,
   because finding a command among another command's arguments would turn
   their blocks into false positives on text that only mentions it. If such a
@@ -984,9 +997,9 @@ Known limits, open for a follow-up:
   `g? pr create ...`, `c?t ~/.ssh/id_rsa` and `b?sh -c '...'` are not read
   as gh, cat or a shell. A glob or a brace list is not read in a `git` word
   behind a wrapper outside the parser's list
-  (`script -q /dev/null g?t push ...`), and neither is a glob in the git
+  (`chronic g?t push ...`), and neither is a glob in the git
   subcommand or a `=` in front of git there
-  (`script -q /dev/null =git pu?h ...`).
+  (`chronic =git pu?h ...`).
 - A glob in a git subcommand is read as the subcommand alone. When it
   matches several files, the shell passes the other file names as more
   arguments, which the hook does not see. It is not read behind a command
@@ -994,13 +1007,9 @@ Known limits, open for a follow-up:
   every such word as git would ask or block on `$MV r* old/`. The
   AI-attribution check matches `git commit` in the raw text only, so a
   commit spelled `git c?mmit` or `git -C . commit` passes it.
-- A quoted git subcommand behind a command the parser does not unwrap passes
+- A quoted git subcommand behind a command outside the parser's list passes
   the checkout, restore, reset, force-push and stash rules, which read that
-  text with its quotes. That holds for every such wrapper:
-  `script -q /dev/null`, `gtimeout`, `unbuffer`, `flock`, `setsid`,
-  `find -exec`, `watch` and `sandbox-exec` in front of `git "stash" clear`
-  all pass. Words `xargs` adds from its input are not read as a subcommand
-  either: `echo stash clear | xargs git` passes.
+  text with its quotes: `chronic git "stash" clear` passes.
 - ksh-style glob groups (`@(push|x)`, `!(x)`, under bash's `extglob` or
   zsh's `KSH_GLOB`) and zsh's `EXTENDED_GLOB` operators (`#`, `~`, `^`) are
   not read: `git @(push|x) --force origin main` passes. Both are off by
