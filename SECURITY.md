@@ -543,7 +543,9 @@ safety-net uses. The permission prompt and the deny-list remain the boundary.
   rule cannot do this: Claude Code splits a pipeline before it matches rules,
   so a rule holding `|` never fires. Left open: a download held in a variable
   (`u=$(curl ...); bash -c "$u"`), one run by an interpreter (`curl ... |
-  python3`), and a download saved to a file and run in a later command.
+  python3`), and a download saved to a file and run in a later command. A
+  group that runs `curl` or `wget` anywhere counts as the download, so
+  `{ curl --version >/dev/null; cat local.sh; } | bash` blocks too.
 - `git rebase`, `git am` and `git pull` with `--no-verify`.
 - `declare -x HUSKY=0`, and a command word held in a variable that is not set
   on the command line (`$TOOL pr create ...`).
