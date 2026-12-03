@@ -3614,8 +3614,22 @@ describe("TS safety-net — updates of main or master", () => {
       "git (pu\\sh|x) origin fix/x",
       // A quoted `(` is text: the file would be named `pu(s)h`.
       "git pu('(s)')h --force origin main",
+      // A variable inside a word is read as one; only a group that ends its
+      // word may be a glob qualifier, whose text can run a command.
+      "echo x(a|$b)y",
+      // Inside `[[ ]]` a group is a pattern, which names no file.
+      "[[ $x == ($a|b) ]]",
     ]) {
       test(`allow: ${JSON.stringify(cmd)}`, () => expectAllow(cmd, feature));
+    }
+    for (const cmd of [
+      "rm -rf x(a|$b)y",
+      "git (pu$b|x)h --force origin main",
+      "[[ x == ($(git (push|x) --force origin main)|b) ]]",
+      "[[ $(git (push|x) --force origin main) == x ]]",
+      "[[ -n x ]] && git (push|x) --force origin main",
+    ]) {
+      test(`block: ${JSON.stringify(cmd)}`, () => expectBlock(cmd, feature));
     }
   });
 

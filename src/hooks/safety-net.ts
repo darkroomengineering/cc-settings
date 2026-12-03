@@ -4065,6 +4065,8 @@ interface GroupWords {
   count: number;
   first: string;
   last: string;
+  /** Inside `[[ ]]`, where a group is a pattern, never a glob qualifier. */
+  cond: boolean;
 }
 
 // For each `(` of `text`, the index of the `)` that closes it or -1, and the
@@ -4101,7 +4103,7 @@ function groupReadingsOf(
   let text = "";
   let spanEnd = -1;
   let unclosed = false;
-  let at: GroupWords = { word: "", count: 0, first: "", last: "" };
+  let at: GroupWords = { word: "", count: 0, first: "", last: "", cond: false };
   // One entry per open `(` that is not a group: the words around a `$(`, `<(`
   // or `x=(`, which its `)` returns to, or null for a subshell.
   const open: Array<GroupWords | null> = [];
@@ -4123,12 +4125,14 @@ function groupReadingsOf(
     if (word === "") return;
     at.word = "";
     if (at.count === 0 && COMMAND_KEYWORDS.has(word)) return;
+    if (at.count === 0 && word === "[[") at.cond = true;
+    else if (word === "]]") at.cond = false;
     if (at.count === 0) at.first = word;
     at.count++;
     at.last = word;
   };
   const newCommand = (): void => {
-    at = { word: "", count: 0, first: "", last: "" };
+    at = { word: "", count: 0, first: "", last: "", cond: false };
   };
   // The index past the `))` of the `((` at `from` when it is arithmetic, else
   // null: zsh and bash read `((` as two subshells when its first `)` that
@@ -4263,7 +4267,8 @@ function groupReadingsOf(
       copy(i + 1);
     } else if (ch === ";" || ch === "&" || ch === "|") {
       endWord();
-      newCommand();
+      // `&&` and `||` join the tests of one `[[ ]]`.
+      if (!at.cond || ch === ";") newCommand();
       copy(i + 1);
     } else if (ch === ")") {
       endWord();
@@ -4287,6 +4292,9 @@ function groupReadingsOf(
       const last = next === "" || /[\s;&|<>)]/.test(next);
       const texts = group === null ? null : groupTexts(group.tokens, last);
       if (group !== null && texts !== null) {
+        // A group that ends its word may be a glob qualifier, which can run
+        // its text (`(e:...:)`, `(+name)`); a pattern in `[[ ]]` is not one.
+        if (group.named && last && !at.cond) pendingAsks.push(UNREAD_COMMAND_ASK);
         pieces.push(text, texts);
         text = "";
         at.word += "()";
@@ -4323,14 +4331,19 @@ function literalChar(ch: string): string {
 // The group opening at `at`: the index past its `)`, and its body as tokens,
 // where an unquoted `(`, `|` or `)` is a token of its own and every other
 // token is text. zsh removes quotes and backslashes inside a group before it
-// matches, so `pu('s')h` is `pu(s)h`. A `$` or a backtick fills in text the
-// hook does not read: the command asks, and the rest of the group is still
-// read. Null when the group is empty, holds whitespace or an operator, or has
+// matches, so `pu('s')h` is `pu(s)h`. `$NAME` is kept as `${NAME}`, which the
+// rules read as the variable (`named`). Any other `$`, or a backtick, fills in
+// text the hook does not read: the command asks, and the rest of the group is
+// still read. Null when the group is empty, holds whitespace or an operator, or has
 // a quote that never closes. A group longer than MAX_GLOB_WORD is not read
 // and asks: bounding each search keeps a word of many unclosed groups linear.
-function groupSpan(cmd: string, at: number): { end: number; tokens: string[] } | null {
+function groupSpan(
+  cmd: string,
+  at: number,
+): { end: number; tokens: string[]; named: boolean } | null {
   const tokens: string[] = [];
   let depth = 0;
+  let named = false;
   const tooLong = (j: number): boolean => {
     if (j - at <= MAX_GLOB_WORD) return false;
     pendingAsks.push(UNREAD_COMMAND_ASK);
@@ -4343,7 +4356,7 @@ function groupSpan(cmd: string, at: number): { end: number; tokens: string[] } |
       tokens.push(ch);
       if (ch === "(") depth++;
       else if (ch === ")" && --depth === 0)
-        return tokens.length === 2 ? null : { end: j + 1, tokens };
+        return tokens.length === 2 ? null : { end: j + 1, tokens, named };
     } else if (ch === "\\") {
       j++;
       if (j < cmd.length) tokens.push(literalChar(cmd[j] as string));
@@ -4356,6 +4369,12 @@ function groupSpan(cmd: string, at: number): { end: number; tokens: string[] } |
         tokens.push(literalChar(c));
       }
       if (j >= cmd.length) return null;
+    } else if (ch === "$" && /[A-Za-z_]/.test(cmd[j + 1] ?? "")) {
+      let k = j + 1;
+      while (k < cmd.length && /\w/.test(cmd[k] as string)) k++;
+      tokens.push(`\${${cmd.slice(j + 1, k)}}`);
+      named = true;
+      j = k - 1;
     } else if (ch === "$" || ch === "`") {
       pendingAsks.push(UNREAD_COMMAND_ASK);
       tokens.push(ch);
