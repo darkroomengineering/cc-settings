@@ -91,6 +91,20 @@ Claude Code into Codex. Its twin, `claude-verifier`, is installed only into Code
 other way: it runs the current diff past a Claude model through headless Claude Code. See
 [delegating to other models](#delegating-to-other-models).
 
+When Browsee is installed (its helper at
+`/Applications/browsee.app/Contents/Helpers/browsee-mcp` or the same path under
+`~/Applications`), a full install appends a `[mcp_servers.browsee]` table with that helper as its
+`command` to `$CODEX_HOME/config.toml`, so Codex drives web pages through Browsee instead of computer
+use. The installer edits only that table's text and leaves the rest of the file unchanged byte for byte; it
+does not run `codex mcp add`, because Codex 0.173.0 rewrites every MCP entry on that command and
+drops `enabled_tools = []`. It never touches an existing `browsee` entry, including one you added by
+hand, and it skips the step with a warning when `config.toml` does not parse as TOML or cannot take
+the table (an inline `mcp_servers = { ... }`). The sentinel
+records a hash of the exact table it wrote. Uninstall and switching to light remove the table only
+while it still matches that hash; once you change it (for example by adding `args`), it is yours and
+stays. A failed install leaves `config.toml` as it was. Rollback restores `config.toml` from the
+backup as it does for every other setting, so the table comes back or goes with it.
+
 The Codex CLI version this repo was last triaged against lives in `upstream/codex-manifest.json`.
 `bun run upstream:scan` reports when npm has a newer stable `@openai/codex`, and `/cc sync`
 reads that release's GitHub notes and cross-references the surfaces listed in the manifest.
