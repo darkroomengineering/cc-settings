@@ -476,6 +476,11 @@ export function readHeredocWord(
   return word === "" && !quoted ? null : { word, quoted, end: j, joins };
 }
 
+// The characters whose scanner branches look past a line continuation after them.
+const OPERATOR_START = new Set(["$", "<", ">", "&", "|", "(", "{"]);
+// Word characters that every scanner branch but the last passes over.
+const PLAIN_RUN = /[\w./:@%+,=-]+/y;
+
 // Scans `text` into shared.segments, starting in scope `startScope`. Returns
 // `text` with the line continuations it stepped over removed.
 function run(text: string, shared: Shared, startScope: number): string {
@@ -495,9 +500,11 @@ function run(text: string, shared: Shared, startScope: number): string {
   // their starts in increasing order.
   const joins = new Map<number, number>();
   const starts: number[] = [];
+  let joinCount = 0; // joins.size, read once per character
   const join = (start: number): void => {
     const end = start + continuationAt(cmd, start);
     if (joins.has(end)) return;
+    joinCount++;
     joins.set(end, start);
     starts.push(start);
     // The scan records them in order; keep textOf's search sound if not.
@@ -506,6 +513,7 @@ function run(text: string, shared: Shared, startScope: number): string {
   // The first index from `p` on that is not a line continuation. Only for a
   // `p` that starts a character in unquoted or double-quoted text.
   const skip = (p: number): number => {
+    if (cmd[p] !== "\\") return p;
     let q = p;
     while (continuationAt(cmd, q) > 0) {
       join(q);
@@ -515,6 +523,7 @@ function run(text: string, shared: Shared, startScope: number): string {
   };
   // The character before `p`, past the line continuations stepped over.
   const back = (p: number): number => {
+    if (joinCount === 0) return p - 1;
     let q = p;
     for (let start = joins.get(q); start !== undefined; start = joins.get(q)) q = start;
     return q - 1;
@@ -540,6 +549,7 @@ function run(text: string, shared: Shared, startScope: number): string {
   };
   // Whether the `{` at `p` opens a `${` (opensExpansion, past continuations).
   const opens = (p: number): boolean => {
+    if (joinCount === 0) return opensExpansion(cmd, p);
     let prefix = "";
     for (let q = back(p); cmd[q] === "$" || cmd[q] === "\\"; q = back(q)) prefix = cmd[q] + prefix;
     return opensExpansion(`${prefix}{`, prefix.length);
@@ -692,7 +702,7 @@ function run(text: string, shared: Shared, startScope: number): string {
     let escapedUntil = -1;
     // The index of the character after `i`, past line continuations. Only where
     // the character at `i` is unquoted or double-quoted text, not a backslash.
-    const after = (): number => skip(i + 1);
+    const after = (): number => (cmd[i + 1] === "\\" ? skip(i + 1) : i + 1);
     const heredocs: Heredoc[] = [];
     // `$(which git) push`: a lookup in command position names the command.
     const substitute = (inner: string): void => {
@@ -720,11 +730,26 @@ function run(text: string, shared: Shared, startScope: number): string {
     };
 
     while (i < n) {
-      const from = i;
-      i = skip(i);
-      if (escapedUntil === from) escapedUntil = i;
-      if (i >= n) break;
+      // Checked inline: this runs once per character.
+      if (cmd[i] === "\\") {
+        const from = i;
+        i = skip(i);
+        if (escapedUntil === from) escapedUntil = i;
+        if (i >= n) break;
+      }
+      // A run of characters that no branch below treats specially joins the
+      // word whole, so the scan takes one step per run, not per character.
+      PLAIN_RUN.lastIndex = i;
+      if (PLAIN_RUN.test(cmd)) {
+        cur += cmd.slice(i, PLAIN_RUN.lastIndex);
+        i = PLAIN_RUN.lastIndex;
+        continue;
+      }
       const ch = cmd[i] as string;
+      // The characters on either side, past line continuations, for the
+      // branches that look at them. Computed once: this runs per character.
+      const next = cmd[i + 1] === "\\" && OPERATOR_START.has(ch) ? after() : i + 1;
+      const prev = joinCount === 0 ? cmd[i - 1] : before(i);
 
       if (ch === "\\") {
         cur += cmd.slice(i, i + 2);
@@ -745,7 +770,7 @@ function run(text: string, shared: Shared, startScope: number): string {
         i++;
         let closed = false;
         while (i < n) {
-          i = skip(i);
+          if (cmd[i] === "\\") i = skip(i);
           if (i >= n) break;
           const c = cmd[i] as string;
           if (c === "\\") {
@@ -775,20 +800,20 @@ function run(text: string, shared: Shared, startScope: number): string {
           }
         }
         if (!closed) shared.unterminated = true;
-      } else if (ch === "$" && cmd[after()] === "'") {
-        cur += readAnsiC(after());
+      } else if (ch === "$" && cmd[next] === "'") {
+        cur += readAnsiC(next);
       } else if (
         ch === "$" &&
-        cmd[after()] === "(" &&
-        cmd[skip(after() + 1)] === "(" &&
-        isArithmetic(skip(after() + 1))
+        cmd[next] === "(" &&
+        cmd[skip(next + 1)] === "(" &&
+        isArithmetic(skip(next + 1))
       ) {
         cur += skipArithmetic();
-      } else if (ch === "$" && cmd[after()] === "(") {
-        substitute(readSubstitution(after()));
-      } else if ((ch === "<" || ch === ">") && cmd[after()] === "(") {
+      } else if (ch === "$" && cmd[next] === "(") {
+        substitute(readSubstitution(next));
+      } else if ((ch === "<" || ch === ">") && cmd[next] === "(") {
         cur += `$(PSUB${subs.length})`;
-        subs.push(readSubstitution(after()));
+        subs.push(readSubstitution(next));
       } else if (ch === "`") {
         substitute(readBacktick());
       } else if (
@@ -799,12 +824,12 @@ function run(text: string, shared: Shared, startScope: number): string {
       ) {
         // A comment runs to the end of the line.
         while (i < n && cmd[i] !== "\n" && cmd[i] !== "\r") i++;
-      } else if (ch === "<" && cmd[after()] === "<" && cmd[skip(after() + 1)] === "<") {
+      } else if (ch === "<" && cmd[next] === "<" && cmd[skip(next + 1)] === "<") {
         // A here-string, read whole so its last two `<` do not open a heredoc.
         cur += "<<<";
-        i = skip(after() + 1) + 1;
-      } else if (ch === "<" && cmd[after()] === "<" && !shiftHere()) {
-        const second = after();
+        i = skip(next + 1) + 1;
+      } else if (ch === "<" && cmd[next] === "<" && !shiftHere()) {
+        const second = next;
         const strip = cmd[skip(second + 1)] === "-";
         let j = skip(strip ? skip(second + 1) + 1 : second + 1);
         while (cmd[j] === " " || cmd[j] === "\t") j = skip(j + 1);
@@ -818,7 +843,7 @@ function run(text: string, shared: Shared, startScope: number): string {
           cur += "<<";
           i = second + 1;
         }
-      } else if (ch === "\n" || ch === "\r" || ch === " " || ch === " ") {
+      } else if (ch === "\n" || ch === "\r" || ch === "\u2028" || ch === "\u2029") {
         flush("\n");
         i += ch === "\r" && cmd[i + 1] === "\n" ? 2 : 1;
         if (heredocs.length > 0) readHeredocBodies(heredocs.splice(0));
@@ -831,24 +856,24 @@ function run(text: string, shared: Shared, startScope: number): string {
         i++;
       } else if (ch === "&") {
         // `&&` and a lone `&` separate commands; `>&`, `<&`, `&>` do not.
-        if (cmd[after()] === "&") {
+        if (cmd[next] === "&") {
           flush("&&");
-          i = after() + 1;
-        } else if (before(i) === ">" || before(i) === "<" || cmd[after()] === ">") {
+          i = next + 1;
+        } else if (prev === ">" || prev === "<" || cmd[next] === ">") {
           cur += ch;
           i++;
         } else {
           flush("&");
           i++;
         }
-      } else if (ch === "|" && cmd[after()] === "|") {
+      } else if (ch === "|" && cmd[next] === "|") {
         flush("||");
-        i = after() + 1;
-      } else if (ch === "|" && before(i) !== ">") {
+        i = next + 1;
+      } else if (ch === "|" && prev !== ">") {
         flush("|");
         i++;
       } else if (ch === "(") {
-        if ((cmd[after()] === "(" || before(i) === "=") && arith === null) arith = depth;
+        if ((cmd[next] === "(" || prev === "=") && arith === null) arith = depth;
         flush();
         depth++;
         enterScope();
@@ -866,10 +891,12 @@ function run(text: string, shared: Shared, startScope: number): string {
         }
         i++;
       } else {
-        if (ch === "{" && before(i) === "$") {
+        if (ch === "{" && prev === "$") {
           expr++;
-          if (opens(i)) braces.push(/[\s|]/.test(cmd[after()] ?? ""));
-        } else if (ch === "[" && /[\w$]/.test(before(i) ?? "")) expr++;
+          if (joinCount === 0 ? opensExpansion(cmd, i) : opens(i)) {
+            braces.push(/[\s|]/.test(cmd[next] ?? ""));
+          }
+        } else if (ch === "[" && /[\w$]/.test(prev ?? "")) expr++;
         else if ((ch === "}" || ch === "]") && expr > 0) expr--;
         if (ch === "}") braces.pop();
         cur += ch;
