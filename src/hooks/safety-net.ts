@@ -3863,10 +3863,31 @@ function analyzeSegment(
     if (i > 0) invalidateCheckoutBranches(ctx);
     const forms = stageForms(typed, ctx, seg);
     // The shell looks the first word up as an alias before a wrapper in it
-    // runs (`alias sudo='rm -rf ~;'`, then `sudo ls`).
-    const [lead, ...leadArgs] = typed.lead;
-    if (lead !== undefined && lead !== typed.typed && ctx.aliases.has(lead)) {
-      forms.push({ ...typed, word: lead.toLowerCase(), typed: lead, args: leadArgs });
+    // runs (`alias sudo='rm -rf ~;'`, then `sudo ls`). The alias replaces the
+    // wrapper, so nothing the wrapper would set (`env GH_REPO=...`, `sudo -D`)
+    // reaches its text.
+    const {
+      words: [lead, ...leadArgs],
+      env: leadEnv,
+      quoted: leadQuoted,
+    } = typed.lead;
+    if (
+      lead !== undefined &&
+      !leadQuoted &&
+      lead !== typed.typed &&
+      (ctx.aliases.has(lead) || ctx.aliases.has(ANY_ALIAS))
+    ) {
+      forms.push({
+        ...typed,
+        env: leadEnv,
+        word: lead.toLowerCase(),
+        typed: lead,
+        args: leadArgs,
+        chdirs: [],
+        viaXargs: false,
+        xargsReshapes: false,
+        resplit: false,
+      });
     }
     const dirs = dirReadings(ctx);
     for (const c of forms) {

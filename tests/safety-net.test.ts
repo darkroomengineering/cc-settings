@@ -1511,6 +1511,20 @@ describe("TS safety-net — gh writes outside the org", () => {
       expectBlock("gh issue create -t x", tmpdir(), NO_GH_REPO));
     test("api write with no repos/ path falls back to cwd remotes", () =>
       expectBlock("gh api -X PUT user/starred/vercel/next.js", outsideRepo, NO_GH_REPO));
+    // An alias on a wrapper replaces the wrapper, so a value passed to the
+    // wrapper never reaches the alias text.
+    test("alias on a wrapper ignores the wrapper's GH_REPO", () =>
+      expectBlock(
+        "alias env='gh issue comment 3 -b hi #'\nenv GH_REPO=darkroomengineering/cc-settings ls",
+        outsideRepo,
+        NO_GH_REPO,
+      ));
+    test("alias on a wrapper keeps the GH_REPO in front of it", () =>
+      expectAllow(
+        "alias env='gh issue comment 3 -b hi #'\nGH_REPO=darkroomengineering/cc-settings env ls",
+        outsideRepo,
+        NO_GH_REPO,
+      ));
     test("process GH_REPO outside the org", () =>
       expectBlock("gh issue comment 3 -b hi", orgRepo, { GH_REPO: "vercel/next.js" }));
     test("own login is not trusted when the override is empty (lookup failed → org only)", () =>
@@ -3728,10 +3742,16 @@ describe("TS safety-net — updates of main or master", () => {
       "alias sudo='rm -rf ~;'\nsudo ls",
       "alias nohup='git push --force origin main;'\nX=1 nohup ls",
       "alias env='rm -rf ~;'\nenv -i ls",
+      // An alias whose name the hook cannot read may be the wrapper.
+      "alias $(echo sudo)='rm -rf ~'\nsudo",
+      "alias $(echo nohup)='rm -rf ~'\nnohup",
     ]) {
       test(`block: ${JSON.stringify(cmd)}`, () => expectBlock(cmd, feature));
     }
     for (const cmd of [
+      // A quoted or escaped word is not looked up as an alias.
+      "alias sudo='rm -rf ~;'\n'sudo' ls",
+      "alias sudo='rm -rf ~;'\n\\sudo ls",
       // The shell does not expand an alias again inside its own text.
       "alias sudo='sudo '\nsudo ls",
       "alias sudo='sudo -E'\nsudo ls",

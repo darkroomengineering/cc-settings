@@ -727,12 +727,14 @@ function decodeAnsiC(body: string): string {
 }
 
 /** Splits a simple command into words: quotes removed, redirection operators
- *  separated and prefixed with OP. */
-export function shellWords(stage: string): string[] {
+ *  separated and prefixed with OP. `quoted`, when given, gets one entry per
+ *  word: whether a quote or a backslash was in it. */
+export function shellWords(stage: string, quoted?: boolean[]): string[] {
   const text = joinContinuations(stage);
   const words: string[] = [];
   let cur = "";
   let active = false; // a word is in progress (an empty quoted word counts)
+  let quoting = false;
   // Where in `cur` a `$` the shell expands sits, and whether a quote or a
   // backslash has come since the last character. The quotes are removed, so
   // a name they ended (`$S'ash'`, `"$S"ash`) is braced to keep it apart from
@@ -750,9 +752,13 @@ export function shellWords(stage: string): string[] {
     active = true;
   };
   const push = (): void => {
-    if (active) words.push(cur);
+    if (active) {
+      words.push(cur);
+      quoted?.push(quoting);
+    }
     cur = "";
     active = false;
+    quoting = false;
     live = -1;
     cut = false;
   };
@@ -764,17 +770,20 @@ export function shellWords(stage: string): string[] {
       break; // a comment: the rest of the line is not part of the command
     } else if (ch === "\\") {
       cut = true;
+      quoting = true;
       add(text[i + 1] ?? "");
       i++;
     } else if (ch === "$" && text[i + 1] === "'") {
       let j = i + 2;
       while (j < text.length && text[j] !== "'") j += text[j] === "\\" ? 2 : 1;
       cut = true;
+      quoting = true;
       add(decodeAnsiC(text.slice(i + 2, j)));
       i = j;
     } else if (ch === "'") {
       const end = text.indexOf("'", i + 1);
       cut = true;
+      quoting = true;
       add(text.slice(i + 1, end < 0 ? text.length : end));
       i = end < 0 ? text.length : end;
     } else if (ch === '"' || (ch === "$" && text[i + 1] === '"')) {
@@ -782,6 +791,7 @@ export function shellWords(stage: string): string[] {
       if (ch === "$") i++;
       active = true;
       cut = true;
+      quoting = true;
       i++;
       while (i < text.length && text[i] !== '"') {
         const escaped = text[i] === "\\" && /["\\$`]/.test(text[i + 1] ?? "");
@@ -801,6 +811,7 @@ export function shellWords(stage: string): string[] {
       }
       const op = text.slice(i).match(/^(?:<<<|<<-|<<|<>|<&|<|>>|>&|>\||>)/)?.[0] ?? ch;
       words.push(`${OP}${prefix}${op}`);
+      quoted?.push(false);
       i += op.length - 1;
     } else {
       add(ch, ch === "$");
@@ -832,9 +843,11 @@ export interface ParsedShellCommand {
   /** `env -S` split one word of the text into several of the command's, so a
    *  rule that reads the text does not see the command. */
   resplit: boolean;
-  /** The words from the first one the shell looks up as an alias: past
-   *  keywords and assignments, before any wrapper is removed (`sudo ls`). */
-  lead: string[];
+  /** The first word the shell looks up as an alias, past keywords and
+   *  assignments and before any wrapper is removed (`sudo ls`): the words from
+   *  it on, the assignments in front of it, and whether it was quoted or
+   *  escaped, which keeps the shell from looking it up. */
+  lead: { words: string[]; env: Record<string, string>; quoted: boolean };
 }
 
 const KEYWORDS = new Set([
@@ -908,11 +921,14 @@ export function parseShellCommand(stage: string): ParsedShellCommand {
   const reads: string[] = [];
   const heredocWords: string[] = [];
   const hereStrings: string[] = [];
-  const raw = shellWords(stage);
+  const rawQuoted: boolean[] = [];
+  const quoted: boolean[] = [];
+  const raw = shellWords(stage, rawQuoted);
   for (let i = 0; i < raw.length; i++) {
     const w = raw[i] as string;
     if (!w.startsWith(OP)) {
       words.push(w);
+      quoted.push(rawQuoted[i] ?? false);
       continue;
     }
     const op = w.slice(1).replace(/^(?:\d+|&)/, "");
@@ -937,7 +953,7 @@ export function parseShellCommand(stage: string): ParsedShellCommand {
   let reshapes = false;
   let resplit = false;
   const chdirs: string[] = [];
-  let lead: string[] | null = null;
+  let lead: ParsedShellCommand["lead"] | null = null;
   let i = 0;
   while (i < words.length) {
     const t = words[i] as string;
@@ -951,7 +967,7 @@ export function parseShellCommand(stage: string): ParsedShellCommand {
       i++;
       continue;
     }
-    lead ??= words.slice(i);
+    lead ??= { words: words.slice(i), env: { ...env }, quoted: quoted[i] ?? false };
     const wrapper = basename(t).toLowerCase();
     const valueFlags = WRAPPER_VALUE_FLAGS[wrapper];
     if (!valueFlags) break;
@@ -1008,6 +1024,6 @@ export function parseShellCommand(stage: string): ParsedShellCommand {
     xargsReshapes: reshapes,
     chdirs,
     resplit,
-    lead: lead ?? [],
+    lead: lead ?? { words: [], env: { ...env }, quoted: false },
   };
 }
