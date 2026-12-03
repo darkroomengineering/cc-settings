@@ -53,7 +53,7 @@ generated from the zod sources in `src/schemas/` — don't hand-edit it.
 - Rollback: `bun src/setup.ts --rollback` (restores newest backup)
 - Fresh install: `bash setup.sh --fresh` (reinstall as if from scratch — settings.json, prior-install state, and local approvals reset; login/history/memory untouched; recover via rollback)
 - Dry-run: `bun src/setup.ts --dry-run`
-- Tests: `bun run test` (runs `bun test --parallel`, one worker per CPU core)
+- Tests: `bun run test` (runs `bun test --parallel`, one worker per CPU core, then `bun run test:acceptance`). Tests that drive a real CLI and are timed against the machine's load go in `tests/*.acceptance.test.ts`: the parallel run skips them and `test:acceptance` runs them alone.
 - Token spend from local transcripts: `bun run tokens` (`--all`, `--days N`, `--json`). Price-weighted by billing type, split main vs subagent, with subagent requests, tokens, and cost by model; run it before and after a harness change. A Codex section counts tokens (cost n/a) from `$CODEX_HOME` rollouts under the same flags, so work routed to Codex stays visible.
 - What needs you: `bun run needs-me` (`--json`). Lists live Claude Code sessions on this machine (from `~/.claude/sessions`, with any `waiting` state), your open PRs in the current repo by check state and review, and a question the current session is waiting on. Each section prints `unavailable: <reason>` when its source fails; `gh` gets a 4 s timeout.
 - Hook firing frequency from local transcripts: `bun run hooks:report` (`--days N`, `--project`, `--json`, `--bench <file>`). Maps tool calls, prompts, turns and compactions onto the matchers in `config/40-hooks.json` and lists the Stop hook `durationMs` Claude Code records.
