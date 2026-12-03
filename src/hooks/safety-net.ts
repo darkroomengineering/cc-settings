@@ -3836,6 +3836,29 @@ function processSubstitutionOutput(inner: string): string | null {
 // feeding it, a `<( ... )` script operand, or `eval`'s joined arguments.
 const STDIN_PATHS = new Set(["/dev/stdin", "/dev/fd/0", "/proc/self/fd/0"]);
 
+// A shell's words after its options, and whether an option (`-s`, alone or in
+// a bundle such as `-xs`) makes it read its script from stdin. `--` and `-` end
+// the options; `-o` and `-O` in a bundle take the next word as their value.
+function shellOperands(args: string[]): { operands: string[]; readsStdin: boolean } {
+  let readsStdin = false;
+  let i = 0;
+  for (; i < args.length; i++) {
+    const t = args[i] as string;
+    if (t === "--" || t === "-") {
+      i++;
+      break;
+    }
+    if (!/^[-+]./.test(t)) break;
+    if (t.startsWith("--")) {
+      if (t === "--rcfile" || t === "--init-file") i++;
+      continue;
+    }
+    if (t.startsWith("-") && t.includes("s")) readsStdin = true;
+    if (/[oO]/.test(t)) i++;
+  }
+  return { operands: args.slice(i), readsStdin };
+}
+
 // The scripts a shell, `source` or `.` stage names as `<( ... )` operands, and
 // whether it reads its script from stdin; null for any other command or a `-c`.
 function scriptOperands(
@@ -3850,7 +3873,10 @@ function scriptOperands(
 
   const scripts: string[] = [];
   const files: string[] = [];
-  for (const t of positionals(c.args, source ? [] : ["-o", "-O", "+o", "+O"])) {
+  const { operands, readsStdin } = source
+    ? { operands: positionals(c.args), readsStdin: false }
+    : shellOperands(c.args);
+  for (const t of operands) {
     const sub = t.match(PROCESS_SUBSTITUTION_RE);
     const output = sub ? processSubstitutionOutput(seg.subs[Number(sub[1])] ?? "") : null;
     if (output !== null) scripts.push(output);
@@ -3858,7 +3884,7 @@ function scriptOperands(
   }
   // Without a script file argument the shell reads its script from stdin, and
   // `/dev/stdin` and its aliases name stdin as the script file.
-  const stdin = files.length === 0 || c.args.includes("-s") || STDIN_PATHS.has(files[0] as string);
+  const stdin = readsStdin || files.length === 0 || STDIN_PATHS.has(files[0] as string);
   return { scripts, stdin };
 }
 
