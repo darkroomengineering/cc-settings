@@ -73,3 +73,15 @@ describe("TS safety-net — brace expansion stays bounded in time", () => {
     });
   }
 });
+
+describe("TS safety-net — line continuations stay bounded in time", () => {
+  // The scanner steps over each backslash-newline instead of cutting it out of
+  // the text, which would copy the whole line once per continuation. At 256 KB
+  // the first takes about 130 ms locally and the copying one about 1.5 s.
+  test("many continuations, then a command to block", async () => {
+    await decide("grep KEY README.md");
+    const { decision, ms } = await decide(`${"a \\\n".repeat(64000)}x\ngit stash clear`);
+    expect(decision).toBe("block");
+    expect(ms).toBeLessThan(750);
+  });
+});

@@ -2299,6 +2299,68 @@ describe("TS safety-net — updates of main or master", () => {
       expectBlock("git stash \\\nclear"));
     test("block: a fake quoted heredoc marker in quotes does not stop line joining", () =>
       expectBlock("echo '<<\"X\"'; git stash \\\nclear\nX"));
+    // A `<<WORD` that is not a heredoc, then a real quoted heredoc whose body
+    // holds the WORD line and a line ending in a backslash: bash runs the
+    // command after the real heredoc's EOF.
+    for (const decoy of [
+      ": # <<'X'",
+      "echo '<<\"X\"'",
+      "echo \"<<'X'\"",
+      ": $(: \"<<'X'\")",
+      ": $(: <<'X'\nX\n)",
+    ]) {
+      test(`block: a decoy marker does not hide the command after a quoted heredoc: ${JSON.stringify(decoy)}`, () =>
+        expectBlock(`${decoy}\ncat <<'EOF'\nX\nfoo \\\nEOF\ngit stash clear`));
+    }
+    test("block: a decoy shift in $((1<<2)) does not hide the command after a quoted heredoc", () =>
+      expectBlock(": $((1<<2))\ncat <<'EOF'\n2\nfoo \\\nEOF\ngit stash clear"));
+    test("block: a decoy shift in $((1<<X)) does not hide the command after a quoted heredoc", () =>
+      expectBlock(": $((1<<X))\ncat <<'EOF'\nX\nfoo \\\nEOF\ngit stash clear"));
+    test("block: a backslash at the end of a comment does not join the next line", () =>
+      expectBlock("# note \\\ngit stash clear"));
+    test("block: an escaped backslash before a newline is not a line continuation", () =>
+      expectBlock("echo \\\\\ngit stash clear"));
+    test("block: an escaped backslash ends an unquoted heredoc body line", () =>
+      expectBlock("cat <<EOF\nfoo \\\\\nEOF\ngit stash clear"));
+    test("block: a backslash-newline inside the heredoc word is removed", () =>
+      expectBlock("cat <<E\\\nOF\nbody\nEOF\ngit stash clear"));
+    test("block: g\\<newline>it stash clear is git stash clear", () =>
+      expectBlock("g\\\nit stash clear"));
+    test("block: a backslash before CRLF joins words", () => expectBlock("git stash \\\r\nclear"));
+    test("block: a backslash before CRLF joins a word", () => expectBlock("g\\\r\nit stash clear"));
+    test("block: a backslash-newline inside single quotes stays text", () =>
+      expectBlock("echo 'x \\\n'; git stash clear"));
+    test("allow: a backslash-newline inside double quotes joins the quoted text", () =>
+      expectAllow('echo "git stash \\\nclear"; ls'));
+    test("allow: glob-like text in a quoted heredoc with a backslash line stays text", () =>
+      expectAllow("cat <<'EOF'\nfoo \\\necho x($HOME)\nEOF\necho ok"));
+  });
+
+  // biome-ignore lint/suspicious/noTemplateCurlyInString: a shell expansion
+  describe("operators inside ${...} are text", () => {
+    const feature = repo("fix/x");
+    for (const cmd of [
+      `echo \${x:-a;b}`,
+      `echo \${x:-a; git push origin main }`,
+      `echo \${x:-a && git push origin main }`,
+      `echo \${x:-a & git push origin main }`,
+      `echo \${x:-a; git commit --no-verify -m x }`,
+    ]) {
+      test(`allow: ${JSON.stringify(cmd)}`, () => expectAllow(cmd, feature));
+    }
+    // biome-ignore lint/suspicious/noTemplateCurlyInString: a shell expansion
+    test("ask: a push after a ${...} with a ; in it is still read", () =>
+      expectAsk(`echo \${x:-a;b}; git push origin main`, feature));
+    for (const cmd of [
+      `echo \${x:-a;b}; git stash clear`,
+      `echo \${x:-a;b} && git stash clear`,
+      `echo \${x:-$(git stash clear)}`,
+      `echo \${ git stash clear; }`,
+      `echo \${|git stash clear;}`,
+      `echo \${x:-a;b; git stash clear`,
+    ]) {
+      test(`block: ${JSON.stringify(cmd)}`, () => expectBlock(cmd));
+    }
   });
 
   describe("--force-with-lease does not mask --force", () => {
@@ -3663,6 +3725,11 @@ describe("TS safety-net — updates of main or master", () => {
       "# don't\ngit pu(s)h --force origin main",
       "cat <<EOF\nit's\nEOF\ngit pu(s)h --force origin main",
       "git \\\n(push|x) --force origin main",
+      "git (pu\\\nsh|x) --force origin main",
+      "git pu(\\\ns)h --force origin main",
+      "git pu?h(N)\\\n --force origin main",
+      "echo `git (pu\\\nsh|x) --force origin main`",
+      "cat <<EOF\n$(git (pu\\\nsh|x) --force origin main)\nEOF",
       // `in` is a keyword only after `for NAME`, `select NAME` or `case WORD`.
       "git -C in (push|x) --force origin main",
       "git {(push|x),} --force origin main",
@@ -4414,6 +4481,41 @@ describe("shared scanner and parser — arithmetic shifts and wrappers", () => {
     expect(scan.readings).toBeUndefined();
     expect(heredocs(scan)).toEqual([]);
     expect(commands(scan)).toContain("echo after");
+  });
+
+  test("a backslash-newline joins the words of one command", () => {
+    expect(commands(scanShell("echo a \\\nb"))).toEqual(["echo a b"]);
+    expect(commands(scanShell("g\\\nit stash clear"))).toEqual(["git stash clear"]);
+  });
+
+  test("a backslash-newline is removed in double quotes and kept in single quotes", () => {
+    expect(commands(scanShell('echo "a \\\nb"'))).toEqual(['echo "a b"']);
+    expect(commands(scanShell("echo 'a \\\nb'"))).toEqual(["echo 'a \\\nb'"]);
+  });
+
+  test("a quoted heredoc keeps its backslash-newline and ends at its word", () => {
+    const scan = scanShell("cat <<'EOF'\nfoo \\\nEOF\ngit stash clear");
+    expect(scan.readings).toBeUndefined();
+    expect(heredocs(scan)).toEqual([{ word: "EOF", body: "foo \\\n" }]);
+    expect(commands(scan)).toEqual(["cat <<'EOF'", "git stash clear"]);
+  });
+
+  test("the scan text joins continuations where the scan reads them", () => {
+    expect(scanShell("echo a \\\nb 'c \\\nd' # e \\\nf").text).toBe("echo a b 'c \\\nd' # e \\\nf");
+    expect(scanShell("cat <<EOF\nfoo \\\nbar\nEOF").text).toBe("cat <<EOF\nfoo bar\nEOF");
+    expect(scanShell("cat <<'EOF'\nfoo \\\nEOF").text).toBe("cat <<'EOF'\nfoo \\\nEOF");
+  });
+
+  test("an unquoted heredoc joins its backslash-newline lines", () => {
+    const scan = scanShell("cat <<EOF\nfoo \\\nEOF\ngit stash clear");
+    expect(heredocs(scan)).toEqual([{ word: "EOF", body: "foo EOF\ngit stash clear\n" }]);
+    expect(commands(scan)).toEqual(["cat <<EOF"]);
+  });
+
+  // biome-ignore lint/suspicious/noTemplateCurlyInString: a shell expansion
+  test("operators inside ${...} stay in the word", () => {
+    // biome-ignore lint/suspicious/noTemplateCurlyInString: a shell expansion
+    expect(commands(scanShell("echo ${x:-a;b} && ls"))).toEqual(["echo ${x:-a;b}", "ls"]);
   });
 
   test("a command with no such << has a single reading", () => {

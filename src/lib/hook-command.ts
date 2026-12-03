@@ -278,15 +278,16 @@ export interface ShellScan {
   scopeParents: number[];
   /** A quote or substitution never closed. */
   unterminated: boolean;
+  /** The command with each line continuation this reading removed: the text
+   *  the shell parses, as far as the scan can tell. */
+  text: string;
   /** Set when a `<<` sits where it may shift bits (`(( ))`, `$[ ]`, `${ }`,
    *  an array index or literal): the scan with every such `<<` as a heredoc, then the scan
    *  with every one as a shift. Neither is trusted alone: a shift read as a
    *  heredoc swallows the lines after it, and a heredoc read as a shift has its
    *  body scanned as commands, where a quote can swallow them too. A rule that
-   *  follows state from one command to the next reads each of them. The same
-   *  holds for a command with a quoted heredoc that has a backslash-newline
-   *  in its body (continuationReadings): one reading for each way to read it. */
-  readings?: ShellScan[];
+   *  follows state from one command to the next reads each of them. */
+  readings?: [ShellScan, ShellScan];
 }
 
 interface Heredoc {
@@ -304,6 +305,8 @@ interface Shared {
   shifts: boolean;
   /** The command holds such a `<<`. */
   ambiguous: boolean;
+  /** See ShellScan.text. */
+  text: string;
 }
 
 /** Bash deletes a backslash-newline pair before it splits words. */
@@ -311,61 +314,39 @@ function joinContinuations(text: string): string {
   return text.replace(/\\\r?\n/g, "");
 }
 
-// The text with each backslash-newline pair kept literal in the bodies of
-// heredocs whose delimiter is quoted (bash joins it everywhere else). The
-// heredocs are found by a loose scan of the text for `<<WORD`, so a `<<` in a
-// quote, a comment or an arithmetic shift can pass for one: `all` reads every
-// `<<WORD`, and without it only the quoted ones, which a shift cannot be.
-function keepQuotedHeredocLines(text: string, all: boolean): string {
-  const lines = text.split("\n");
-  const out: string[] = [];
-  let k = 0;
-  const logicalLine = (): string => {
-    let line = lines[k++] as string;
-    while (k < lines.length && /\\\r?$/.test(line)) {
-      line = line.replace(/\\\r?$/, "") + (lines[k++] as string);
-    }
-    return line;
-  };
-  while (k < lines.length) {
-    const line = logicalLine();
-    out.push(line);
-    const pending: Array<{ word: string; strip: boolean; quoted: boolean }> = [];
-    for (let at = line.indexOf("<<"); at >= 0; at = line.indexOf("<<", at + 2)) {
-      if (line[at + 2] === "<") {
-        at++;
-        continue;
-      }
-      const strip = line[at + 2] === "-";
-      let j = at + (strip ? 3 : 2);
-      while (line[j] === " " || line[j] === "\t") j++;
-      const marker = readHeredocWord(line, j);
-      if (marker === null) continue;
-      if (all || marker.quoted) pending.push({ word: marker.word, strip, quoted: marker.quoted });
-      at = marker.end - 2;
-    }
-    for (const { word, strip, quoted } of pending) {
-      while (k < lines.length) {
-        const body = quoted ? (lines[k++] as string) : logicalLine();
-        out.push(body);
-        if ((strip ? body.replace(/^\t+/, "") : body).replace(/\r$/, "") === word) break;
-      }
-    }
-  }
-  return out.join("\n");
+/** The length of the line continuation at `p` (a backslash, then a newline
+ *  or CRLF), or 0. */
+export function continuationAt(text: string, p: number): number {
+  if (text[p] !== "\\") return 0;
+  if (text[p + 1] === "\n") return 2;
+  return text[p + 1] === "\r" && text[p + 2] === "\n" ? 3 : 0;
 }
 
-/** The readings of `cmd` with its line continuations joined: the text bash
- *  reads, and a text for each guess at which heredocs have a quoted delimiter,
- *  whose bodies keep a backslash-newline literal. A guess can be wrong, so a
- *  caller reads them all. The joined text comes first. */
-export function continuationReadings(cmd: string): string[] {
-  const joined = joinContinuations(cmd);
-  // `<<` can itself be split by a backslash-newline, so look in the joined text.
-  if (joined === cmd || !joined.includes("<<")) return [joined];
-  return [
-    ...new Set([joined, keepQuotedHeredocLines(cmd, false), keepQuotedHeredocLines(cmd, true)]),
-  ];
+/** The heredoc body line that starts at `from`, without its line break, the
+ *  index past that break, and where each line continuation it removed starts.
+ *  In the body of an unquoted delimiter a backslash-newline joins two lines,
+ *  as it does outside quotes (`\\` before the newline is an escaped backslash,
+ *  not a join); a quoted delimiter keeps every line as it is. */
+export function heredocLine(
+  text: string,
+  from: number,
+  joins: boolean,
+): { line: string; next: number; joined: number[] } {
+  let line = "";
+  let p = from;
+  const joined: number[] = [];
+  for (;;) {
+    const nl = text.indexOf("\n", p);
+    const piece = text.slice(p, nl < 0 ? text.length : nl);
+    p = nl < 0 ? text.length : nl + 1;
+    const pair = joins && nl >= 0 ? /(?<!\\)(?:\\\\)*(\\\r?)$/.exec(piece)?.[1] : undefined;
+    if (pair !== undefined) {
+      joined.push(nl - pair.length);
+      line += piece.slice(0, piece.length - pair.length);
+      continue;
+    }
+    return { line: line + piece.replace(/\r$/, ""), next: p, joined };
+  }
 }
 
 /** Whether the `{` at `at` opens a `${` the shell expands: the `$` before it
@@ -385,47 +366,20 @@ function read(text: string, shifts: boolean): Shared {
     unterminated: false,
     shifts,
     ambiguous: false,
+    text,
   };
-  run(text, shared, 0);
+  shared.text = run(text, shared, 0);
   return shared;
 }
 
-function toScan({ segments, scopeParents, unterminated }: Shared): ShellScan {
-  return { segments, scopeParents, unterminated };
+function toScan({ segments, scopeParents, unterminated, text }: Shared): ShellScan {
+  return { segments, scopeParents, unterminated, text };
 }
 
 export function scanShell(cmd: string): ShellScan {
-  const [scan, ...others] = continuationReadings(cmd).map(scanJoined) as [
-    ShellScan,
-    ...ShellScan[],
-  ];
-  if (others.length === 0) return scan;
-  // The commands another reading finds that the first does not get a scope of
-  // their own, as in scanJoined.
-  const known = new Set(scan.segments.map((s) => s.clean));
-  const scopeParents = [...scan.scopeParents];
-  const segments = [...scan.segments];
-  for (const other of others) {
-    const scope = scopeParents.length;
-    scopeParents.push(0);
-    for (const seg of other.segments) {
-      if (known.has(seg.clean)) continue;
-      known.add(seg.clean);
-      segments.push({ ...seg, scope, joiner: "\n" });
-    }
-  }
-  return {
-    unterminated: scan.unterminated || others.some((o) => o.unterminated),
-    scopeParents,
-    segments,
-    readings: [...(scan.readings ?? [scan]), ...others.flatMap((o) => o.readings ?? [o])],
-  };
-}
-
-function scanJoined(text: string): ShellScan {
-  const shifted = read(text, true);
+  const shifted = read(cmd, true);
   if (!shifted.ambiguous) return toScan(shifted);
-  const heredoc = read(text, false);
+  const heredoc = read(cmd, false);
   const known = new Set(heredoc.segments.map((s) => s.clean));
   // The second reading's commands get a scope of their own, so that a
   // consumer following `cd` or assignments in scope 0 does not carry state
@@ -436,6 +390,7 @@ function scanJoined(text: string): ShellScan {
     .map((s): ShellSegment => ({ ...s, scope, joiner: "\n" }));
   return {
     unterminated: heredoc.unterminated,
+    text: heredoc.text,
     scopeParents: [...heredoc.scopeParents, 0],
     segments: [...heredoc.segments, ...extra],
     readings: [toScan(heredoc), toScan(shifted)],
@@ -445,6 +400,7 @@ function scanJoined(text: string): ShellScan {
 /** Reads the delimiter word after `<<` / `<<-` starting at `j`. Bash removes
  *  quotes and backslashes from it, as shellWords does for `heredocWords`, and
  *  any quoting at all (`'EOF'`, `"E"OF`, `E\OF`) leaves the body unexpanded.
+ *  A backslash-newline outside single quotes is removed and quotes nothing.
  *  Null when a quote in it never closes, or there is no word. */
 export function readHeredocWord(
   cmd: string,
@@ -468,6 +424,11 @@ export function readHeredocWord(
     } else if (c === '"') {
       let k = j + 1;
       while (k < n && cmd[k] !== '"') {
+        const joined = continuationAt(cmd, k);
+        if (joined > 0) {
+          k += joined;
+          continue;
+        }
         if (cmd[k] === "\\" && /["\\$`]/.test(cmd[k + 1] ?? "")) k++;
         word += cmd[k] ?? "";
         k++;
@@ -475,6 +436,8 @@ export function readHeredocWord(
       if (k >= n) return null;
       quoted = true;
       j = k + 1;
+    } else if (continuationAt(cmd, j) > 0) {
+      j += continuationAt(cmd, j);
     } else if (c === "\\") {
       word += cmd[j + 1] ?? "";
       quoted = true;
@@ -489,11 +452,71 @@ export function readHeredocWord(
   return word === "" && !quoted ? null : { word, quoted, end: j };
 }
 
-// Scans `cmd` into shared.segments, starting in scope `startScope`.
-function run(cmd: string, shared: Shared, startScope: number): void {
-  let i = 0;
+// Scans `text` into shared.segments, starting in scope `startScope`. Returns
+// `text` with the line continuations it stepped over removed.
+function run(text: string, shared: Shared, startScope: number): string {
+  // Bash removes a backslash-newline (a line continuation) where it reads it:
+  // outside single quotes, comments and quoted heredoc bodies. The scanner
+  // steps over each one it reaches and records it, and reads the characters
+  // on either side through `skip` and `back`. Removing them from `cmd` instead
+  // would copy the text once per continuation.
+  const cmd = text;
   const n = cmd.length;
+  let i = 0;
   let curScope = startScope;
+  // The line continuations stepped over, by the index just past each one, and
+  // their starts in increasing order.
+  const joins = new Map<number, number>();
+  const starts: number[] = [];
+  const join = (start: number): void => {
+    const end = start + continuationAt(cmd, start);
+    if (joins.has(end)) return;
+    joins.set(end, start);
+    starts.push(start);
+    // The scan records them in order; keep textOf's search sound if not.
+    if (start < (starts.at(-2) ?? -1)) starts.sort((a, b) => a - b);
+  };
+  // The first index from `p` on that is not a line continuation. Only for a
+  // `p` that starts a character in unquoted or double-quoted text.
+  const skip = (p: number): number => {
+    let q = p;
+    while (continuationAt(cmd, q) > 0) {
+      join(q);
+      q += continuationAt(cmd, q);
+    }
+    return q;
+  };
+  // The character before `p`, past the line continuations stepped over.
+  const back = (p: number): number => {
+    let q = p;
+    for (let start = joins.get(q); start !== undefined; start = joins.get(q)) q = start;
+    return q - 1;
+  };
+  const before = (p: number): string | undefined => cmd[back(p)];
+  // `cmd` from `from` to `to` without the line continuations stepped over.
+  const textOf = (from: number, to: number): string => {
+    let out = "";
+    let last = from;
+    let lo = 0;
+    let hi = starts.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if ((starts[mid] as number) < from) lo = mid + 1;
+      else hi = mid;
+    }
+    for (let k = lo; k < starts.length && (starts[k] as number) < to; k++) {
+      const start = starts[k] as number;
+      out += cmd.slice(last, start);
+      last = start + continuationAt(cmd, start);
+    }
+    return out + cmd.slice(last, Math.max(last, to));
+  };
+  // Whether the `{` at `p` opens a `${` (opensExpansion, past continuations).
+  const opens = (p: number): boolean => {
+    let prefix = "";
+    for (let q = back(p); cmd[q] === "$" || cmd[q] === "\\"; q = back(q)) prefix = cmd[q] + prefix;
+    return opensExpansion(`${prefix}{`, prefix.length);
+  };
 
   const enterScope = (): void => {
     shared.scopeParents.push(curScope);
@@ -503,15 +526,14 @@ function run(cmd: string, shared: Shared, startScope: number): void {
     curScope = shared.scopeParents[curScope] as number;
   };
 
-  // Reads a `$(...)` / `<(...)` starting at its first character; returns the
-  // raw inner text.
-  function readSubstitution(): string {
-    i += 2;
+  // Reads a `$(...)` / `<(...)` whose `(` is at `open`; returns the inner text.
+  function readSubstitution(open: number): string {
+    i = open + 1;
     const start = i;
     enterScope();
     const end = scan(true);
     leaveScope();
-    return cmd.slice(start, end);
+    return textOf(start, end);
   }
 
   // Reads a backtick substitution starting at the opening backtick.
@@ -528,14 +550,14 @@ function run(cmd: string, shared: Shared, startScope: number): void {
     return inner;
   }
 
-  // Whether the `$((` at `i` is arithmetic. Bash and zsh read it as a command
-  // substitution holding a subshell when the `)` that closes the inner `(` is
-  // not the `))` (`$((x) ; git stash clear)` runs the second command). Quoted
-  // parentheses are not delimiters, and an unbalanced one reads as a command so
-  // its contents still reach the rules.
-  function isArithmetic(): boolean {
+  // Whether the `$((` whose second `(` is at `from` is arithmetic. Bash and zsh
+  // read it as a command substitution holding a subshell when the `)` that
+  // closes the inner `(` is not the `))` (`$((x) ; git stash clear)` runs the
+  // second command). Quoted parentheses are not delimiters, and an unbalanced
+  // one reads as a command so its contents still reach the rules.
+  function isArithmetic(from: number): boolean {
     let depth = 0;
-    for (let j = i + 2; j < n; j++) {
+    for (let j = from; j < n; j++) {
       const c = cmd[j];
       if (c === "\\") j++;
       else if (c === "'") {
@@ -545,6 +567,8 @@ function run(cmd: string, shared: Shared, startScope: number): void {
         j++;
         while (j < n && cmd[j] !== '"') j += cmd[j] === "\\" ? 2 : 1;
       } else if (c === "(") depth++;
+      // Not `skip(j + 1)`: `j` may sit in a heredoc body, where a
+      // backslash-newline is text. `)\<newline>)` reads as a command.
       else if (c === ")" && --depth === 0) return cmd[j + 1] === ")";
     }
     return false;
@@ -565,10 +589,10 @@ function run(cmd: string, shared: Shared, startScope: number): void {
     return cmd.slice(start, i);
   }
 
-  // `$'...'`: backslash escapes can include `\'`.
-  function readAnsiC(): string {
+  // `$'...'` whose quote is at `quote`: backslash escapes can include `\'`.
+  function readAnsiC(quote: number): string {
     const start = i;
-    i += 2;
+    i = quote + 1;
     while (i < n && cmd[i] !== "'") i += cmd[i] === "\\" ? 2 : 1;
     if (i >= n) shared.unterminated = true;
     i = Math.min(i + 1, n);
@@ -588,10 +612,9 @@ function run(cmd: string, shared: Shared, startScope: number): void {
     for (const { word, strip, expand, owner } of pending) {
       let body = "";
       while (i < n) {
-        let end = cmd.indexOf("\n", i);
-        if (end < 0) end = n;
-        const line = cmd.slice(i, end).replace(/\r$/, "");
-        i = Math.min(end + 1, n);
+        const { line, next, joined } = heredocLine(cmd, i, expand);
+        for (const start of joined) join(start);
+        i = next;
         if ((strip ? line.replace(/^\t+/, "") : line) === word) break;
         body += `${line}\n`;
       }
@@ -615,9 +638,11 @@ function run(cmd: string, shared: Shared, startScope: number): void {
     // the command both ways.
     let arith: number | null = null;
     let expr = 0;
-    // Open `${`: a `#` inside is text, never a comment, as long as a `}` can
-    // still close it (bash rejects a `${` that never closes).
-    let braces = 0;
+    // Open `${`, innermost last: a `#` inside is text, never a comment, as
+    // long as a `}` can still close it (bash rejects a `${` that never closes).
+    // `true` marks bash 5.3's `${ cmd; }` and `${|cmd;}`, which hold commands.
+    const braces: boolean[] = [];
+    const inWordBraces = (): boolean => braces.at(-1) === false && cmd.includes("}", i);
     const shiftHere = (): boolean => {
       if (arith === null && expr === 0) return false;
       shared.ambiguous = true;
@@ -626,6 +651,9 @@ function run(cmd: string, shared: Shared, startScope: number): void {
     // Index just past the last backslash escape: `\ ` is part of a word, so a
     // `#` right after it does not start a comment.
     let escapedUntil = -1;
+    // The index of the character after `i`, past line continuations. Only where
+    // the character at `i` is unquoted or double-quoted text, not a backslash.
+    const after = (): number => skip(i + 1);
     const heredocs: Heredoc[] = [];
     // `$(which git) push`: a lookup in command position names the command.
     const substitute = (inner: string): void => {
@@ -653,6 +681,10 @@ function run(cmd: string, shared: Shared, startScope: number): void {
     };
 
     while (i < n) {
+      const from = i;
+      i = skip(i);
+      if (escapedUntil === from) escapedUntil = i;
+      if (i >= n) break;
       const ch = cmd[i] as string;
 
       if (ch === "\\") {
@@ -674,6 +706,8 @@ function run(cmd: string, shared: Shared, startScope: number): void {
         i++;
         let closed = false;
         while (i < n) {
+          i = skip(i);
+          if (i >= n) break;
           const c = cmd[i] as string;
           if (c === "\\") {
             cur += cmd.slice(i, i + 2);
@@ -683,11 +717,16 @@ function run(cmd: string, shared: Shared, startScope: number): void {
             i++;
             closed = true;
             break;
-          } else if (c === "$" && cmd[i + 1] === "(" && cmd[i + 2] === "(" && isArithmetic()) {
+          } else if (
+            c === "$" &&
+            cmd[after()] === "(" &&
+            cmd[skip(after() + 1)] === "(" &&
+            isArithmetic(skip(after() + 1))
+          ) {
             cur += skipArithmetic();
-          } else if (c === "$" && cmd[i + 1] === "(") {
+          } else if (c === "$" && cmd[after()] === "(") {
             cur += SUBSTITUTION;
-            subs.push(readSubstitution());
+            subs.push(readSubstitution(after()));
           } else if (c === "`") {
             cur += SUBSTITUTION;
             subs.push(readBacktick());
@@ -697,69 +736,79 @@ function run(cmd: string, shared: Shared, startScope: number): void {
           }
         }
         if (!closed) shared.unterminated = true;
-      } else if (ch === "$" && cmd[i + 1] === "'") {
-        cur += readAnsiC();
-      } else if (ch === "$" && cmd[i + 1] === "(" && cmd[i + 2] === "(" && isArithmetic()) {
+      } else if (ch === "$" && cmd[after()] === "'") {
+        cur += readAnsiC(after());
+      } else if (
+        ch === "$" &&
+        cmd[after()] === "(" &&
+        cmd[skip(after() + 1)] === "(" &&
+        isArithmetic(skip(after() + 1))
+      ) {
         cur += skipArithmetic();
-      } else if (ch === "$" && cmd[i + 1] === "(") {
-        substitute(readSubstitution());
-      } else if ((ch === "<" || ch === ">") && cmd[i + 1] === "(") {
+      } else if (ch === "$" && cmd[after()] === "(") {
+        substitute(readSubstitution(after()));
+      } else if ((ch === "<" || ch === ">") && cmd[after()] === "(") {
         cur += `$(PSUB${subs.length})`;
-        subs.push(readSubstitution());
+        subs.push(readSubstitution(after()));
       } else if (ch === "`") {
         substitute(readBacktick());
       } else if (
         ch === "#" &&
         escapedUntil !== i &&
-        !(braces > 0 && cmd.includes("}", i)) &&
+        !(braces.length > 0 && cmd.includes("}", i)) &&
         (cur === "" || /\s$/.test(cur))
       ) {
         // A comment runs to the end of the line.
         while (i < n && cmd[i] !== "\n" && cmd[i] !== "\r") i++;
-      } else if (ch === "<" && cmd[i + 1] === "<" && cmd[i + 2] === "<") {
+      } else if (ch === "<" && cmd[after()] === "<" && cmd[skip(after() + 1)] === "<") {
         // A here-string, read whole so its last two `<` do not open a heredoc.
         cur += "<<<";
-        i += 3;
-      } else if (ch === "<" && cmd[i + 1] === "<" && !shiftHere()) {
-        const strip = cmd[i + 2] === "-";
-        let j = i + (strip ? 3 : 2);
-        while (cmd[j] === " " || cmd[j] === "\t") j++;
+        i = skip(after() + 1) + 1;
+      } else if (ch === "<" && cmd[after()] === "<" && !shiftHere()) {
+        const second = after();
+        const strip = cmd[skip(second + 1)] === "-";
+        let j = skip(strip ? skip(second + 1) + 1 : second + 1);
+        while (cmd[j] === " " || cmd[j] === "\t") j = skip(j + 1);
         const marker = readHeredocWord(cmd, j);
         if (marker) {
           heredocs.push({ word: marker.word, strip, expand: !marker.quoted });
-          cur += cmd.slice(i, marker.end);
+          cur += textOf(i, marker.end);
           i = marker.end;
         } else {
           cur += "<<";
-          i += 2;
+          i = second + 1;
         }
-      } else if (ch === "\n" || ch === "\r" || ch === "\u2028" || ch === "\u2029") {
+      } else if (ch === "\n" || ch === "\r" || ch === " " || ch === " ") {
         flush("\n");
         i += ch === "\r" && cmd[i + 1] === "\n" ? 2 : 1;
         if (heredocs.length > 0) readHeredocBodies(heredocs.splice(0));
+      } else if ((ch === ";" || ch === "&" || ch === "|") && inWordBraces()) {
+        // `${x:-a;b}`: inside a `${` an operator is part of the word.
+        cur += ch;
+        i++;
       } else if (ch === ";") {
         flush(";");
         i++;
       } else if (ch === "&") {
         // `&&` and a lone `&` separate commands; `>&`, `<&`, `&>` do not.
-        if (cmd[i + 1] === "&") {
+        if (cmd[after()] === "&") {
           flush("&&");
-          i += 2;
-        } else if (cmd[i - 1] === ">" || cmd[i - 1] === "<" || cmd[i + 1] === ">") {
+          i = after() + 1;
+        } else if (before(i) === ">" || before(i) === "<" || cmd[after()] === ">") {
           cur += ch;
           i++;
         } else {
           flush("&");
           i++;
         }
-      } else if (ch === "|" && cmd[i + 1] === "|") {
+      } else if (ch === "|" && cmd[after()] === "|") {
         flush("||");
-        i += 2;
-      } else if (ch === "|" && cmd[i - 1] !== ">") {
+        i = after() + 1;
+      } else if (ch === "|" && before(i) !== ">") {
         flush("|");
         i++;
       } else if (ch === "(") {
-        if ((cmd[i + 1] === "(" || cmd[i - 1] === "=") && arith === null) arith = depth;
+        if ((cmd[after()] === "(" || before(i) === "=") && arith === null) arith = depth;
         flush();
         depth++;
         enterScope();
@@ -777,12 +826,12 @@ function run(cmd: string, shared: Shared, startScope: number): void {
         }
         i++;
       } else {
-        if (ch === "{" && cmd[i - 1] === "$") {
+        if (ch === "{" && before(i) === "$") {
           expr++;
-          if (opensExpansion(cmd, i)) braces++;
-        } else if (ch === "[" && /[\w$]/.test(cmd[i - 1] ?? "")) expr++;
+          if (opens(i)) braces.push(/[\s|]/.test(cmd[after()] ?? ""));
+        } else if (ch === "[" && /[\w$]/.test(before(i) ?? "")) expr++;
         else if ((ch === "}" || ch === "]") && expr > 0) expr--;
-        if (ch === "}" && braces > 0) braces--;
+        if (ch === "}") braces.pop();
         cur += ch;
         i++;
       }
@@ -794,6 +843,7 @@ function run(cmd: string, shared: Shared, startScope: number): void {
   }
 
   scan(false);
+  return textOf(0, n);
 }
 
 /** Splits one segment on unquoted `|`. */

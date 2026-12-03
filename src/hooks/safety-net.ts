@@ -30,7 +30,8 @@ import { appendFile, mkdir } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, posix, relative, resolve, sep } from "node:path";
 import {
-  continuationReadings,
+  continuationAt,
+  heredocLine,
   opensExpansion,
   type ParsedShellCommand,
   PROCESS_SUBSTITUTION_RE,
@@ -4050,7 +4051,7 @@ function invalidateCheckoutBranches(ctx: ShellCtx): void {
 
 function analyzeShell(cmd: string, depth: number, inherited: ShellCtx): void {
   const scan = scanShell(cmd);
-  const globbed = zshGroupReadings(cmd, scan.readings !== undefined);
+  const globbed = zshGroupReadings(scan);
   // `repo` and `opaque` are shared by every scope of a line, so each group
   // reading starts from a copy of them taken before the line was read.
   const start = globbed.length > 0 ? forkCtx(inherited) : inherited;
@@ -4178,16 +4179,18 @@ const GROUP_BODY_RE = /[\s;&<>]/;
 // as its text. Empty when the line holds no such group. Past
 // MAX_ADDED_READINGS combinations the rest are not read and the command asks.
 // A group holding whitespace or an operator is not read (see groupSpan), and
-// neither is `$(`, `<(`, `=(` or `()`. `ambiguous`: the line holds a `<<` that
-// may be a shift (ShellScan.readings), so it is read with heredocs and without.
-function zshGroupReadings(cmd: string, ambiguous: boolean): string[] {
-  const readingsOf = (joined: string): string[] => {
-    const withHeredocs = groupReadingsOf(joined, true);
+// neither is `$(`, `<(`, `=(` or `()`. The line is read as each scan reading
+// joined its line continuations (ShellScan.text). When the line holds a `<<`
+// that may be a shift (ShellScan.readings), it is read with heredocs and without.
+function zshGroupReadings(scan: ShellScan): string[] {
+  const ambiguous = scan.readings !== undefined;
+  const readingsOf = (text: string): string[] => {
+    const withHeredocs = groupReadingsOf(text, true);
     // A heredoc whose delimiter line never comes may be one the hook misread.
     if (!ambiguous && !withHeredocs.unclosed) return withHeredocs.readings;
-    return [...withHeredocs.readings, ...groupReadingsOf(joined, false).readings];
+    return [...withHeredocs.readings, ...groupReadingsOf(text, false).readings];
   };
-  return [...new Set(continuationReadings(cmd).flatMap(readingsOf))];
+  return [...new Set((scan.readings ?? [scan]).flatMap((reading) => readingsOf(reading.text)))];
 }
 
 // The words read so far of the command a `(` sits in.
@@ -4234,6 +4237,9 @@ function groupReadingsOf(
   const pieces: Array<string | string[]> = [];
   let text = "";
   let spanEnd = -1;
+  // The index past the last line continuation, and the character before it.
+  let joinEnd = -1;
+  let joinGlued: string | undefined;
   let unclosed = false;
   let braces = 0; // open `${`: a `#` inside is text, not a comment
   let at: GroupWords = { word: "", count: 0, first: "", last: "", cond: false };
@@ -4285,7 +4291,7 @@ function groupReadingsOf(
   // Whether the `(` at `i` sits in or after an argument word.
   const argumentGroup = (): boolean => {
     if (spanEnd === i) return true;
-    const glued = cmd[i - 1];
+    const glued = joinEnd === i ? joinGlued : cmd[i - 1];
     if (glued === undefined) return false;
     if (at.word !== "") {
       // `{ (` and `{(` open a subshell in a group; `x {(a|b),}` is a list.
@@ -4317,8 +4323,11 @@ function groupReadingsOf(
       const limit = textEnd >= 0 ? textEnd : cmd.length;
       let j = i + 1;
       while (j < limit && cmd[j] !== "`") j += cmd[j] === "\\" ? 2 : 1;
+      // The scan joins the line continuations of a backtick on its own.
       const inner =
-        j < limit ? groupReadingsOf(cmd.slice(i + 1, j).replace(/\\`/g, "`"), heredocs) : null;
+        j < limit
+          ? groupReadingsOf(scanShell(cmd.slice(i + 1, j).replace(/\\`/g, "`")).text, heredocs)
+          : null;
       unclosed ||= inner?.unclosed ?? false;
       if (inner === null) {
         // A backtick that never closes is read as a character.
@@ -4334,6 +4343,13 @@ function groupReadingsOf(
         at.word += "``";
         i = j + 1;
       }
+    } else if (continuationAt(cmd, i) > 0) {
+      // A line continuation the scan left in (inside a backtick): the scan of
+      // each reading removes it, so the character before it is the one a `(`
+      // after it is glued to.
+      if (joinEnd !== i) joinGlued = cmd[i - 1];
+      copy(i + continuationAt(cmd, i));
+      joinEnd = i;
     } else if (ch === "\\") {
       at.word += copy(i + 2);
     } else if (ch === "'" || ch === '"' || (ch === "$" && cmd[i + 1] === "'")) {
@@ -4387,11 +4403,9 @@ function groupReadingsOf(
         let closed = false;
         let end = p;
         while (p < cmd.length && !closed) {
-          const nl = cmd.indexOf("\n", p);
-          const stop = nl < 0 ? cmd.length : nl + 1;
-          const line = cmd.slice(p, stop).replace(/\r?\n$/, "");
+          const { line, next } = heredocLine(cmd, p, doc.expand);
           end = p;
-          p = stop;
+          p = next;
           closed = (doc.strip ? line.replace(/^\t+/, "") : line) === doc.word;
         }
         unclosed ||= !closed;
