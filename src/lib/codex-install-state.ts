@@ -118,8 +118,13 @@ export interface CodexSentinel {
   managed_rule_hash?: string;
   managed_source_hashes?: Record<string, string>;
   managed_instructions_hash?: string;
+  /** MCP servers this install registered in config.toml; absent when it registered none. */
+  managed_mcp_servers?: string[];
   runtime_manifest_version: number;
 }
+
+export const BROWSEE_MCP_SERVER = "browsee";
+const MANAGED_MCP_SERVER_NAMES = new Set([BROWSEE_MCP_SERVER]);
 
 export interface BackupManifest {
   createdAt: string;
@@ -408,6 +413,21 @@ function validatedAgentHashes(
   return hashes;
 }
 
+function validatedMcpServers(value: unknown, source: string): string[] | undefined {
+  if (value === undefined) return undefined;
+  const names = stringArray(value);
+  if (
+    !Array.isArray(value) ||
+    names.length === 0 ||
+    names.length !== value.length ||
+    new Set(names).size !== names.length ||
+    names.some((name) => !MANAGED_MCP_SERVER_NAMES.has(name))
+  ) {
+    throw new Error(`Invalid managed MCP servers in ${source}`);
+  }
+  return names;
+}
+
 export async function readSentinel(path: string): Promise<CodexSentinel | null> {
   try {
     const value: unknown = JSON.parse(await readFile(path, "utf8"));
@@ -458,6 +478,10 @@ export async function readSentinel(path: string): Promise<CodexSentinel | null> 
         sourceHashes[relativePath] = hash;
       }
     }
+    const managedMcpServers = validatedMcpServers(value.managed_mcp_servers, path);
+    if (managedMcpServers && value.profile === "light") {
+      throw new Error(`Light Codex sentinel claims managed MCP servers in ${path}`);
+    }
     return {
       version: value.version,
       installed_at: value.installed_at,
@@ -471,6 +495,7 @@ export async function readSentinel(path: string): Promise<CodexSentinel | null> 
       ...(typeof managedInstructionsHash === "string"
         ? { managed_instructions_hash: managedInstructionsHash }
         : {}),
+      ...(managedMcpServers ? { managed_mcp_servers: managedMcpServers } : {}),
     };
   } catch (cause) {
     if ((cause as NodeJS.ErrnoException).code === "ENOENT") return null;
@@ -639,6 +664,72 @@ export async function runCommand(
   return { exitCode, stdout, stderr };
 }
 
+const BROWSEE_HELPER = join("browsee.app", "Contents", "Helpers", "browsee-mcp");
+
+/** Where Browsee ships its MCP helper, system Applications first. Under tests only
+ *  the home-dir copy counts, so a Browsee install on the test machine stays out of fixtures. */
+export function browseeHelperCandidates(homeDir: string): string[] {
+  const roots = process.env.NODE_ENV === "test" ? [] : ["/Applications"];
+  return [...roots, join(homeDir, "Applications")].map((root) => join(root, BROWSEE_HELPER));
+}
+
+export function browseeHelperPath(homeDir: string): string | null {
+  return browseeHelperCandidates(homeDir).find((path) => existsSync(path)) ?? null;
+}
+
+/** The live `browsee` MCP entry, or null when Codex has none. `codex mcp add`
+ *  silently replaces an entry, so callers must check this before adding. */
+export async function readBrowseeMcpEntry(
+  paths: CodexInstallPaths,
+): Promise<{ command: string | null } | null> {
+  const command = ["codex", "mcp", "get", BROWSEE_MCP_SERVER, "--json"];
+  const result = await runCommand(command, paths.codexHome);
+  const detail = (result.stderr || result.stdout).trim();
+  if (result.exitCode !== 0) {
+    if (detail.includes(`No MCP server named '${BROWSEE_MCP_SERVER}' found`)) return null;
+    throw new Error(`Codex MCP state query failed (${command.join(" ")}): ${detail}`);
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(result.stdout);
+  } catch {
+    throw new Error(`Invalid Codex MCP response (${command.join(" ")}): ${detail}`);
+  }
+  const transport = isPlainObject(parsed) ? parsed.transport : null;
+  const helper = isPlainObject(transport) ? transport.command : null;
+  return { command: typeof helper === "string" ? helper : null };
+}
+
+async function runMcpCommand(paths: CodexInstallPaths, command: string[]): Promise<void> {
+  const result = await runCommand(command, paths.codexHome);
+  if (result.exitCode !== 0) {
+    throw new Error(
+      `Codex MCP command failed (${command.join(" ")}): ${(result.stderr || result.stdout).trim()}`,
+    );
+  }
+}
+
+export async function addBrowseeMcp(paths: CodexInstallPaths, helper: string): Promise<void> {
+  await runMcpCommand(paths, ["codex", "mcp", "add", BROWSEE_MCP_SERVER, "--", helper]);
+  if ((await readBrowseeMcpEntry(paths))?.command !== helper) {
+    throw new Error("Codex MCP add reported success without registering the Browsee helper");
+  }
+}
+
+export function isBrowseeHelperCommand(command: string | null, homeDir: string): boolean {
+  return command !== null && browseeHelperCandidates(homeDir).includes(command);
+}
+
+/** Remove the `browsee` entry unless it was repointed away from a Browsee helper,
+ *  which makes it the user's. Returns whether config.toml was written. */
+export async function removeManagedBrowseeMcp(paths: CodexInstallPaths): Promise<boolean> {
+  if (isCodexCliSkippedForTests()) return false;
+  const live = await readBrowseeMcpEntry(paths);
+  if (!live || !isBrowseeHelperCommand(live.command, paths.homeDir)) return false;
+  await runMcpCommand(paths, ["codex", "mcp", "remove", BROWSEE_MCP_SERVER]);
+  return true;
+}
+
 export async function assertCodexSentinelUnchanged(
   paths: CodexInstallPaths,
   expected: CodexSentinel | null,
@@ -686,14 +777,17 @@ export async function captureCodexExplicitState(
   return { globalInstructions, config };
 }
 
-export async function refreshOperationOwnedInstructions(
+export type CodexExplicitStateFile = keyof CodexExplicitStateSnapshot;
+
+/** Record a write this operation made to AGENTS.md or config.toml, so failure
+ *  compensation restores the backup instead of re-applying it as a user edit. */
+export async function refreshOperationOwnedState(
   paths: CodexInstallPaths,
   snapshot: CodexExplicitStateSnapshot,
+  file: CodexExplicitStateFile,
 ): Promise<CodexExplicitStateSnapshot> {
-  return {
-    ...snapshot,
-    globalInstructions: await captureCodexExplicitFileState(paths.globalInstructionsPath),
-  };
+  const path = file === "config" ? paths.configPath : paths.globalInstructionsPath;
+  return { ...snapshot, [file]: await captureCodexExplicitFileState(path) };
 }
 
 export async function assertCodexExplicitStateUnchanged(

@@ -6,8 +6,10 @@ import {
   assertManagedAgentBoundaries,
   type BackupManifest,
   type BackupPluginState,
+  BROWSEE_MCP_SERVER,
   backupRelativePath,
   type CodexExplicitStateDrift,
+  type CodexExplicitStateFile,
   type CodexInstallPaths,
   type CodexPluginState,
   type CodexSentinel,
@@ -22,6 +24,7 @@ import {
   readSentinel,
   regularFileHash,
   removeFileWithHash,
+  removeManagedBrowseeMcp,
   restoreCodexExplicitStateDrift,
   SHA256,
   SHARED_BACKUP_ID,
@@ -804,7 +807,7 @@ export function exactCompensationBackup(paths: CodexInstallPaths, backupName: st
 export async function removeCurrentManagedCodexState(
   paths: CodexInstallPaths,
   sentinel: CodexSentinel,
-  explicitStateChanged?: () => Promise<void>,
+  explicitStateChanged?: (file: CodexExplicitStateFile) => Promise<void>,
 ): Promise<void> {
   await assertPreviousManagedContentUnmodified(paths, sentinel, true);
   const pluginState = await readCodexPluginState(paths);
@@ -816,6 +819,12 @@ export async function removeCurrentManagedCodexState(
   if (sentinel.profile === "full") await assertManagedHooksMergeable(paths);
   if (sentinel.profile === "full") {
     await removePlugin(paths, true);
+  }
+  if (
+    sentinel.managed_mcp_servers?.includes(BROWSEE_MCP_SERVER) &&
+    (await removeManagedBrowseeMcp(paths))
+  ) {
+    await explicitStateChanged?.("config");
   }
   await removeAgentFiles(paths, sentinel.managed_agents, sentinel.managed_agent_hashes);
   if (sentinel.profile === "full") {
@@ -832,6 +841,6 @@ export async function removeCurrentManagedCodexState(
     const updated = removeInstructions(existing);
     if (updated.length === 0) await rm(paths.globalInstructionsPath, { force: true });
     else await writeFile(paths.globalInstructionsPath, updated);
-    await explicitStateChanged?.();
+    await explicitStateChanged?.("globalInstructions");
   }
 }

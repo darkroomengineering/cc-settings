@@ -172,6 +172,33 @@ async function sharedBackupIds(home: string): Promise<{ claude: string[]; codex:
   return { claude, codex };
 }
 
+// `codex mcp` keeps its state in config.toml, as the real CLI does: `add` appends a
+// `[mcp_servers.browsee]` table and `remove` deletes it, leaving the rest of the
+// file byte-identical.
+const FAKE_MCP_BRANCH = String.raw`if [ "$1" = "mcp" ]; then
+  cfg="$CODEX_HOME/config.toml"
+  header='[mcp_servers.browsee]'
+  case "$2" in
+    get) if [ -f "$cfg" ] && grep -qxF "$header" "$cfg"; then cmd=$(awk -v h="$header" 'found{sub(/^command = "/,"");sub(/"$/,"");print;exit} $0==h{found=1}' "$cfg"); printf '{"name":"browsee","enabled":true,"transport":{"type":"stdio","command":"%s","args":[]}}\n' "$(esc "$cmd")"; exit 0; fi; echo "Error: No MCP server named 'browsee' found." >&2; exit 1;;
+    add) mkdir -p "$CODEX_HOME"; printf '%s\ncommand = "%s"\n' "$header" "$5" >> "$cfg"; exit 0;;
+    remove) if [ -f "$cfg" ]; then awk -v h="$header" 'skip{skip=0;next} $0==h{skip=1;next} {print}' "$cfg" > "$cfg.fake-tmp"; cat "$cfg.fake-tmp" > "$cfg"; rm -f "$cfg.fake-tmp"; fi; exit 0;;
+  esac
+  exit 1
+fi
+`;
+
+function browseeHelper(home: string): string {
+  return join(home, "Applications", "browsee.app", "Contents", "Helpers", "browsee-mcp");
+}
+
+async function installBrowseeHelper(home: string): Promise<string> {
+  const helper = browseeHelper(home);
+  await mkdir(dirname(helper), { recursive: true });
+  await writeFile(helper, "#!/bin/sh\nexit 0\n");
+  await chmod(helper, 0o755);
+  return helper;
+}
+
 async function createStatefulCodex(home: string): Promise<{
   bin: string;
   plugin: string;
@@ -188,8 +215,10 @@ async function createStatefulCodex(home: string): Promise<{
   const executable = join(bin, "codex");
   await writeFile(
     executable,
-    // biome-ignore lint/suspicious/noTemplateCurlyInString: "${4:-$managed}" is POSIX parameter expansion inside a shell-script fixture, not a JS template placeholder
-    '#!/bin/sh\nplugin="$HOME/.fake-plugin-installed"\ndisabled="$HOME/.fake-plugin-disabled"\nmarket="$HOME/.fake-marketplace-installed"\nmanaged="$CODEX_HOME/darkroom/source"\ncalls="$HOME/.fake-codex-calls"\nesc() { printf \'%s\' "$1" | sed \'s/\\\\/\\\\\\\\/g\'; }\nprintf \'%s\\n\' "$*" >> "$calls"\nif [ "$FAKE_CROSS_SECOND" = "1" ] && [ ! -e "$HOME/.crossed-second" ]; then date +%s > "$HOME/.codex-start-second"; sleep 1.1; date +%s > "$HOME/.codex-end-second"; touch "$HOME/.crossed-second"; fi\ncase "$2:$3" in\n  list:*) if [ -e "$plugin" ]; then if [ -e "$disabled" ]; then enabled=false; else enabled=true; fi; source=$(esc "$(cat "$plugin")"); printf \'{"installed":[{"pluginId":"darkroom@cc-settings","installed":true,"enabled":%s,"source":{"source":"local","path":"%s"},"marketplaceSource":{"sourceType":"local","source":"%s"}}]}\\n\' "$enabled" "$source" "$source"; else printf \'{"installed":[]}\\n\'; fi; exit 0;;\n  marketplace:list) if [ -e "$market" ]; then root=$(esc "$(cat "$market")"); printf \'{"marketplaces":[{"name":"cc-settings","root":"%s","marketplaceSource":{"sourceType":"local","source":"%s"}}]}\\n\' "$root" "$root"; else printf \'{"marketplaces":[]}\\n\'; fi; exit 0;;\n  marketplace:add) printf \'%s\n\' "${4:-$managed}" > "$market"; exit 0;;\n  marketplace:remove) cp "$market" "$market.stash" 2>/dev/null; rm -f "$market"; exit 0;;\n  add:*) if [ -e "$market" ]; then cat "$market" > "$plugin"; else printf \'%s\n\' "$managed" > "$plugin"; fi; rm -f "$disabled"; exit 0;;\n  remove:*) rm -f "$plugin" "$disabled"; exit 0;;\n  enable:*) if [ ! -e "$plugin" ]; then if [ -e "$market" ]; then cat "$market" > "$plugin"; else printf \'%s\n\' "$managed" > "$plugin"; fi; fi; rm -f "$disabled"; exit 0;;\n  disable:*) touch "$disabled"; exit 0;;\nesac\nexit 0\n',
+    '#!/bin/sh\nplugin="$HOME/.fake-plugin-installed"\ndisabled="$HOME/.fake-plugin-disabled"\nmarket="$HOME/.fake-marketplace-installed"\nmanaged="$CODEX_HOME/darkroom/source"\ncalls="$HOME/.fake-codex-calls"\nesc() { printf \'%s\' "$1" | sed \'s/\\\\/\\\\\\\\/g\'; }\nprintf \'%s\\n\' "$*" >> "$calls"\nif [ "$FAKE_CROSS_SECOND" = "1" ] && [ ! -e "$HOME/.crossed-second" ]; then date +%s > "$HOME/.codex-start-second"; sleep 1.1; date +%s > "$HOME/.codex-end-second"; touch "$HOME/.crossed-second"; fi\n' +
+      FAKE_MCP_BRANCH +
+      // biome-ignore lint/suspicious/noTemplateCurlyInString: "${4:-$managed}" is POSIX parameter expansion inside a shell-script fixture, not a JS template placeholder
+      'case "$2:$3" in\n  list:*) if [ -e "$plugin" ]; then if [ -e "$disabled" ]; then enabled=false; else enabled=true; fi; source=$(esc "$(cat "$plugin")"); printf \'{"installed":[{"pluginId":"darkroom@cc-settings","installed":true,"enabled":%s,"source":{"source":"local","path":"%s"},"marketplaceSource":{"sourceType":"local","source":"%s"}}]}\\n\' "$enabled" "$source" "$source"; else printf \'{"installed":[]}\\n\'; fi; exit 0;;\n  marketplace:list) if [ -e "$market" ]; then root=$(esc "$(cat "$market")"); printf \'{"marketplaces":[{"name":"cc-settings","root":"%s","marketplaceSource":{"sourceType":"local","source":"%s"}}]}\\n\' "$root" "$root"; else printf \'{"marketplaces":[]}\\n\'; fi; exit 0;;\n  marketplace:add) printf \'%s\n\' "${4:-$managed}" > "$market"; exit 0;;\n  marketplace:remove) cp "$market" "$market.stash" 2>/dev/null; rm -f "$market"; exit 0;;\n  add:*) if [ -e "$market" ]; then cat "$market" > "$plugin"; else printf \'%s\n\' "$managed" > "$plugin"; fi; rm -f "$disabled"; exit 0;;\n  remove:*) rm -f "$plugin" "$disabled"; exit 0;;\n  enable:*) if [ ! -e "$plugin" ]; then if [ -e "$market" ]; then cat "$market" > "$plugin"; else printf \'%s\n\' "$managed" > "$plugin"; fi; fi; rm -f "$disabled"; exit 0;;\n  disable:*) touch "$disabled"; exit 0;;\nesac\nexit 0\n',
   );
   await chmod(executable, 0o755);
   return { bin, plugin, disabled, marketplace, calls };
@@ -5013,4 +5042,194 @@ describe.skipIf(process.platform === "win32")("codexCliAvailable — shim detect
       await rm(emptyDir, { recursive: true, force: true });
     }
   });
+});
+
+describe("Codex Browsee MCP registration", () => {
+  const BROWSEE_TABLE = "[mcp_servers.browsee]";
+
+  async function readConfig(codexHome: string): Promise<string | null> {
+    return await readFile(join(codexHome, "config.toml"), "utf8").catch(() => null);
+  }
+
+  async function sentinelMcpServers(codexHome: string): Promise<unknown> {
+    const sentinel = JSON.parse(
+      await readFile(join(codexHome, ".cc-settings-version"), "utf8"),
+    ) as {
+      managed_mcp_servers?: unknown;
+    };
+    return sentinel.managed_mcp_servers;
+  }
+
+  async function mcpCalls(calls: string): Promise<string[]> {
+    const log = await readFile(calls, "utf8").catch(() => "");
+    return log.split("\n").filter((line) => line.startsWith("mcp "));
+  }
+
+  async function fakeEnv(home: string): Promise<{
+    env: Record<string, string>;
+    fake: Awaited<ReturnType<typeof createStatefulCodex>>;
+  }> {
+    const fake = await createStatefulCodex(home);
+    return { fake, env: { CC_SKIP_CODEX_CLI: "0", PATH: prependTestPath(fake.bin) } };
+  }
+
+  test("a full install registers the installed Browsee helper and records ownership", async () => {
+    const home = await mkdtemp(join(tmpdir(), "cc-codex-browsee-register-"));
+    const codexHome = join(home, ".codex");
+    try {
+      const { fake, env } = await fakeEnv(home);
+      const helper = await installBrowseeHelper(home);
+
+      expectSuccess(await runCodex(home, [], "codex", env));
+
+      expect(await readConfig(codexHome)).toBe(`${BROWSEE_TABLE}\ncommand = "${helper}"\n`);
+      expect(await sentinelMcpServers(codexHome)).toEqual(["browsee"]);
+      expect(await mcpCalls(fake.calls)).toContain(`mcp add browsee -- ${helper}`);
+    } finally {
+      await rm(home, { recursive: true, force: true });
+    }
+  });
+
+  test("a full install registers nothing when Browsee is not installed", async () => {
+    const home = await mkdtemp(join(tmpdir(), "cc-codex-browsee-absent-"));
+    const codexHome = join(home, ".codex");
+    try {
+      const { fake, env } = await fakeEnv(home);
+
+      expectSuccess(await runCodex(home, [], "codex", env));
+
+      expect(await readConfig(codexHome)).toBeNull();
+      expect(await sentinelMcpServers(codexHome)).toBeUndefined();
+      expect(await mcpCalls(fake.calls)).toEqual([]);
+    } finally {
+      await rm(home, { recursive: true, force: true });
+    }
+  });
+
+  test("an existing browsee entry is left alone at install and at uninstall", async () => {
+    const home = await mkdtemp(join(tmpdir(), "cc-codex-browsee-user-entry-"));
+    const codexHome = join(home, ".codex");
+    try {
+      const { fake, env } = await fakeEnv(home);
+      await installBrowseeHelper(home);
+      const userConfig = `model = "gpt-5"\n${BROWSEE_TABLE}\ncommand = "/opt/user/browsee-mcp"\n`;
+      await mkdir(codexHome, { recursive: true });
+      await writeFile(join(codexHome, "config.toml"), userConfig);
+
+      expectSuccess(await runCodex(home, [], "codex", env));
+
+      expect(await readConfig(codexHome)).toBe(userConfig);
+      expect(await sentinelMcpServers(codexHome)).toBeUndefined();
+      expect((await mcpCalls(fake.calls)).filter((call) => call.startsWith("mcp add"))).toEqual([]);
+
+      expectSuccess(await runCodex(home, ["--uninstall"], "codex", env));
+
+      expect(await readConfig(codexHome)).toBe(userConfig);
+      expect((await mcpCalls(fake.calls)).filter((call) => call.startsWith("mcp remove"))).toEqual(
+        [],
+      );
+    } finally {
+      await rm(home, { recursive: true, force: true });
+    }
+  });
+
+  test("uninstall removes the entry a reinstall kept managed", async () => {
+    const home = await mkdtemp(join(tmpdir(), "cc-codex-browsee-uninstall-"));
+    const codexHome = join(home, ".codex");
+    try {
+      const { fake, env } = await fakeEnv(home);
+      const helper = await installBrowseeHelper(home);
+      const userConfig = 'model = "gpt-5"\n';
+      await mkdir(codexHome, { recursive: true });
+      await writeFile(join(codexHome, "config.toml"), userConfig);
+
+      expectSuccess(await runCodex(home, [], "codex", env));
+      expectSuccess(await runCodex(home, [], "codex", env));
+
+      expect(await sentinelMcpServers(codexHome)).toEqual(["browsee"]);
+      expect(await readConfig(codexHome)).toBe(
+        `${userConfig}${BROWSEE_TABLE}\ncommand = "${helper}"\n`,
+      );
+      expect((await mcpCalls(fake.calls)).filter((call) => call.startsWith("mcp add"))).toEqual([
+        `mcp add browsee -- ${helper}`,
+      ]);
+
+      expectSuccess(await runCodex(home, ["--uninstall"], "codex", env));
+
+      expect(await readConfig(codexHome)).toBe(userConfig);
+      expect(existsSync(join(codexHome, ".cc-settings-version"))).toBe(false);
+    } finally {
+      await rm(home, { recursive: true, force: true });
+    }
+  });
+
+  test("switching from full to light removes the managed entry", async () => {
+    const home = await mkdtemp(join(tmpdir(), "cc-codex-browsee-light-"));
+    const codexHome = join(home, ".codex");
+    try {
+      const { env } = await fakeEnv(home);
+      await installBrowseeHelper(home);
+
+      expectSuccess(await runCodex(home, [], "codex", env));
+      expect(await sentinelMcpServers(codexHome)).toEqual(["browsee"]);
+
+      expectSuccess(await runCodex(home, ["--light"], "codex", env));
+
+      expect(await readConfig(codexHome)).not.toContain(BROWSEE_TABLE);
+      expect(await sentinelMcpServers(codexHome)).toBeUndefined();
+    } finally {
+      await rm(home, { recursive: true, force: true });
+    }
+  });
+
+  test("rollback past the install that added the entry drops it", async () => {
+    const home = await mkdtemp(join(tmpdir(), "cc-codex-browsee-rollback-"));
+    const codexHome = join(home, ".codex");
+    try {
+      const { env } = await fakeEnv(home);
+      const userConfig = 'model = "gpt-5"\n';
+      await mkdir(codexHome, { recursive: true });
+      await writeFile(join(codexHome, "config.toml"), userConfig);
+      expectSuccess(await runCodex(home, [], "codex", env));
+      await installBrowseeHelper(home);
+      expectSuccess(await runCodex(home, [], "codex", env));
+      expect(await readConfig(codexHome)).toContain(BROWSEE_TABLE);
+
+      expectSuccess(await runCodex(home, ["--rollback"], "codex", env));
+
+      expect(await readConfig(codexHome)).toBe(userConfig);
+      expect(await sentinelMcpServers(codexHome)).toBeUndefined();
+    } finally {
+      await rm(home, { recursive: true, force: true });
+    }
+  });
+
+  test("a failure after registration removes the entry the install added", async () => {
+    const home = await mkdtemp(join(tmpdir(), "cc-codex-browsee-late-failure-"));
+    const codexHome = join(home, ".codex");
+    try {
+      const { fake } = await fakeEnv(home);
+      await installBrowseeHelper(home);
+      const failingBin = join(home, "failing-bin");
+      await mkdir(failingBin);
+      const wrapper = join(failingBin, "codex");
+      await writeFile(
+        wrapper,
+        `#!/bin/sh\n"${join(fake.bin, "codex")}" "$@"\nstatus=$?\nif [ "$1:$2" = "plugin:add" ]; then mkdir "$CODEX_HOME/.cc-settings-version"; fi\nexit $status\n`,
+      );
+      await chmod(wrapper, 0o755);
+
+      const install = await runCodex(home, [], "codex", {
+        CC_SKIP_CODEX_CLI: "0",
+        PATH: prependTestPath(failingBin),
+      });
+
+      expect(install.exitCode).not.toBe(0);
+      expect(await mcpCalls(fake.calls)).toContain(`mcp add browsee -- ${browseeHelper(home)}`);
+      expect(existsSync(join(codexHome, "config.toml"))).toBe(false);
+      expect(existsSync(join(codexHome, ".cc-settings-version"))).toBe(false);
+    } finally {
+      await rm(home, { recursive: true, force: true });
+    }
+  }, 180_000);
 });
