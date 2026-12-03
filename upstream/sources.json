@@ -9,14 +9,14 @@
       "kind": "idea",
       "took": "The autoresearch loop: one editable file, one metric, git keep or revert, and the simplicity criterion, applied to SKILL.md files.",
       "where": ["skills/autoresearch/SKILL.md"],
-      "lastReviewed": { "date": "2026-03-18", "commit": "32a1460f626e28479d427c033ee485bf5f86875a" }
+      "lastReviewed": { "date": "2026-12-03", "commit": "228791fb499afffb54b46200aca536f79142f117" }
     },
     {
       "repo": "davebcn87/pi-autoresearch",
       "kind": "idea",
       "took": "From its 2.0 release: one script that runs a whole experiment round, and keeping a simplification that holds the score.",
       "where": ["skills/autoresearch/SKILL.md"],
-      "lastReviewed": { "date": "2026-11-28", "commit": "4a82acab036604f48dd7f71eb4f262dca720801d" }
+      "lastReviewed": { "date": "2026-12-03", "commit": "1c7686cadc5c331ab66fa37089dccb679af5e9b2", "releasedAt": "2026-12-02T13:19:45Z" }
     },
     {
       "repo": "emilkowalski/skills",
@@ -30,35 +30,35 @@
         "docs/motion-reference.md",
         "skills/audit/SKILL.md"
       ],
-      "lastReviewed": { "date": "2026-10-30", "commit": "a81dbca07f2217b7103e510c0f13f8d5b017afc9" }
+      "lastReviewed": { "date": "2026-12-03", "commit": "f2a50de0df80919bea4a498af1c7d2b38bce5ebf" }
     },
     {
       "repo": "ayghri/i-have-adhd",
       "kind": "idea",
       "took": "The action-first response shaping rules in the output style and the correctness and safety rubric that gates autoresearch rounds.",
       "where": ["output-styles/darkroom.md", "skills/autoresearch/SKILL.md"],
-      "lastReviewed": { "date": "2026-08-07", "commit": "5ed56564ded92b0f19a0106e4a59d2e4484548c0" }
+      "lastReviewed": { "date": "2026-12-03", "commit": "08ef2113990e2578f5f3097763211f0d53dc0f87", "releasedAt": "2026-10-19T19:46:23Z" }
     },
     {
       "repo": "JuliusBrussee/caveman",
       "kind": "idea",
       "took": "The eval control arm: compare a skill against a plain one-line instruction of the same intent, not against no prompt at all.",
       "where": ["skills/autoresearch/SKILL.md", "CHANGELOG.md"],
-      "lastReviewed": { "date": "2026-08-07", "commit": "14d4f2e21a16b573373ca24698cd6bd3db75bf52" }
+      "lastReviewed": { "date": "2026-12-03", "commit": "41d4d9afb04a62a4ced3285326998b44895493b1", "releasedAt": "2026-11-30T05:32:43Z" }
     },
     {
       "repo": "DietrichGebert/ponytail",
       "kind": "idea",
       "took": "The reuse-what-the-codebase-already-does rung of the Laziness Ladder.",
       "where": ["AGENTS.md", "CHANGELOG.md"],
-      "lastReviewed": { "date": "2026-08-07", "commit": "2ed6c52c9d7e5e56942508591085fd45dea277d3" }
+      "lastReviewed": { "date": "2026-12-03", "commit": "ebd8654c2c627f721eb8f9c0d1bd4090a29f9e10", "releasedAt": "2026-10-29T03:11:08Z" }
     },
     {
       "repo": "google-research/harness2",
       "kind": "idea",
       "took": "Harvest landing hooks and scripts with a per-change verdict, and autoresearch targeting inconsistent checklist items and keeping a lessons file.",
       "where": ["skills/harvest/SKILL.md", "skills/autoresearch/SKILL.md", "CHANGELOG.md"],
-      "lastReviewed": { "date": "2026-10-20", "commit": "3bcd4edd1fe6524e7ef451d4b365926c182d0729" }
+      "lastReviewed": { "date": "2026-12-03", "commit": "6868817518876de8fd170c6a8354daca273b6191" }
     },
     {
       "repo": "openai/skills",
@@ -72,14 +72,14 @@
       "kind": "idea",
       "took": "Auth review rules from its investigation prompt, framework and supply-chain checklists from its matchers, and its pattern for a security scanner in PR CI.",
       "where": ["agents/security-reviewer.md", "docs/security-reference.md", "skills/audit/SKILL.md"],
-      "lastReviewed": { "date": "2026-08-12", "commit": "9722127bff6b36cc5ff4fe2e941dbf40822fe044" }
+      "lastReviewed": { "date": "2026-12-03", "commit": "631c499e3a5ee0c520d4f68a7f9fe40f66d9b75d" }
     },
     {
       "repo": "rauchg/gdp-ts",
       "kind": "idea",
       "took": "The disconnected-checks item in the auth review checklist, and the security reviewer recommends gdp-ts for apps with many such call sites.",
       "where": ["agents/security-reviewer.md", "CHANGELOG.md"],
-      "lastReviewed": { "date": "2026-10-05", "commit": "ebd0af9cae423997a43a024dc6d6738b0895bbec" }
+      "lastReviewed": { "date": "2026-12-03", "commit": "0b6ebeeec827b05210f3acfa4149a70dda9a0de5" }
     },
     {
       "repo": "cursor/plugins",
@@ -91,7 +91,7 @@
         "skills/poke-holes/SKILL.md",
         "skills/harvest/SKILL.md"
       ],
-      "lastReviewed": { "date": "2026-05-22", "commit": "3347cbab5b54136f6fba0994c3a01a56f7fb7fca" }
+      "lastReviewed": { "date": "2026-12-03", "commit": "ee0b0d82edfc0b352f78943a4703b7866d0f98e6" }
     },
     {
       "repo": "boldsoftware/meat",
@@ -105,7 +105,7 @@
       "kind": "idea",
       "took": "The ideas behind the writing and design rules against generic generated copy and layouts.",
       "where": ["rules/writing.md", "rules/design.md"],
-      "lastReviewed": { "date": "2026-11-04", "commit": "d57f4a63a4ed618583c74b4f82423c4ceb6374bb" }
+      "lastReviewed": { "date": "2026-12-03", "commit": "b39c7cc26d10e950cfd6dd7b7ff4eb4f095992cd" }
     },
     {
       "repo": "seb-astian-wieser/claude-workflow-kit",
@@ -119,7 +119,7 @@
       "kind": "tool",
       "took": "The rsrc CLI, installed at a pinned commit, and the research-sources skill adapted from its SKILL.md.",
       "where": ["src/lib/rsrc.ts", "skills/research-sources/"],
-      "lastReviewed": { "date": "2026-11-27", "commit": "e8d2b62820f7ce3b137705cf0ac1f47b52b02395" }
+      "lastReviewed": { "date": "2026-12-03", "commit": "9fcdedd269461ed6f1405ac27f81bf76a0d72487", "releasedAt": "2026-11-30T23:29:07Z" }
     },
     {
       "repo": "parcadei/tldr-code",
@@ -133,7 +133,7 @@
       "kind": "tool",
       "took": "Copy-on-write agent worktrees through the WorktreeCreate and WorktreeRemove hooks, when it is installed.",
       "where": ["src/lib/git-cow.ts", "src/hooks/worktree-cow.ts", "docs/hooks-reference.md"],
-      "lastReviewed": { "date": "2026-11-27", "commit": "bd7d07d610a7a3540c39e6731276e4373d0e6ef8" }
+      "lastReviewed": { "date": "2026-12-03", "commit": "bd7d07d610a7a3540c39e6731276e4373d0e6ef8", "releasedAt": "2026-11-29T21:54:16Z" }
     },
     {
       "repo": "millionco/react-doctor",
@@ -145,7 +145,7 @@
         "config/30-permissions.json",
         "skills/proof-of-work/SKILL.md"
       ],
-      "lastReviewed": { "date": "2026-05-13", "commit": "ca0ba6ea039c6839b291fc714ce9efd7cbc1d641" }
+      "lastReviewed": { "date": "2026-12-03", "commit": "04648c5fbb38e45c3b8f252374ecaae65c241dac", "releasedAt": "2026-11-13T04:17:34Z" }
     },
     {
       "repo": "tamaratran/fast-jev-compaction",

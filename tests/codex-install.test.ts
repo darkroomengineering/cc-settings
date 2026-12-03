@@ -4299,14 +4299,17 @@ exit 0
         for (const [index, [, hook]] of actual.entries()) {
           const [, original] = expected[index] as [string, HookHandler];
           const bunfig = `${join(codexHome, "darkroom", "source")}/src/bunfig.toml`;
-          const runtime = `bun --no-env-file --config="${bunfig}"`;
+          const flags = `--no-env-file --config="${bunfig}"`;
+          // `command` runs the installer's own Bun by absolute path; commandWindows keeps bare bun.
+          const runtime = `"${process.execPath}" ${flags}`;
           expect(hook.command).toBe(
             original.command
               .replace(/^bun /, `${runtime} `)
               .replace("$PLUGIN_ROOT/src/scripts/codex-hook.ts", script),
           );
+          expect(hook.command.startsWith(`"${process.execPath}" --no-env-file `)).toBe(true);
           expect(hook.command).toContain(`${runtime} "${script}"`);
-          expect(hook.commandWindows.startsWith(`${runtime} `)).toBe(true);
+          expect(hook.commandWindows.startsWith(`bun ${flags} `)).toBe(true);
           expect(existsSync(bunfig)).toBe(true);
           expect(hook.commandWindows).toContain(script);
         }
@@ -4323,9 +4326,13 @@ exit 0
       const { serializeUserHooks } = await import("../src/lib/codex-plugin.ts");
       const template = (command: string) =>
         JSON.stringify({ hooks: { SessionEnd: [{ hooks: [{ type: "command", command }] }] } });
-      const ok = serializeUserHooks(template('bun "$PLUGIN_ROOT/x.ts"'), "/safe/source");
+      const ok = serializeUserHooks(
+        template('bun "$PLUGIN_ROOT/x.ts"'),
+        "/safe/source",
+        "/opt/bun/bin/bun",
+      );
       expect(ok).toContain(
-        'bun --no-env-file --config=\\"/safe/source/src/bunfig.toml\\" \\"/safe/source/x.ts\\"',
+        '\\"/opt/bun/bin/bun\\" --no-env-file --config=\\"/safe/source/src/bunfig.toml\\" \\"/safe/source/x.ts\\"',
       );
       expect(() => serializeUserHooks(template("bun $PLUGIN_ROOT/x.ts"), "/safe/source")).toThrow(
         /quote PLUGIN_ROOT/,
@@ -4337,6 +4344,117 @@ exit 0
         expect(() => serializeUserHooks(template('bun "$PLUGIN_ROOT/x.ts"'), bad)).toThrow(
           /cannot be used in a hook command/,
         );
+      }
+    });
+
+    test("the installed command starts with the quoted Bun path and commandWindows keeps bare bun", async () => {
+      const { serializeUserHooks } = await import("../src/lib/codex-plugin.ts");
+      const template = JSON.stringify({
+        hooks: {
+          Stop: [
+            {
+              hooks: [
+                {
+                  type: "command",
+                  command: 'bun "$PLUGIN_ROOT/x.ts"',
+                  commandWindows: 'bun "%PLUGIN_ROOT%/x.ts"',
+                },
+              ],
+            },
+          ],
+        },
+      });
+      const parsed = JSON.parse(
+        serializeUserHooks(template, "/safe/source", "/opt/my bun/bin/bun"),
+      ) as {
+        hooks: { Stop: Array<{ hooks: Array<{ command: string; commandWindows: string }> }> };
+      };
+      const handler = parsed.hooks.Stop[0]?.hooks[0];
+      expect(handler?.command.startsWith('"/opt/my bun/bin/bun" --no-env-file ')).toBe(true);
+      expect(handler?.commandWindows.startsWith("bun --no-env-file ")).toBe(true);
+      const defaulted = JSON.parse(serializeUserHooks(template, "/safe/source")) as typeof parsed;
+      expect(defaulted.hooks.Stop[0]?.hooks[0]?.command.startsWith(`"${process.execPath}" `)).toBe(
+        true,
+      );
+    });
+
+    test("a Bun path that could end the quoted string or that OWNED_RUNNER would not recognise is rejected", async () => {
+      const { serializeUserHooks } = await import("../src/lib/codex-plugin.ts");
+      const template = JSON.stringify({
+        hooks: {
+          SessionEnd: [{ hooks: [{ type: "command", command: 'bun "$PLUGIN_ROOT/x.ts"' }] }],
+        },
+      });
+      for (const bad of [
+        '/a"b/bun',
+        "/a$b/bun",
+        "/a`b/bun",
+        "/a%b/bun",
+        "/a\nb/bun",
+        "/a\u201Cb/bun",
+        "bun",
+        "bin/bun",
+        "/usr/bin/node",
+        "/opt/bun/",
+      ]) {
+        expect(() => serializeUserHooks(template, "/safe/source", bad)).toThrow(
+          /Bun executable path cannot be used/,
+        );
+      }
+    });
+
+    test("an install over groups written with bare bun replaces them and uninstall removes the new form", async () => {
+      const home = await mkdtemp(join(tmpdir(), "cc-codex-bare-bun-hooks-"));
+      try {
+        const source = join(home, ".codex", "darkroom", "source");
+        const runner = join(source, "src", "scripts", "codex-hook.ts");
+        const bare = (command: string) => ({ hooks: [{ type: "command", command }] });
+        const foreign = bare("echo mine");
+        const seed = {
+          hooks: {
+            PreToolUse: [
+              foreign,
+              bare(`bun --no-env-file "${runner}" "src/hooks/safety-net.ts"`),
+              bare(
+                `bun --no-env-file --config="${source}/src/bunfig.toml" "${runner}" "src/hooks/safety-net.ts"`,
+              ),
+              // The new form written by an install that used another Bun.
+              bare(
+                `"/other/place/bin/bun" --no-env-file --config="${source}/src/bunfig.toml" "${runner}" "src/hooks/safety-net.ts"`,
+              ),
+              {
+                hooks: [
+                  {
+                    type: "command",
+                    command: `"/other/place/bin/bun" --no-env-file --config="${source}/src/bunfig.toml" "${runner}" "src/hooks/safety-net.ts"`,
+                    commandWindows: `"C:\\Users\\x\\.bun\\bin\\bun.exe" --no-env-file --config="${source}/src/bunfig.toml" "${runner}" "src/hooks/safety-net.ts"`,
+                  },
+                ],
+              },
+            ],
+          },
+        };
+        const codexHome = await seedForeign(home, seed);
+        expectSuccess(await runCodex(home));
+        const merged = await readDoc(codexHome);
+        const staleLeft = Object.values(merged.hooks)
+          .flat()
+          .flatMap((group) => group.hooks)
+          .filter((hook) => hook.command.includes("codex-hook.ts"))
+          .filter((hook) => !hook.command.startsWith(`"${process.execPath}" --no-env-file`));
+        expect(staleLeft).toEqual([]);
+        expect(merged.hooks.PreToolUse?.[0]).toEqual(foreign);
+        const template = JSON.parse(
+          await readFile(join(REPO, "hooks", "hooks.json"), "utf8"),
+        ) as HooksDoc;
+        expect(ownedCount(merged)).toBe(Object.values(template.hooks).flat().length);
+
+        expectSuccess(await runCodex(home, ["--uninstall"]));
+        expect(JSON.parse(await readFile(join(codexHome, "hooks.json"), "utf8"))).toEqual({
+          hooks: { PreToolUse: [foreign] },
+        });
+      } finally {
+        await rm(home, { recursive: true, force: true });
       }
     });
 

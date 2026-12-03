@@ -22,6 +22,17 @@ function scalarEnvValue(value: unknown): string | undefined {
   return undefined;
 }
 
+// Every target reads the full payload from stdin; the TOOL_INPUT*/PROMPT env
+// values are a fallback for an empty stdin, which this wrapper never forwards.
+// An env block over the OS limit (E2BIG at about 128 KiB per string on Linux,
+// 1 MiB total on macOS) fails the spawn, and the fail-closed safety net would
+// then block a valid command, so an oversized value is left to stdin.
+const MAX_ENV_VALUE_BYTES = 32 * 1024;
+
+function setCompatibilityEnv(env: Record<string, string>, key: string, value: string): void {
+  if (Buffer.byteLength(value) <= MAX_ENV_VALUE_BYTES) env[key] = value;
+}
+
 function resolveTarget(pluginRoot: string, relativeScript: string): string {
   if (
     !relativeScript ||
@@ -101,26 +112,31 @@ async function main(): Promise<number> {
   };
 
   if (isPlainObject(payload.tool_input)) {
-    compatibilityEnv.TOOL_INPUT = JSON.stringify(payload.tool_input);
+    setCompatibilityEnv(compatibilityEnv, "TOOL_INPUT", JSON.stringify(payload.tool_input));
     for (const [key, value] of Object.entries(payload.tool_input)) {
       if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) continue;
       const scalar = scalarEnvValue(value);
-      if (scalar !== undefined) compatibilityEnv[`TOOL_INPUT_${key}`] = scalar;
+      if (scalar !== undefined) setCompatibilityEnv(compatibilityEnv, `TOOL_INPUT_${key}`, scalar);
     }
   }
-  if (typeof payload.prompt === "string") compatibilityEnv.PROMPT = payload.prompt;
+  if (typeof payload.prompt === "string") {
+    setCompatibilityEnv(compatibilityEnv, "PROMPT", payload.prompt);
+  }
   if (typeof payload.session_id === "string") {
     compatibilityEnv.CLAUDE_SESSION_ID = payload.session_id;
     compatibilityEnv.CLAUDE_CODE_SESSION_ID = payload.session_id;
   }
 
   const bunfig = join(pluginRoot, "src", "bunfig.toml");
-  const child = Bun.spawn(["bun", "--no-env-file", `--config=${bunfig}`, target, ...targetArgs], {
-    env: { ...process.env, ...compatibilityEnv },
-    stdin: new Blob([rawInput]),
-    stdout: "inherit",
-    stderr: "inherit",
-  });
+  const child = Bun.spawn(
+    [process.execPath, "--no-env-file", `--config=${bunfig}`, target, ...targetArgs],
+    {
+      env: { ...process.env, ...compatibilityEnv },
+      stdin: new Blob([rawInput]),
+      stdout: "inherit",
+      stderr: "inherit",
+    },
+  );
   return await child.exited;
 }
 

@@ -303,13 +303,23 @@ export async function discoverPlugin(paths: CodexInstallPaths): Promise<boolean 
 // Hooks run in the session's directory, and Bun loads that directory's `.env`,
 // so every command passes --no-env-file. Bun also loads that directory's
 // bunfig.toml, whose `preload` runs code, so every command passes --config with
-// the managed bunfig. The path goes inside double quotes;
+// the managed bunfig. Each path goes inside double quotes;
 // these characters could end the quoted string in sh, cmd or PowerShell.
+//
+// `command` runs Bun by its absolute path: a Codex app launched from the Dock
+// has no Bun on PATH (the Bun installer edits .zshrc, which a hook shell never
+// reads), and the fail-closed safety-net hook would then block every shell
+// command. `commandWindows` keeps bare `bun`: Codex runs it in the session's
+// shell, which can be cmd.exe (`/C "<line>"`) or PowerShell, and a quoted path
+// at the start of a PowerShell command is a string, not a call.
 const UNSAFE_HOOK_PATH_CHARACTERS = /["$`%\r\n“”„]/;
+// An absolute path to an executable named `bun*`: the only shape OWNED_RUNNER recognises, so an
+// installer that wrote any other shape would duplicate its groups on every reinstall.
+const BUN_EXECUTABLE = /^(?:[A-Za-z]:)?[\\/](?:.*[\\/])?bun[^\\/]*$/;
 const PLACEHOLDER = /\$PLUGIN_ROOT|%PLUGIN_ROOT%/g;
 const QUOTED_PLACEHOLDER = /"(?:\$PLUGIN_ROOT|%PLUGIN_ROOT%)[^"]*"/g;
 
-function rewriteHookCommand(command: string, managedSource: string): string {
+function rewriteHookCommand(command: string, managedSource: string, runtime: string): string {
   const placeholders = command.match(PLACEHOLDER)?.length ?? 0;
   if ((command.match(QUOTED_PLACEHOLDER)?.length ?? 0) !== placeholders) {
     throw new Error(`hooks/hooks.json must quote PLUGIN_ROOT: ${command}`);
@@ -317,35 +327,50 @@ function rewriteHookCommand(command: string, managedSource: string): string {
   if (!command.startsWith("bun ")) {
     throw new Error(`hooks/hooks.json commands must run bun: ${command}`);
   }
-  return `bun --no-env-file --config="${managedSource}/src/bunfig.toml" ${command.slice("bun ".length)}`
+  return `${runtime} --no-env-file --config="${managedSource}/src/bunfig.toml" ${command.slice("bun ".length)}`
     .replaceAll("$PLUGIN_ROOT", managedSource)
     .replaceAll("%PLUGIN_ROOT%", managedSource);
 }
 
-function rewriteHookCommands(value: unknown, managedSource: string): unknown {
-  if (Array.isArray(value)) return value.map((item) => rewriteHookCommands(item, managedSource));
+function rewriteHookCommands(value: unknown, managedSource: string, bunPath: string): unknown {
+  if (Array.isArray(value)) {
+    return value.map((item) => rewriteHookCommands(item, managedSource, bunPath));
+  }
   if (!isPlainObject(value)) return value;
   const rewritten: Record<string, unknown> = {};
   for (const [key, child] of Object.entries(value)) {
     if ((key === "command" || key === "commandWindows") && typeof child === "string") {
-      rewritten[key] = rewriteHookCommand(child, managedSource);
+      rewritten[key] = rewriteHookCommand(
+        child,
+        managedSource,
+        key === "command" ? `"${bunPath}"` : "bun",
+      );
     } else {
-      rewritten[key] = rewriteHookCommands(child, managedSource);
+      rewritten[key] = rewriteHookCommands(child, managedSource, bunPath);
     }
   }
   return rewritten;
 }
 
-/** Turn the plugin's `hooks/hooks.json` template into the user-level file. */
-export function serializeUserHooks(template: string, managedSource: string): string {
+/** Turn the plugin's `hooks/hooks.json` template into the user-level file.
+ *  `bunPath` is the Bun executable the `command` field runs; the installer runs
+ *  under Bun, so its own executable is the default. */
+export function serializeUserHooks(
+  template: string,
+  managedSource: string,
+  bunPath: string = process.execPath,
+): string {
   if (UNSAFE_HOOK_PATH_CHARACTERS.test(managedSource)) {
     throw new Error(`Managed Codex source path cannot be used in a hook command: ${managedSource}`);
+  }
+  if (UNSAFE_HOOK_PATH_CHARACTERS.test(bunPath) || !BUN_EXECUTABLE.test(bunPath)) {
+    throw new Error(`Bun executable path cannot be used in a hook command: ${bunPath}`);
   }
   const parsed: unknown = JSON.parse(template);
   if (!isPlainObject(parsed) || !isPlainObject(parsed.hooks)) {
     throw new Error("hooks/hooks.json must contain a hooks object");
   }
-  const output = `${JSON.stringify(rewriteHookCommands(parsed, managedSource), null, 2)}\n`;
+  const output = `${JSON.stringify(rewriteHookCommands(parsed, managedSource, bunPath), null, 2)}\n`;
   if (output.includes("PLUGIN_ROOT")) {
     throw new Error("hooks/hooks.json uses PLUGIN_ROOT outside a command field");
   }
@@ -366,14 +391,15 @@ interface HooksFile {
   mode: number;
 }
 
-// Ours means the command starts with `bun --no-env-file [--config="<path>/darkroom/source/src/bunfig.toml"]
+// Ours means the command starts with `<bun> --no-env-file [--config="<path>/darkroom/source/src/bunfig.toml"]
 // "<absolute path>/darkroom/source/src/scripts/codex-hook.ts"`, as the template writes it, and every
-// command field the handler has (command, commandWindows) says so. The --config part is optional so
+// command field the handler has (command, commandWindows) says so. `<bun>` is bare `bun` or a quoted
+// absolute path to an executable named `bun*`. The --config part is optional so
 // groups an earlier install wrote still match and get replaced. The prefix before `darkroom/source`
 // is free so groups written under a different CODEX_HOME still match. The closing quote rejects
 // `codex-hook.ts.backup`.
 const OWNED_RUNNER =
-  /^bun --no-env-file (?:--config="(?:[A-Za-z]:)?[\\/](?:[^"]*[\\/])?darkroom[\\/]source[\\/]src[\\/]bunfig\.toml" )?"(?:[A-Za-z]:)?[\\/](?:[^"]*[\\/])?darkroom[\\/]source[\\/]src[\\/]scripts[\\/]codex-hook\.ts"/;
+  /^(?:bun|"(?:[A-Za-z]:)?[\\/](?:[^"]*[\\/])?bun[^"\\/]*") --no-env-file (?:--config="(?:[A-Za-z]:)?[\\/](?:[^"]*[\\/])?darkroom[\\/]source[\\/]src[\\/]bunfig\.toml" )?"(?:[A-Za-z]:)?[\\/](?:[^"]*[\\/])?darkroom[\\/]source[\\/]src[\\/]scripts[\\/]codex-hook\.ts"/;
 
 function isOwnedHandler(handler: unknown): boolean {
   if (!isPlainObject(handler)) return false;

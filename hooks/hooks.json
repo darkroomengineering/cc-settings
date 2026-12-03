@@ -9,6 +9,7 @@
             "command": "bun \"$PLUGIN_ROOT/src/scripts/codex-hook.ts\" \"src/hooks/safety-net.ts\"",
             "commandWindows": "bun \"%PLUGIN_ROOT%/src/scripts/codex-hook.ts\" \"src/hooks/safety-net.ts\"",
             "timeout": 5,
+            "onFailure": "block",
             "statusMessage": "Checking command safety"
           }
         ]
