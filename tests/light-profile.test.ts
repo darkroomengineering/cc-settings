@@ -457,6 +457,35 @@ describe("stripManagedSettings", () => {
     expect((result.env as Record<string, unknown>).CLAUDE_CODE_EFFORT_LEVEL).toBe("high");
   });
 
+  describe("retired permission rules", () => {
+    const old = "Bash(curl * -o*)";
+    const user = (): Record<string, unknown> => ({
+      permissions: { deny: ["Bash(sudo:*)", old, "Bash(my own deny)"] },
+    });
+    const full = { permissions: { deny: ["Bash(sudo:*)"] } };
+
+    test("an older full install going light loses the retired deny the baseline shipped", () => {
+      const previous = { permissions: { deny: ["Bash(sudo:*)", old] } };
+      const result = stripManagedSettings(user(), full, previous);
+      expect((result.permissions as Record<string, unknown>).deny).toEqual(["Bash(my own deny)"]);
+    });
+
+    test("with a baseline, a retired string the previous install never shipped is the user's own", () => {
+      const result = stripManagedSettings(user(), full, {
+        permissions: { deny: ["Bash(sudo:*)"] },
+      });
+      expect((result.permissions as Record<string, unknown>).deny).toEqual([
+        old,
+        "Bash(my own deny)",
+      ]);
+    });
+
+    test("without a baseline, the exact retired strings are stripped", () => {
+      const result = stripManagedSettings(user(), full);
+      expect((result.permissions as Record<string, unknown>).deny).toEqual(["Bash(my own deny)"]);
+    });
+  });
+
   describe("retired plansDirectory default", () => {
     const full = { model: "m" };
     test("a leftover ./plans is dropped, with or without a baseline that shipped it", () => {

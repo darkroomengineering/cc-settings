@@ -108,8 +108,10 @@ The full contract is in `agents/implementer.md`.
 
 Act first, report after, for reversible work in the approved scope: defects
 found during requested work; dependency bumps that pass checks; branch cleanup
-after a merge; scoped CI fixes on an approved PR; doc-only commits; one rerun
-of a flaky check. This is a floor, not a whitelist.
+after a merge; removing scratch directories, build output and worktrees the
+session created; a follow-up ticket for work you defer; scoped CI fixes on an
+approved PR; doc-only commits; one rerun of a flaky check. This is a floor, not
+a whitelist.
 
 Watching a PR until its checks pass ("merge when green", "babysit CI") goes
 through the `land` skill, Step 9 or merge mode. Never write a polling loop,
@@ -128,11 +130,18 @@ branch, `gh api` DELETE calls on branches, releases, or comments, and
 never hand them back.
 
 **When a command is denied:** never split or rephrase it to get past the
-check. Ask through `AskUserQuestion`, naming the exact command and what it
-does; the user is often on Remote Control and cannot run a script. A yes is
-explicit intent for that action, so rerun the exact command once. If it is
-denied again, or it needs a terminal the Bash tool lacks (a `sudo` password, a
-browser login), append it to `~/.claude/tmp/handoff-<session>.sh` (header
+check. `Permission to use Bash with command ... has been denied` comes from a
+deny rule or a subagent with no one to prompt, and a yes in chat changes
+neither: do not ask. A subagent returns the blocked step and the exact command
+to its parent. A deny rule's block is reported with the exact command and the
+rule it hit, and never goes into the handoff script, which is only for
+authorized steps that need the user's terminal. Work inside the Autonomy floor
+needs no question either.
+For a classifier or hook block on any other action, ask through
+`AskUserQuestion`, naming the exact command and what it does; the user is often
+on Remote Control and cannot run a script. A yes is explicit intent for that
+action, so rerun the exact command once. If it is denied again, or it needs a
+terminal the Bash tool lacks (a `sudo` password, a browser login), append it to `~/.claude/tmp/handoff-<session>.sh` (header
 `#!/usr/bin/env bash` and `set -euo pipefail`), tell the user once with
 `! bash <path>`, and carry on with the work that does not depend on it. For a
 CLI login, prefer a device-code flow (`codex login --device-auth`) and relay
