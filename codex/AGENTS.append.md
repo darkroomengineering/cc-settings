@@ -33,6 +33,7 @@ This section supersedes Claude-only mechanics in the portable `AGENTS.md` when t
   Codex implementer Claude worktree isolation.
 - For a question round, use `request_user_input_async` when available during ongoing work, or `request_user_input` when available in Plan mode. When neither tool is available, follow the portable rule and pause the work that depends on the answer. If Plan mode is available, tell the user it can enable the interactive form. Codex forms take at most 3 questions per round and 2 to 3 options per question, with free text built in; split a larger round into several.
 - Invoke a shared skill as `$skill-name`. When a skill has product-aware branches, always choose its standalone-Codex branch.
+- Use Browsee's MCP tools for web pages, including localhost and signed-in sites. Use computer use (`cua`, `node_repl`) only for native Mac apps, or when Browsee is not connected; then say that Browsee is disconnected. When Browsee refuses tab access, the fix is Browsee's Settings → Agents → Let other apps control my tabs.
 - Use `/hooks` to inspect and manage hook trust. Use `/status` for native session, model, sandbox, and usage status. Codex exposes no API for reproducing Claude's exact statusline rendering.
 
 ## Persistence and boundaries

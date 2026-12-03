@@ -23,7 +23,7 @@ import {
   runtimePathsForVersion,
 } from "../src/lib/codex-runtime-manifests.ts";
 import { AUDIT_PERFORMANCE_RESOURCES } from "../src/lib/install-source-inventory.ts";
-import { prependTestPath, shellFixtureCommand } from "./support/portable-process.ts";
+import { gitBashPath, prependTestPath, shellFixtureCommand } from "./support/portable-process.ts";
 
 const REPO = resolve(import.meta.dir, "..");
 const SETUP_TS = join(REPO, "src", "setup.ts");
@@ -45,6 +45,7 @@ async function runCodex(
   target: "claude" | "codex" | "both" = "codex",
   extraEnv: Record<string, string> = {},
   source: string = REPO,
+  cwd?: string,
 ): Promise<InstallResult> {
   const codexHome = join(home, ".codex");
   const firstPathEntry = extraEnv.PATH?.split(delimiter)[0];
@@ -59,6 +60,7 @@ async function runCodex(
   const child = Bun.spawn(
     [process.execPath, SETUP_TS, `--source=${source}`, `--target=${target}`, ...extraArgs],
     {
+      ...(cwd ? { cwd } : {}),
       env: {
         ...process.env,
         NODE_ENV: "test",
@@ -170,6 +172,18 @@ async function sharedBackupIds(home: string): Promise<{ claude: string[]; codex:
     .filter((name) => /^\d{14}-\d{3}-\d+-\d+$/.test(name))
     .sort();
   return { claude, codex };
+}
+
+function browseeHelper(home: string): string {
+  return join(home, "Applications", "browsee.app", "Contents", "Helpers", "browsee-mcp");
+}
+
+async function installBrowseeHelper(home: string): Promise<string> {
+  const helper = browseeHelper(home);
+  await mkdir(dirname(helper), { recursive: true });
+  await writeFile(helper, "#!/bin/sh\nexit 0\n");
+  await chmod(helper, 0o755);
+  return helper;
 }
 
 async function createStatefulCodex(home: string): Promise<{
@@ -5013,4 +5027,258 @@ describe.skipIf(process.platform === "win32")("codexCliAvailable — shim detect
       await rm(emptyDir, { recursive: true, force: true });
     }
   });
+});
+
+describe("Codex Browsee MCP registration", () => {
+  const LOCKED_SERVER = '[mcp_servers.locked]\ncommand = "/bin/cat"\nenabled_tools = []\n';
+
+  function browseeBlock(helper: string): string {
+    return `[mcp_servers.browsee]\ncommand = ${JSON.stringify(helper)}\n`;
+  }
+
+  function sha256(text: string): string {
+    return new Bun.CryptoHasher("sha256").update(text).digest("hex");
+  }
+
+  async function readConfig(codexHome: string): Promise<string | null> {
+    return await readFile(join(codexHome, "config.toml"), "utf8").catch(() => null);
+  }
+
+  async function writeConfig(codexHome: string, text: string): Promise<void> {
+    await mkdir(codexHome, { recursive: true });
+    await writeFile(join(codexHome, "config.toml"), text);
+  }
+
+  async function sentinelOwnership(codexHome: string): Promise<{
+    names: unknown;
+    hashes: unknown;
+  }> {
+    const sentinel = JSON.parse(
+      await readFile(join(codexHome, ".cc-settings-version"), "utf8"),
+    ) as { managed_mcp_servers?: unknown; managed_mcp_server_hashes?: unknown };
+    return { names: sentinel.managed_mcp_servers, hashes: sentinel.managed_mcp_server_hashes };
+  }
+
+  function output(result: InstallResult): string {
+    return `${result.stdout}\n${result.stderr}`;
+  }
+
+  test("install adds the block and uninstall removes it, leaving an empty allowlist untouched", async () => {
+    const home = await mkdtemp(join(tmpdir(), "cc-codex-browsee-register-"));
+    const codexHome = join(home, ".codex");
+    try {
+      const helper = await installBrowseeHelper(home);
+      await writeConfig(codexHome, LOCKED_SERVER);
+
+      expectSuccess(await runCodex(home));
+
+      expect(await readConfig(codexHome)).toBe(`${LOCKED_SERVER}\n${browseeBlock(helper)}`);
+      expect(await sentinelOwnership(codexHome)).toEqual({
+        names: ["browsee"],
+        hashes: { browsee: sha256(browseeBlock(helper)) },
+      });
+
+      expectSuccess(await runCodex(home, ["--uninstall"]));
+
+      expect(await readConfig(codexHome)).toBe(LOCKED_SERVER);
+    } finally {
+      await rm(home, { recursive: true, force: true });
+    }
+  });
+
+  test("install adds nothing when Browsee is not installed", async () => {
+    const home = await mkdtemp(join(tmpdir(), "cc-codex-browsee-absent-"));
+    const codexHome = join(home, ".codex");
+    try {
+      expectSuccess(await runCodex(home));
+
+      expect(await readConfig(codexHome)).toBeNull();
+      expect(await sentinelOwnership(codexHome)).toEqual({ names: undefined, hashes: undefined });
+    } finally {
+      await rm(home, { recursive: true, force: true });
+    }
+  });
+
+  test("a hand-added browsee entry is left alone at install, reinstall and uninstall", async () => {
+    const home = await mkdtemp(join(tmpdir(), "cc-codex-browsee-user-entry-"));
+    const codexHome = join(home, ".codex");
+    try {
+      const helper = await installBrowseeHelper(home);
+      // The same text the installer would write, as `codex mcp add browsee -- <helper>` leaves it.
+      const userConfig = `${LOCKED_SERVER}\n${browseeBlock(helper)}`;
+      await writeConfig(codexHome, userConfig);
+
+      expectSuccess(await runCodex(home));
+      expectSuccess(await runCodex(home));
+
+      expect(await readConfig(codexHome)).toBe(userConfig);
+      expect(await sentinelOwnership(codexHome)).toEqual({ names: undefined, hashes: undefined });
+
+      expectSuccess(await runCodex(home, ["--uninstall"]));
+
+      expect(await readConfig(codexHome)).toBe(userConfig);
+    } finally {
+      await rm(home, { recursive: true, force: true });
+    }
+  });
+
+  test("a reinstall keeps the managed block and uninstall removes it", async () => {
+    const home = await mkdtemp(join(tmpdir(), "cc-codex-browsee-reinstall-"));
+    const codexHome = join(home, ".codex");
+    try {
+      const helper = await installBrowseeHelper(home);
+      await writeConfig(codexHome, 'model = "gpt-5"\n');
+
+      expectSuccess(await runCodex(home));
+      expectSuccess(await runCodex(home));
+
+      expect(await readConfig(codexHome)).toBe(`model = "gpt-5"\n\n${browseeBlock(helper)}`);
+      expect((await sentinelOwnership(codexHome)).names).toEqual(["browsee"]);
+
+      expectSuccess(await runCodex(home, ["--uninstall"]));
+
+      expect(await readConfig(codexHome)).toBe('model = "gpt-5"\n');
+    } finally {
+      await rm(home, { recursive: true, force: true });
+    }
+  });
+
+  test("uninstall leaves a managed block the user customized", async () => {
+    const home = await mkdtemp(join(tmpdir(), "cc-codex-browsee-customized-"));
+    const codexHome = join(home, ".codex");
+    try {
+      await installBrowseeHelper(home);
+      expectSuccess(await runCodex(home));
+      const customized = `${await readConfig(codexHome)}args = ["--verbose"]\n`;
+      await writeConfig(codexHome, customized);
+
+      const uninstall = await runCodex(home, ["--uninstall"]);
+
+      expectSuccess(uninstall);
+      expect(await readConfig(codexHome)).toBe(customized);
+      expect(output(uninstall)).toContain("left it in place as yours");
+    } finally {
+      await rm(home, { recursive: true, force: true });
+    }
+  });
+
+  test.each([
+    ["does not parse as TOML", "this is = = not toml\n", "does not parse as TOML"],
+    [
+      "defines mcp_servers inline",
+      'mcp_servers = { foo = { command = "x" } }\n',
+      "cannot take a [mcp_servers.browsee] table",
+    ],
+  ])("install leaves a config.toml that %s alone", async (_case, config, warning) => {
+    const home = await mkdtemp(join(tmpdir(), "cc-codex-browsee-unwritable-"));
+    const codexHome = join(home, ".codex");
+    try {
+      await installBrowseeHelper(home);
+      await writeConfig(codexHome, config);
+
+      const install = await runCodex(home);
+
+      expectSuccess(install);
+      expect(await readConfig(codexHome)).toBe(config);
+      expect(output(install)).toContain(warning);
+      expect(await sentinelOwnership(codexHome)).toEqual({ names: undefined, hashes: undefined });
+    } finally {
+      await rm(home, { recursive: true, force: true });
+    }
+  });
+
+  test("a project-level browsee entry does not stop the global one being added", async () => {
+    const home = await mkdtemp(join(tmpdir(), "cc-codex-browsee-project-"));
+    const codexHome = join(home, ".codex");
+    const project = join(home, "project");
+    try {
+      const helper = await installBrowseeHelper(home);
+      await mkdir(join(project, ".codex"), { recursive: true });
+      await writeFile(
+        join(project, ".codex", "config.toml"),
+        '[mcp_servers.browsee]\ncommand = "/opt/project/browsee"\n',
+      );
+
+      expectSuccess(await runCodex(home, [], "codex", {}, REPO, project));
+
+      expect(await readConfig(codexHome)).toBe(browseeBlock(helper));
+    } finally {
+      await rm(home, { recursive: true, force: true });
+    }
+  });
+
+  test("switching from full to light removes the managed block", async () => {
+    const home = await mkdtemp(join(tmpdir(), "cc-codex-browsee-light-"));
+    const codexHome = join(home, ".codex");
+    try {
+      await installBrowseeHelper(home);
+      await writeConfig(codexHome, LOCKED_SERVER);
+      expectSuccess(await runCodex(home));
+
+      expectSuccess(await runCodex(home, ["--light"]));
+
+      expect(await readConfig(codexHome)).toBe(LOCKED_SERVER);
+      expect(await sentinelOwnership(codexHome)).toEqual({ names: undefined, hashes: undefined });
+    } finally {
+      await rm(home, { recursive: true, force: true });
+    }
+  });
+
+  test("rollback past the install that added the block drops it", async () => {
+    const home = await mkdtemp(join(tmpdir(), "cc-codex-browsee-rollback-"));
+    const codexHome = join(home, ".codex");
+    try {
+      await writeConfig(codexHome, LOCKED_SERVER);
+      expectSuccess(await runCodex(home));
+      await installBrowseeHelper(home);
+      expectSuccess(await runCodex(home));
+      expect(await readConfig(codexHome)).toContain("[mcp_servers.browsee]");
+
+      expectSuccess(await runCodex(home, ["--rollback"]));
+
+      expect(await readConfig(codexHome)).toBe(LOCKED_SERVER);
+      expect(await sentinelOwnership(codexHome)).toEqual({ names: undefined, hashes: undefined });
+    } finally {
+      await rm(home, { recursive: true, force: true });
+    }
+  });
+
+  test.each([false, true])(
+    "a failed install leaves config.toml as it was, plus any concurrent edit (concurrent edit: %p)",
+    async (concurrentEdit) => {
+      const home = await mkdtemp(join(tmpdir(), "cc-codex-browsee-late-failure-"));
+      const codexHome = join(home, ".codex");
+      try {
+        const fake = await createStatefulCodex(home);
+        await installBrowseeHelper(home);
+        await writeConfig(codexHome, LOCKED_SERVER);
+        const failingBin = join(home, "failing-bin");
+        await mkdir(failingBin);
+        const wrapper = join(failingBin, "codex");
+        const edit = concurrentEdit
+          ? `{ printf 'concurrent = true\\n'; cat "$CODEX_HOME/config.toml"; } > "$CODEX_HOME/edited"; mv "$CODEX_HOME/edited" "$CODEX_HOME/config.toml"; `
+          : "";
+        await writeFile(
+          wrapper,
+          `#!/bin/sh\nsh "${gitBashPath(join(fake.bin, "codex"))}" "$@"\nstatus=$?\nif [ "$1:$2" = "plugin:add" ]; then ${edit}mkdir "$CODEX_HOME/.cc-settings-version"; fi\nexit $status\n`,
+        );
+        await chmod(wrapper, 0o755);
+
+        const install = await runCodex(home, [], "codex", {
+          CC_SKIP_CODEX_CLI: "0",
+          PATH: prependTestPath(failingBin),
+        });
+
+        expect(install.exitCode).not.toBe(0);
+        expect(await readConfig(codexHome)).toBe(
+          concurrentEdit ? `concurrent = true\n${LOCKED_SERVER}` : LOCKED_SERVER,
+        );
+        expect(existsSync(join(codexHome, ".cc-settings-version"))).toBe(false);
+        expect(await readFile(fake.calls, "utf8")).not.toMatch(/^mcp /m);
+      } finally {
+        await rm(home, { recursive: true, force: true });
+      }
+    },
+    180_000,
+  );
 });
