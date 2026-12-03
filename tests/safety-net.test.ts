@@ -2362,18 +2362,25 @@ describe("TS safety-net — updates of main or master", () => {
       `echo \${x:-a && git push origin main }`,
       `echo \${x:-a & git push origin main }`,
       `echo \${x:-a; git commit --no-verify -m x }`,
+      `echo \${x:-a | git push origin main }`,
+      `echo \${x:-a|git commit --no-verify -m x }`,
     ]) {
       test(`allow: ${JSON.stringify(cmd)}`, () => expectAllow(cmd, feature));
     }
     // biome-ignore lint/suspicious/noTemplateCurlyInString: a shell expansion
     test("ask: a push after a ${...} with a ; in it is still read", () =>
       expectAsk(`echo \${x:-a;b}; git push origin main`, feature));
+    // biome-ignore lint/suspicious/noTemplateCurlyInString: a shell expansion
+    test("ask: a pipe after a ${...} still splits", () =>
+      expectAsk(`echo \${x:-a} | git push origin main`, feature));
     for (const cmd of [
       `echo \${x:-a;b}; git stash clear`,
       `echo \${x:-a;b} && git stash clear`,
       `echo \${x:-$(git stash clear)}`,
       `echo \${ git stash clear; }`,
       `echo \${|git stash clear;}`,
+      `echo \${ a | git stash clear; }`,
+      `echo \${x:-a|b} | git stash clear`,
       `echo \${x:-a;b; git stash clear`,
     ]) {
       test(`block: ${JSON.stringify(cmd)}`, () => expectBlock(cmd));

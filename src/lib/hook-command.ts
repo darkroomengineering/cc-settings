@@ -887,6 +887,9 @@ function run(text: string, shared: Shared, startScope: number): string {
 export function splitPipes(clean: string): string[] {
   const stages: string[] = [];
   let cur = "";
+  // Open `${`, innermost last, as the scanner keeps them: a `|` inside one is
+  // part of the word, except in bash 5.3's `${ cmd; }` and `${|cmd;}` (true).
+  const braces: boolean[] = [];
   for (let i = 0; i < clean.length; i++) {
     const ch = clean[i] as string;
     if (ch === "\\") {
@@ -899,10 +902,13 @@ export function splitPipes(clean: string): string[] {
       while (j < clean.length && clean[j] !== ch) j += escapes && clean[j] === "\\" ? 2 : 1;
       cur += clean.slice(i, j + 1);
       i = j;
-    } else if (ch === "|") {
+    } else if (ch === "|" && !(braces.at(-1) === false && clean.includes("}", i))) {
       stages.push(cur);
       cur = "";
     } else {
+      if (ch === "{" && clean[i - 1] === "$" && opensExpansion(clean, i)) {
+        braces.push(/[\s|]/.test(clean[i + 1] ?? ""));
+      } else if (ch === "}") braces.pop();
       cur += ch;
     }
   }
