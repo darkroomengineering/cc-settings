@@ -3914,6 +3914,25 @@ function downloadsIn(body: string): boolean {
   );
 }
 
+// Whether a heredoc on `c` runs a download: bash expands `$( ... )` and backticks
+// in the body unless the delimiter is quoted (`<<'EOF'`, `<<"EOF"`, `<<\EOF`).
+function heredocDownloads(c: Command, seg: ShellSegment): boolean {
+  const literal = new Map<string, boolean>();
+  for (const m of seg.clean.matchAll(/<<(?!<)-?\s*(\S+)/g)) {
+    const raw = m[1] as string;
+    const word = raw.replace(/['"\\]/g, "");
+    literal.set(word, (literal.get(word) ?? true) && raw !== word);
+  }
+  return c.heredocWords.some((word) => {
+    const body = seg.heredocs.find((h) => h.word === word)?.body;
+    if (body === undefined || literal.get(word) === true) return false;
+    // The scanner reads each substitution in an expanding body as a segment of its own.
+    return scanShell(`cat <<__BODY__\n${body}__BODY__`)
+      .segments.slice(1)
+      .some((s) => splitPipes(s.clean).some((stage) => DOWNLOADERS.has(parseCommand(stage).word)));
+  });
+}
+
 // A shell, `source`, `.` or `eval` that runs what `curl` or `wget` fetched, with
 // no chance to read it first: the download is piped to a shell's stdin, or is
 // the script operand, a `-c` string or `eval`'s text (`bash <(curl ...)`,
@@ -3941,6 +3960,7 @@ function checkDownloadedScripts(c: Command, earlier: Command[], seg: ShellSegmen
         c.reads.some(processDownload) ||
         (operands.stdin &&
           (c.hereStrings.some(fromDownload) ||
+            heredocDownloads(c, seg) ||
             earlier.some((stage) => DOWNLOADERS.has(stage.word) || stage.args.some(fromDownload))));
     }
   }
