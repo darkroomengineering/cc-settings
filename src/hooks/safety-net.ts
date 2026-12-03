@@ -4067,9 +4067,31 @@ interface GroupWords {
   last: string;
 }
 
-// The readings of `cmd` (see zshGroupReadings). Comments and, when `heredocs`
-// is set, heredoc bodies are copied as they are, and a quote that never closes
-// is read as a character. `unclosed`: a heredoc ran to the end of the line.
+// For each `(` of `text`, the index of the `)` that closes it or -1, and the
+// number of quote characters before each index. Only a backslash escapes a
+// parenthesis here: zsh does not skip quotes when it looks for the `))` of a
+// `((`, and bash does, so a `((` whose `))` spans a quote is read as subshells.
+function parenMatches(text: string): { match: Int32Array; quotes: Int32Array } {
+  const match = new Int32Array(text.length).fill(-1);
+  const quotes = new Int32Array(text.length + 1);
+  const stack: number[] = [];
+  for (let j = 0; j < text.length; j++) {
+    const ch = text[j];
+    quotes[j + 1] = (quotes[j] as number) + (ch === "'" || ch === '"' ? 1 : 0);
+    if (ch === "(") stack.push(j);
+    else if (ch === ")" && stack.length > 0) match[stack.pop() as number] = j;
+    else if (ch === "\\" && j + 1 < text.length) {
+      quotes[j + 2] = quotes[j + 1] as number;
+      j++;
+    }
+  }
+  return { match, quotes };
+}
+
+// The readings of `cmd` (see zshGroupReadings). Comments, quoted heredoc
+// bodies and the text of unquoted ones are copied as they are, and a quote
+// that never closes is read as a character. A backtick is read as a command
+// line of its own. `unclosed`: a heredoc ran to the end of the line.
 function groupReadingsOf(
   cmd: string,
   heredocs: boolean,
@@ -4083,7 +4105,12 @@ function groupReadingsOf(
   // One entry per open `(` that is not a group: the words around a `$(`, `<(`
   // or `x=(`, which its `)` returns to, or null for a subshell.
   const open: Array<GroupWords | null> = [];
-  const pending: Array<{ word: string; strip: boolean }> = [];
+  const pending: Array<{ word: string; strip: boolean; expand: boolean }> = [];
+  // The heredoc bodies still to read, the next one last: where its text ends,
+  // where the line after its delimiter starts, and how many `(` were open when
+  // it started. The shell runs a `$(...)` or a backtick in an unquoted body.
+  const bodies: Array<{ end: number; next: number; depth: number; expand: boolean }> = [];
+  let parens: { match: Int32Array; quotes: Int32Array } | null = null;
   let i = 0;
   const copy = (end: number): string => {
     const s = cmd.slice(i, end);
@@ -4103,15 +4130,20 @@ function groupReadingsOf(
   const newCommand = (): void => {
     at = { word: "", count: 0, first: "", last: "" };
   };
-  // The index past the `)` that balances the `(` at `from`: `$((...))` and
-  // `((...))` are arithmetic, not commands or groups.
-  const arithmeticEnd = (from: number): number => {
-    let depth = 0;
-    for (let j = from; j < cmd.length; j++) {
-      if (cmd[j] === "(") depth++;
-      else if (cmd[j] === ")" && --depth === 0) return j + 1;
-    }
-    return cmd.length;
+  // The index past the `))` of the `((` at `from` when it is arithmetic, else
+  // null: zsh and bash read `((` as two subshells when its first `)` that
+  // closes it is not followed by the `)` of the outer one (`((true) ; x)`).
+  const arithmeticEnd = (from: number): number | null => {
+    parens ??= parenMatches(cmd);
+    const inner = parens.match[from + 1] as number;
+    if (inner < 0 || cmd[inner + 1] !== ")") return null;
+    return parens.quotes[inner + 2] === parens.quotes[from] ? inner + 2 : null;
+  };
+  // Where the text of the heredoc body being read ends, or -1 when the reader
+  // is in a command.
+  const bodyEnd = (): number => {
+    const body = bodies.at(-1);
+    return body !== undefined && open.length === body.depth ? body.end : -1;
   };
   // Whether the `(` at `i` sits in or after an argument word.
   const argumentGroup = (): boolean => {
@@ -4131,7 +4163,41 @@ function groupReadingsOf(
   };
   while (i < cmd.length) {
     const ch = cmd[i] as string;
-    if (ch === "\\") {
+    const textEnd = bodyEnd();
+    const runs = ch === "`" || (ch === "$" && cmd[i + 1] === "(");
+    const body = textEnd >= 0 ? bodies.at(-1) : undefined;
+    if (body !== undefined && (i >= textEnd || !body.expand)) {
+      bodies.pop();
+      copy(Math.max(i, body.next));
+    } else if (body !== undefined && !runs) {
+      // The text of an unquoted heredoc body, up to its next substitution. A
+      // backslash is read as text, as the scanner reads it (scanShell).
+      let j = i + 1;
+      while (j < textEnd && !/[$`]/.test(cmd[j] as string)) j++;
+      copy(Math.min(j, textEnd));
+    } else if (ch === "`") {
+      // The first backtick no backslash escapes closes it, quotes or not.
+      const limit = textEnd >= 0 ? textEnd : cmd.length;
+      let j = i + 1;
+      while (j < limit && cmd[j] !== "`") j += cmd[j] === "\\" ? 2 : 1;
+      const inner =
+        j < limit ? groupReadingsOf(cmd.slice(i + 1, j).replace(/\\`/g, "`"), heredocs) : null;
+      unclosed ||= inner?.unclosed ?? false;
+      if (inner === null) {
+        // A backtick that never closes is read as a character.
+        at.word += copy(i + 1);
+      } else if (inner.readings.length === 0) {
+        at.word += copy(j + 1);
+      } else {
+        pieces.push(
+          text,
+          inner.readings.map((reading) => `\`${reading.replace(/`/g, "\\`")}\``),
+        );
+        text = "";
+        at.word += "``";
+        i = j + 1;
+      }
+    } else if (ch === "\\") {
       at.word += copy(i + 2);
     } else if (ch === "'" || ch === '"' || (ch === "$" && cmd[i + 1] === "'")) {
       const quote = ch === '"' ? '"' : "'";
@@ -4146,7 +4212,8 @@ function groupReadingsOf(
       while (j < cmd.length && cmd[j] !== "\n" && cmd[j] !== "\r") j++;
       copy(j);
     } else if (ch === "$" && cmd[i + 1] === "(") {
-      if (cmd[i + 2] === "(") at.word += copy(arithmeticEnd(i + 1));
+      const end = cmd[i + 2] === "(" ? arithmeticEnd(i + 1) : null;
+      if (end !== null) at.word += copy(end);
       else {
         open.push({ ...at, word: `${at.word}$()` });
         newCommand();
@@ -4166,22 +4233,31 @@ function groupReadingsOf(
       let j = i + (strip ? 3 : 2);
       while (cmd[j] === " " || cmd[j] === "\t") j++;
       const marker = readHeredocWord(cmd, j);
-      if (marker) pending.push({ word: marker.word, strip });
+      if (marker) pending.push({ word: marker.word, strip, expand: !marker.quoted });
       copy(marker ? marker.end : i + 2);
     } else if (ch === "\n" || ch === "\r") {
       endWord();
       newCommand();
       copy(i + (ch === "\r" && cmd[i + 1] === "\n" ? 2 : 1));
-      // Each heredoc's body starts on the line after its `<<WORD`.
-      for (const doc of pending.splice(0)) {
+      // Each heredoc's body starts on the line after its `<<WORD`, or after
+      // the body before it. The shell finds where each ends before it runs
+      // anything in it.
+      let p = i;
+      const found = pending.splice(0).map((doc) => {
         let closed = false;
-        while (i < cmd.length && !closed) {
-          const nl = cmd.indexOf("\n", i);
-          const line = copy(nl < 0 ? cmd.length : nl + 1).replace(/\r?\n$/, "");
+        let end = p;
+        while (p < cmd.length && !closed) {
+          const nl = cmd.indexOf("\n", p);
+          const stop = nl < 0 ? cmd.length : nl + 1;
+          const line = cmd.slice(p, stop).replace(/\r?\n$/, "");
+          end = p;
+          p = stop;
           closed = (doc.strip ? line.replace(/^\t+/, "") : line) === doc.word;
         }
         unclosed ||= !closed;
-      }
+        return { end: closed ? end : p, next: p, depth: open.length, expand: doc.expand };
+      });
+      bodies.push(...found.reverse());
     } else if (ch === " " || ch === "\t" || ch === "<" || ch === ">") {
       endWord();
       copy(i + 1);
@@ -4201,14 +4277,15 @@ function groupReadingsOf(
     } else if (
       at.word === "" &&
       cmd[i + 1] === "(" &&
-      (at.count === 0 || (at.count === 1 && at.first === "for"))
+      (at.count === 0 || (at.count === 1 && at.first === "for")) &&
+      arithmeticEnd(i) !== null
     ) {
-      at.word += copy(arithmeticEnd(i));
+      at.word += copy(arithmeticEnd(i) as number);
     } else {
       const group = argumentGroup() ? groupSpan(cmd, i) : null;
       const next = group === null ? "" : (cmd[group.end] ?? "");
-      const texts =
-        group === null ? null : groupTexts(group.tokens, next === "" || /[\s;&|<>)]/.test(next));
+      const last = next === "" || /[\s;&|<>)]/.test(next);
+      const texts = group === null ? null : groupTexts(group.tokens, last);
       if (group !== null && texts !== null) {
         pieces.push(text, texts);
         text = "";

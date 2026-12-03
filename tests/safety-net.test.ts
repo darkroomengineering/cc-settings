@@ -3619,6 +3619,34 @@ describe("TS safety-net — updates of main or master", () => {
     }
   });
 
+  describe("a zsh glob group in a backtick, a heredoc substitution or a (( that is not arithmetic", () => {
+    const feature = repo("fix/x");
+    for (const cmd of [
+      // A comment in a backtick ends at the closing backtick.
+      "echo `ls #x`; git (push|x) --force origin main",
+      // An unquoted heredoc runs the substitutions in its body.
+      "cat <<EOF\n$(git (push|x) --force origin main)\nEOF",
+      "cat <<EOF\n`git (push|x) --force origin main`\nEOF",
+      "cat <<EOF\nit's $(git (push|x) --force origin main)\nEOF",
+      // `((` is arithmetic only when it closes with `))`; else it opens subshells.
+      "((true) ; git (push|x) --force origin main)",
+      "((true)\ngit (push|x) --force origin main)",
+      "echo $((echo hi) ; git (push|x) --force origin main)",
+      // bash skips quotes when it looks for the `))`, zsh does not.
+      "((echo '))' ; true) ; git (push|x) --force origin main)",
+    ]) {
+      test(`block: ${JSON.stringify(cmd)}`, () => expectBlock(cmd, feature));
+    }
+    for (const cmd of [
+      "cat <<'EOF'\n$(git (push|x) --force origin main)\nEOF",
+      "echo `echo a #x`b",
+      "((1+2))",
+      "x=$(( (1)+(2) ))",
+    ]) {
+      test(`allow: ${JSON.stringify(cmd)}`, () => expectAllow(cmd, feature));
+    }
+  });
+
   describe("alias names a brace list or a split variable gives", () => {
     const feature = repo("fix/x");
     for (const cmd of [
