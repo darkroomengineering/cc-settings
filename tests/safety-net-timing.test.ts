@@ -85,3 +85,16 @@ describe("TS safety-net — line continuations stay bounded in time", () => {
     expect(ms).toBeLessThan(2500);
   });
 });
+
+// biome-ignore lint/suspicious/noTemplateCurlyInString: a shell expansion
+describe("TS safety-net — operators inside ${...} stay bounded in time", () => {
+  // Each `;`, `&` or `|` inside a `${` checks that a `}` can still close it
+  // against one index found up front. Searching the rest of the line at each
+  // one is quadratic: at 512 KB about 400 ms locally against about 12.6 s.
+  test("many operators in one expansion", async () => {
+    await decide("grep KEY README.md");
+    const { decision, ms } = await decide(`echo \${x:-${"a;|".repeat(172000)}}`);
+    expect(decision).toBe("allow");
+    expect(ms).toBeLessThan(2500);
+  });
+});

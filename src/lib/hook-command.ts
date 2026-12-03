@@ -486,6 +486,9 @@ function run(text: string, shared: Shared, startScope: number): string {
   // would copy the text once per continuation.
   const cmd = text;
   const n = cmd.length;
+  // Whether a `}` can still close an open `${` is `i <= lastBrace`: searching
+  // the rest of the text at each operator would make the scan quadratic.
+  const lastBrace = cmd.lastIndexOf("}");
   let i = 0;
   let curScope = startScope;
   // The line continuations stepped over, by the index just past each one, and
@@ -678,7 +681,7 @@ function run(text: string, shared: Shared, startScope: number): string {
     // long as a `}` can still close it (bash rejects a `${` that never closes).
     // `true` marks bash 5.3's `${ cmd; }` and `${|cmd;}`, which hold commands.
     const braces: boolean[] = [];
-    const inWordBraces = (): boolean => braces.at(-1) === false && cmd.includes("}", i);
+    const inWordBraces = (): boolean => braces.at(-1) === false && i <= lastBrace;
     const shiftHere = (): boolean => {
       if (arith === null && expr === 0) return false;
       shared.ambiguous = true;
@@ -791,7 +794,7 @@ function run(text: string, shared: Shared, startScope: number): string {
       } else if (
         ch === "#" &&
         escapedUntil !== i &&
-        !(braces.length > 0 && cmd.includes("}", i)) &&
+        !(braces.length > 0 && i <= lastBrace) &&
         (cur === "" || /\s$/.test(cur))
       ) {
         // A comment runs to the end of the line.
@@ -890,6 +893,7 @@ export function splitPipes(clean: string): string[] {
   // Open `${`, innermost last, as the scanner keeps them: a `|` inside one is
   // part of the word, except in bash 5.3's `${ cmd; }` and `${|cmd;}` (true).
   const braces: boolean[] = [];
+  const lastBrace = clean.lastIndexOf("}");
   for (let i = 0; i < clean.length; i++) {
     const ch = clean[i] as string;
     if (ch === "\\") {
@@ -902,7 +906,7 @@ export function splitPipes(clean: string): string[] {
       while (j < clean.length && clean[j] !== ch) j += escapes && clean[j] === "\\" ? 2 : 1;
       cur += clean.slice(i, j + 1);
       i = j;
-    } else if (ch === "|" && !(braces.at(-1) === false && clean.includes("}", i))) {
+    } else if (ch === "|" && !(braces.at(-1) === false && i <= lastBrace)) {
       stages.push(cur);
       cur = "";
     } else {

@@ -4356,6 +4356,7 @@ function groupReadingsOf(
   let joinGlued: string | undefined;
   let unclosed = false;
   let braces = 0; // open `${`: a `#` inside is text, not a comment
+  const lastBrace = cmd.lastIndexOf("}"); // a `}` can still close it while `i <= lastBrace`
   let at: GroupWords = { word: "", count: 0, first: "", last: "", cond: false };
   // One entry per open `(` that is not a group: the words around a `$(`, `<(`
   // or `x=(`, which its `)` returns to, or null for a subshell.
@@ -4475,7 +4476,7 @@ function groupReadingsOf(
       // A quote that never closes is read as a character, so it does not hide
       // the rest of the line.
       at.word += j < 0 || j >= cmd.length ? copy(i + 1) : copy(j + 1);
-    } else if (ch === "#" && at.word === "" && !(braces > 0 && cmd.includes("}", i))) {
+    } else if (ch === "#" && at.word === "" && !(braces > 0 && i <= lastBrace)) {
       let j = i;
       while (j < cmd.length && cmd[j] !== "\n" && cmd[j] !== "\r") j++;
       copy(j);
