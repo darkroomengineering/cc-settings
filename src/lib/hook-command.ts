@@ -434,14 +434,24 @@ function run(cmd: string, shared: Shared, startScope: number): void {
 
   // Whether the `$((` at `i` is arithmetic. Bash and zsh read it as a command
   // substitution holding a subshell when the `)` that closes the inner `(` is
-  // not the `))` (`$((x) ; git stash clear)` runs the second command).
+  // not the `))` (`$((x) ; git stash clear)` runs the second command). Quoted
+  // parentheses are not delimiters, and an unbalanced one reads as a command so
+  // its contents still reach the rules.
   function isArithmetic(): boolean {
     let depth = 0;
     for (let j = i + 2; j < n; j++) {
-      if (cmd[j] === "(") depth++;
-      else if (cmd[j] === ")" && --depth === 0) return cmd[j + 1] === ")";
+      const c = cmd[j];
+      if (c === "\\") j++;
+      else if (c === "'") {
+        j++;
+        while (j < n && cmd[j] !== "'") j++;
+      } else if (c === '"') {
+        j++;
+        while (j < n && cmd[j] !== '"') j += cmd[j] === "\\" ? 2 : 1;
+      } else if (c === "(") depth++;
+      else if (c === ")" && --depth === 0) return cmd[j + 1] === ")";
     }
-    return true;
+    return false;
   }
 
   // `$((...))` is arithmetic, not a command.

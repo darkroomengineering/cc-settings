@@ -3688,6 +3688,9 @@ describe("TS safety-net — updates of main or master", () => {
       "echo $((x) ; git reset --merge)",
       'echo "$((x) ; git stash clear)"',
       "x=$((y) ; git stash clear)",
+      'echo $((echo "))" ; git stash clear) )',
+      "echo $((echo '))' ; git stash clear) )",
+      'echo $((echo "(" ; git stash clear)',
     ]) {
       test(`block: ${JSON.stringify(cmd)}`, () => expectBlock(cmd, feature));
     }
