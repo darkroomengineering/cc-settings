@@ -367,6 +367,16 @@ export function continuationReadings(cmd: string): string[] {
   ];
 }
 
+/** Whether the `{` at `at` opens a `${` the shell expands: the `$` before it
+ *  neither is escaped nor is the second half of a `$$`. */
+export function opensExpansion(text: string, at: number): boolean {
+  let dollars = 0;
+  while (text[at - 1 - dollars] === "$") dollars++;
+  let slashes = 0;
+  while (text[at - 1 - dollars - slashes] === "\\") slashes++;
+  return (dollars - (slashes % 2)) % 2 === 1;
+}
+
 function read(text: string, shifts: boolean): Shared {
   const shared: Shared = {
     segments: [],
@@ -768,7 +778,7 @@ function run(cmd: string, shared: Shared, startScope: number): void {
       } else {
         if (ch === "{" && cmd[i - 1] === "$") {
           expr++;
-          braces++;
+          if (opensExpansion(cmd, i)) braces++;
         } else if (ch === "[" && /[\w$]/.test(cmd[i - 1] ?? "")) expr++;
         else if ((ch === "}" || ch === "]") && expr > 0) expr--;
         if (ch === "}" && braces > 0) braces--;
@@ -933,7 +943,7 @@ export function shellWords(stage: string, quoted?: boolean[]): string[] {
       quoted?.push(false);
       i += op.length - 1;
     } else {
-      if (ch === "{" && text[i - 1] === "$") braces++;
+      if (ch === "{" && opensExpansion(text, i)) braces++;
       else if (ch === "}" && braces > 0) braces--;
       add(ch, ch === "$");
     }

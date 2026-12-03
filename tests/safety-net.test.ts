@@ -2238,6 +2238,12 @@ describe("TS safety-net — updates of main or master", () => {
       test(`allow: ${JSON.stringify(cmd)}`, () => expectAllow(cmd));
     }
     test("block: a command after echo a#b is still read", () => expectBlock("echo a#b; rm -rf ~"));
+    // `\$` and `$$` are not expansions, so a `{` after them opens nothing and
+    // the `#` after it is a real comment: its quote must not swallow the next line.
+    for (const dollars of ["\\$", "$$", "\\$$$"]) {
+      test(`block: # after ${dollars}{ is a comment`, () =>
+        expectBlock(`echo ${dollars}{ # '\ng\\it stash clear\n: \\' }`));
+    }
   });
 
   describe("quoted heredoc: backslash-newline is literal", () => {

@@ -31,6 +31,7 @@ import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, posix, relative, resolve, sep } from "node:path";
 import {
   continuationReadings,
+  opensExpansion,
   type ParsedShellCommand,
   PROCESS_SUBSTITUTION_RE,
   parseShellCommand,
@@ -4388,7 +4389,7 @@ function groupReadingsOf(
       else newCommand();
       copy(i + 1);
     } else if (ch !== "(") {
-      if (ch === "{" && cmd[i - 1] === "$") braces++;
+      if (ch === "{" && opensExpansion(cmd, i)) braces++;
       else if (ch === "}" && braces > 0) braces--;
       at.word += copy(i + 1);
     } else if (
