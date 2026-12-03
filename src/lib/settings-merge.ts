@@ -362,6 +362,7 @@ const NON_DROPPABLE_PERMISSION_PATH_RE =
 
 const NON_DROPPABLE_DENY_RULES = new Set([
   "Bash(rm -rf /)",
+  "Bash(rm -rf /:*)",
   "Bash(rm -rf /usr*)",
   "Bash(rm -rf /etc*)",
   "Bash(rm -rf /System*)",
@@ -371,7 +372,8 @@ const NON_DROPPABLE_DENY_RULES = new Set([
   "Bash(rm -rf /Applications*)",
   "Bash(rm -rf /opt*)",
   "Bash(rm -rf /var*)",
-  "Bash(rm -rf /private*)",
+  "Bash(rm -rf /private/etc*)",
+  "Bash(rm -rf /private/var*)",
   "Bash(rm -rf /Users)",
   "Bash(rm -rf /home)",
   "Bash(rm -rf ~)",
@@ -388,7 +390,8 @@ const NON_DROPPABLE_DENY_RULES = new Set([
   "Bash(rm -fr /Applications*)",
   "Bash(rm -fr /opt*)",
   "Bash(rm -fr /var*)",
-  "Bash(rm -fr /private*)",
+  "Bash(rm -fr /private/etc*)",
+  "Bash(rm -fr /private/var*)",
   "Bash(rm -fr /Users)",
   "Bash(rm -fr /home)",
   "Bash(rm -fr ~:*)",
