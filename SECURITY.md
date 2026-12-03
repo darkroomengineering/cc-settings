@@ -649,12 +649,17 @@ the push rule:
   comments and arithmetic, so a `<<'X'` in a comment or a quote cannot pair
   with a later line `X`. Inside `${...}`, `;`, `&` and `|` are part of the
   word (`echo ${x:-a;b}` is one command); in bash 5.3's `${ cmd; }` and
-  `${|cmd;}` they separate commands. A backslash before a CRLF is removed the
-  same way, though bash keeps it and splits the line there, so a command after
-  it is read as part of the line before. This holds for every rule that judges
-  one command at a time. Within a command, the parser and the rules that read
-  the line as text still remove every backslash-newline, single quotes
-  included.
+  `${|cmd;}` they separate commands. The split of a command into pipeline
+  stages reads `|` the same way. Inside a backtick, the scanner first decodes
+  the text as bash does: it removes each line continuation, inside inner
+  single quotes too, and reads `\\`, `` \` `` and `\$` as the plain character.
+  A `$((` whose `))` is split by a line continuation is read both as
+  arithmetic and as a command substitution. A backslash before a CRLF is
+  removed like a line continuation, though bash keeps it and splits the line
+  there, so a command after it is read as part of the line before. This holds
+  for every rule that judges one command at a time. Within a command, the
+  parser and the rules that read the line as text still remove every
+  backslash-newline, single quotes included.
 - **Letter case.** safety-net matches command words in any letter case, on
   every platform: `GIT`, `Rm` and `/USR/BIN/GIT` are read as git and rm.
   macOS and Windows resolve those spellings to the same program. On a
