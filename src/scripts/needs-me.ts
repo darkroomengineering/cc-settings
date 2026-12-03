@@ -4,8 +4,9 @@
 // question the current session is waiting on. The three sources run
 // concurrently and each degrades to "unavailable: <reason>" on its own.
 //
-// `--refresh-prs <cwd>` is the statusline's background refresher: it fetches
-// the open-PR count for <cwd> into the cache the statusline reads, then exits.
+// `--refresh-prs <cwd> <generation>` is the statusline's background refresher:
+// it fetches the open-PR count for <cwd> into the cache the statusline reads,
+// releases the claim generation it was started under, then exits.
 
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
@@ -250,8 +251,9 @@ export function formatReport(report: NeedsMeReport): string {
 // ── CLI ──────────────────────────────────────────────────────────────────────
 
 async function main(argv: string[]): Promise<number> {
-  if (argv[0] === "--refresh-prs" && argv[1] && argv.length === 2) {
+  if (argv[0] === "--refresh-prs" && argv[1] && argv.length === 3 && /^\d+$/.test(argv[2] ?? "")) {
     const cwd = argv[1];
+    const generation = Number(argv[2]);
     try {
       const open = await fetchPrs(cwd).then(
         (prs) => prs.length,
@@ -260,7 +262,7 @@ async function main(argv: string[]): Promise<number> {
       await writePrCount(cwd, open).catch(() => {});
       await prunePrCache();
     } finally {
-      await releasePrRefresh(cwd);
+      await releasePrRefresh(cwd, generation);
     }
     return 0;
   }

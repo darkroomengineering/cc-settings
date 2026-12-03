@@ -3680,6 +3680,31 @@ describe("TS safety-net — updates of main or master", () => {
     }
   });
 
+  describe("$(( that does not close with )) is a substitution", () => {
+    const feature = repo("fix/x");
+    for (const cmd of [
+      "echo $((x) ; git stash clear)",
+      "echo $((x) ; git checkout -- .)",
+      "echo $((x) ; git reset --merge)",
+      'echo "$((x) ; git stash clear)"',
+      "x=$((y) ; git stash clear)",
+      'echo $((echo "))" ; git stash clear) )',
+      "echo $((echo '))' ; git stash clear) )",
+      'echo $((echo "(" ; git stash clear)',
+    ]) {
+      test(`block: ${JSON.stringify(cmd)}`, () => expectBlock(cmd, feature));
+    }
+    for (const cmd of [
+      "echo $(( 1 + 2 ))",
+      "(( i++ ))",
+      "echo $(( (1+2) * 3 ))",
+      'echo "$(( (1+2) * 3 ))"',
+      "echo $(( (1) ))",
+    ]) {
+      test(`allow: ${JSON.stringify(cmd)}`, () => expectAllow(cmd, feature));
+    }
+  });
+
   describe("alias names a brace list or a split variable gives", () => {
     const feature = repo("fix/x");
     for (const cmd of [

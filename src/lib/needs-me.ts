@@ -5,8 +5,8 @@
 // must never wait on `gh`.
 
 import { spawn } from "node:child_process";
-import { link, mkdir, open, readdir, readFile, rename, stat, unlink } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { mkdir, open, readdir, readFile, stat, unlink, utimes } from "node:fs/promises";
+import { join } from "node:path";
 import { z } from "zod";
 import { isPlainObject, readState, writeState } from "./hook-runtime.ts";
 import { CLAUDE_DIR, claudePath, hookBunArgv } from "./platform.ts";
@@ -274,8 +274,9 @@ export function summarizePrs(raw: unknown): PrSummary[] {
 
 // One file per working directory under ~/.claude/tmp/needs-me-prs/, so
 // concurrent statuslines never read-modify-write a shared file. A refresh is
-// claimed by creating `<key>.claim` exclusively; only the process that creates
-// it starts `gh`, and the refresher deletes it when done.
+// claimed by creating the next `<key>.claim[.N]` generation exclusively; only
+// the process that creates it starts `gh`, and the refresher backdates it when
+// done so the next claimant takes the following generation.
 // `open` is null when the last refresh failed (no gh, no auth, not a GitHub
 // repo); `at` still advances, so a failing source is retried once per TTL.
 export const PR_CACHE_DIR = "needs-me-prs";
@@ -301,8 +302,12 @@ export function prCacheName(cwd: string): string {
   return `${PR_CACHE_DIR}/${prCacheKey(cwd)}.json`;
 }
 
-function prClaimPath(cwd: string): string {
-  return join(claudePath("tmp"), PR_CACHE_DIR, `${prCacheKey(cwd)}.claim`);
+function prClaimDir(): string {
+  return join(claudePath("tmp"), PR_CACHE_DIR);
+}
+
+function prClaimPath(dir: string, key: string, generation: number): string {
+  return join(dir, generation === 0 ? `${key}.claim` : `${key}.claim.${generation}`);
 }
 
 export async function readPrCacheEntry(cwd: string): Promise<PrCacheEntry | null> {
@@ -315,51 +320,65 @@ export async function writePrCount(cwd: string, open: number | null, now = Date.
   await writeState(prCacheName(cwd), { cwd, at: now, open } satisfies PrCacheEntry);
 }
 
-/** Create the claim file exclusively. A claim older than PR_CLAIM_STALE_MS is
- *  moved aside first. Rename moves whatever file is there now, which can be a
- *  fresh claim another process created after this one judged the old one
- *  stale; the inode check catches that and links the fresh claim back. The
- *  old file stays on disk until the new claim exists, so the filesystem cannot
- *  hand the new claim the old inode number, and inodes compare as bigint
- *  because a Windows file ID does not fit a double. */
-export async function claimPrRefresh(cwd: string, now = Date.now()): Promise<boolean> {
-  const path = prClaimPath(cwd);
-  await mkdir(dirname(path), { recursive: true });
-  const create = async () => {
-    await (await open(path, "wx")).close();
-    return true;
-  };
-  try {
-    return await create();
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "EEXIST") return false;
+/** Generations of this key's claim files in `dir`, ascending. */
+async function claimGenerations(dir: string, key: string): Promise<number[]> {
+  const prefix = `${key}.claim`;
+  const names = await readdir(dir);
+  const gens: number[] = [];
+  for (const name of names) {
+    const suffix = name.startsWith(prefix) ? name.slice(prefix.length) : null;
+    if (suffix === "") gens.push(0);
+    else if (suffix !== null && /^\.\d+$/.test(suffix)) gens.push(Number(suffix.slice(1)));
   }
+  return gens.sort((a, b) => a - b);
+}
+
+/** Take the claim by creating the next generation's file exclusively. That one
+ *  create is the whole step: it moves nothing, so when several callers judge
+ *  the same claim stale, or none exists, only the first create succeeds and
+ *  the rest see EEXIST. A generation's name is never reused (release keeps the
+ *  newest file, backdated), so a caller that judged an older claim stale
+ *  cannot create over a newer one. Returns the generation won, or null. */
+export async function claimPrRefresh(cwd: string, now = Date.now()): Promise<number | null> {
+  const dir = prClaimDir();
+  const key = prCacheKey(cwd);
   try {
-    const seen = await stat(path, { bigint: true });
-    if (now - Number(seen.mtimeMs) <= PR_CLAIM_STALE_MS) return false;
-    const aside = `${path}.${process.pid}-${Math.random().toString(36).slice(2)}.stale`;
-    await rename(path, aside);
-    if ((await stat(aside, { bigint: true })).ino !== seen.ino) {
-      await link(aside, path).catch(() => {});
-      await unlink(aside).catch(() => {});
-      return false;
+    await mkdir(dir, { recursive: true });
+    const newest = (await claimGenerations(dir, key)).at(-1);
+    if (newest !== undefined) {
+      const held = await stat(prClaimPath(dir, key, newest));
+      if (now - held.mtimeMs <= PR_CLAIM_STALE_MS) return null;
     }
-    try {
-      return await create();
-    } finally {
-      await unlink(aside).catch(() => {});
-    }
+    const generation = (newest ?? -1) + 1;
+    await (await open(prClaimPath(dir, key, generation), "wx")).close();
+    return generation;
   } catch {
-    return false;
+    return null;
   }
 }
 
-export async function releasePrRefresh(cwd: string): Promise<void> {
-  await unlink(prClaimPath(cwd)).catch(() => {});
+/** Backdate the claim this refresher won and delete the generations before
+ *  it. Only its own generation: a refresher that outlived its claim must not
+ *  expire a successor's. The backdated file stays until the weekly prune:
+ *  deleting it would let its name be created again. */
+export async function releasePrRefresh(cwd: string, generation: number): Promise<void> {
+  const dir = prClaimDir();
+  const key = prCacheKey(cwd);
+  const stale = new Date(Date.now() - PR_CLAIM_STALE_MS - 1);
+  await utimes(prClaimPath(dir, key, generation), stale, stale).catch(() => {});
+  const older = (await claimGenerations(dir, key).catch(() => [])).filter(
+    (gen) => gen < generation,
+  );
+  await Promise.all(older.map((gen) => unlink(prClaimPath(dir, key, gen)).catch(() => {})));
 }
 
 /** Delete entries and claims nobody has touched in a week. Runs in the
- *  background refresher, never on the statusline's path. */
+ *  background refresher, never on the statusline's path.
+ *  SHORTCUT: pruning a key's newest claim lets generation 0 be created again,
+ *  so a claimant that read that claim just before the prune and one that reads
+ *  the emptied directory can both win.
+ *  ceiling: a directory idle for a week and two claims racing the prune; costs one extra `gh` call
+ *  upgrade: keep each key's newest claim if duplicate refreshes ever show up */
 export async function prunePrCache(now = Date.now()): Promise<void> {
   const dir = join(claudePath("tmp"), PR_CACHE_DIR);
   const names = await readdir(dir).catch(() => [] as string[]);
@@ -374,15 +393,16 @@ export async function prunePrCache(now = Date.now()): Promise<void> {
 
 const NEEDS_ME_SCRIPT = join(import.meta.dir, "..", "scripts", "needs-me.ts");
 
-function startRefresher(cwd: string): void {
+function startRefresher(cwd: string, generation: number): void {
   const [bin = "bun", ...args] = hookBunArgv();
-  const child = spawn(bin, [...args, NEEDS_ME_SCRIPT, "--refresh-prs", cwd], {
+  const argv = [...args, NEEDS_ME_SCRIPT, "--refresh-prs", cwd, String(generation)];
+  const child = spawn(bin, argv, {
     cwd,
     detached: true,
     stdio: "ignore",
     windowsHide: true,
   });
-  child.on("error", () => void releasePrRefresh(cwd));
+  child.on("error", () => void releasePrRefresh(cwd, generation));
   child.unref();
 }
 
@@ -393,11 +413,12 @@ export async function cachedPrCount(cwd: string, now = Date.now()): Promise<numb
   const entry = await readPrCacheEntry(cwd);
   if (!entry || now - entry.at > PR_CACHE_TTL_MS) {
     try {
-      if (await claimPrRefresh(cwd, now)) {
+      const generation = await claimPrRefresh(cwd, now);
+      if (generation !== null) {
         try {
-          startRefresher(cwd);
+          startRefresher(cwd, generation);
         } catch {
-          await releasePrRefresh(cwd);
+          await releasePrRefresh(cwd, generation);
         }
       }
     } catch {

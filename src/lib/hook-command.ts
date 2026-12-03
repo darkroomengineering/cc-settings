@@ -432,6 +432,28 @@ function run(cmd: string, shared: Shared, startScope: number): void {
     return inner;
   }
 
+  // Whether the `$((` at `i` is arithmetic. Bash and zsh read it as a command
+  // substitution holding a subshell when the `)` that closes the inner `(` is
+  // not the `))` (`$((x) ; git stash clear)` runs the second command). Quoted
+  // parentheses are not delimiters, and an unbalanced one reads as a command so
+  // its contents still reach the rules.
+  function isArithmetic(): boolean {
+    let depth = 0;
+    for (let j = i + 2; j < n; j++) {
+      const c = cmd[j];
+      if (c === "\\") j++;
+      else if (c === "'") {
+        j++;
+        while (j < n && cmd[j] !== "'") j++;
+      } else if (c === '"') {
+        j++;
+        while (j < n && cmd[j] !== '"') j += cmd[j] === "\\" ? 2 : 1;
+      } else if (c === "(") depth++;
+      else if (c === ")" && --depth === 0) return cmd[j + 1] === ")";
+    }
+    return false;
+  }
+
   // `$((...))` is arithmetic, not a command.
   function skipArithmetic(): string {
     let depth = 0;
@@ -562,7 +584,7 @@ function run(cmd: string, shared: Shared, startScope: number): void {
             i++;
             closed = true;
             break;
-          } else if (c === "$" && cmd[i + 1] === "(" && cmd[i + 2] === "(") {
+          } else if (c === "$" && cmd[i + 1] === "(" && cmd[i + 2] === "(" && isArithmetic()) {
             cur += skipArithmetic();
           } else if (c === "$" && cmd[i + 1] === "(") {
             cur += SUBSTITUTION;
@@ -578,7 +600,7 @@ function run(cmd: string, shared: Shared, startScope: number): void {
         if (!closed) shared.unterminated = true;
       } else if (ch === "$" && cmd[i + 1] === "'") {
         cur += readAnsiC();
-      } else if (ch === "$" && cmd[i + 1] === "(" && cmd[i + 2] === "(") {
+      } else if (ch === "$" && cmd[i + 1] === "(" && cmd[i + 2] === "(" && isArithmetic()) {
         cur += skipArithmetic();
       } else if (ch === "$" && cmd[i + 1] === "(") {
         substitute(readSubstitution());
