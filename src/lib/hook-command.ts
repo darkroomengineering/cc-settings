@@ -400,20 +400,34 @@ export function scanShell(cmd: string): ShellScan {
 /** Reads the delimiter word after `<<` / `<<-` starting at `j`. Bash removes
  *  quotes and backslashes from it, as shellWords does for `heredocWords`, and
  *  any quoting at all (`'EOF'`, `"E"OF`, `E\OF`) leaves the body unexpanded.
- *  A backslash-newline outside single quotes is removed and quotes nothing.
- *  Null when a quote in it never closes, or there is no word. */
+ *  A backslash-newline outside single quotes is removed and quotes nothing;
+ *  `joins` holds where each one starts. Null when a quote in it never closes,
+ *  or there is no word. */
 export function readHeredocWord(
   cmd: string,
   j: number,
-): { word: string; quoted: boolean; end: number } | null {
+): { word: string; quoted: boolean; end: number; joins: number[] } | null {
   const n = cmd.length;
   let word = "";
   let quoted = false;
+  const joins: number[] = [];
+  // The index past the line continuations from `p` on, each one recorded.
+  const pass = (p: number): number => {
+    let q = p;
+    for (let k = continuationAt(cmd, q); k > 0; k = continuationAt(cmd, q)) {
+      joins.push(q);
+      q += k;
+    }
+    return q;
+  };
   while (j < n) {
     const c = cmd[j] as string;
-    if (c === "'" || (c === "$" && cmd[j + 1] === "'")) {
-      const ansi = c === "$";
-      const start = j + (ansi ? 2 : 1);
+    // `$\<newline>'EOF'` is `$'EOF'`: bash removes the continuation first.
+    let next = j + 1;
+    while (c === "$" && continuationAt(cmd, next) > 0) next += continuationAt(cmd, next);
+    const ansi = c === "$" && cmd[next] === "'";
+    if (c === "'" || ansi) {
+      const start = ansi ? pass(j + 1) + 1 : j + 1;
       let k = start;
       while (k < n && cmd[k] !== "'") k += ansi && cmd[k] === "\\" ? 2 : 1;
       if (k >= n) return null;
@@ -424,9 +438,8 @@ export function readHeredocWord(
     } else if (c === '"') {
       let k = j + 1;
       while (k < n && cmd[k] !== '"') {
-        const joined = continuationAt(cmd, k);
-        if (joined > 0) {
-          k += joined;
+        if (continuationAt(cmd, k) > 0) {
+          k = pass(k);
           continue;
         }
         if (cmd[k] === "\\" && /["\\$`]/.test(cmd[k + 1] ?? "")) k++;
@@ -437,7 +450,7 @@ export function readHeredocWord(
       quoted = true;
       j = k + 1;
     } else if (continuationAt(cmd, j) > 0) {
-      j += continuationAt(cmd, j);
+      j = pass(j);
     } else if (c === "\\") {
       word += cmd[j + 1] ?? "";
       quoted = true;
@@ -449,7 +462,7 @@ export function readHeredocWord(
       j++;
     }
   }
-  return word === "" && !quoted ? null : { word, quoted, end: j };
+  return word === "" && !quoted ? null : { word, quoted, end: j, joins };
 }
 
 // Scans `text` into shared.segments, starting in scope `startScope`. Returns
@@ -772,6 +785,7 @@ function run(text: string, shared: Shared, startScope: number): string {
         while (cmd[j] === " " || cmd[j] === "\t") j = skip(j + 1);
         const marker = readHeredocWord(cmd, j);
         if (marker) {
+          for (const start of marker.joins) join(start);
           heredocs.push({ word: marker.word, strip, expand: !marker.quoted });
           cur += textOf(i, marker.end);
           i = marker.end;

@@ -2334,6 +2334,10 @@ describe("TS safety-net — updates of main or master", () => {
       expectAllow('echo "git stash \\\nclear"; ls'));
     test("allow: glob-like text in a quoted heredoc with a backslash line stays text", () =>
       expectAllow("cat <<'EOF'\nfoo \\\necho x($HOME)\nEOF\necho ok"));
+    test("block: a backslash-newline between $ and ' still makes an ANSI-C delimiter", () =>
+      expectBlock("cat <<$\\\n'EOF'\nhi\nEOF\ngit stash clear"));
+    test("allow: the body of <<$\\<newline>'EOF' stays text", () =>
+      expectAllow("cat <<$\\\n'EOF'\ngit stash clear\nEOF\nls"));
   });
 
   // biome-ignore lint/suspicious/noTemplateCurlyInString: a shell expansion
@@ -4504,6 +4508,7 @@ describe("shared scanner and parser — arithmetic shifts and wrappers", () => {
     expect(scanShell("echo a \\\nb 'c \\\nd' # e \\\nf").text).toBe("echo a b 'c \\\nd' # e \\\nf");
     expect(scanShell("cat <<EOF\nfoo \\\nbar\nEOF").text).toBe("cat <<EOF\nfoo bar\nEOF");
     expect(scanShell("cat <<'EOF'\nfoo \\\nEOF").text).toBe("cat <<'EOF'\nfoo \\\nEOF");
+    expect(scanShell("cat <<$\\\n'EOF'\nhi\nEOF").text).toBe("cat <<$'EOF'\nhi\nEOF");
   });
 
   test("an unquoted heredoc joins its backslash-newline lines", () => {
