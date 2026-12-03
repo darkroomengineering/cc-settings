@@ -285,8 +285,10 @@ export interface ShellScan {
    *  an array index or literal): the scan with every such `<<` as a heredoc, then the scan
    *  with every one as a shift. Neither is trusted alone: a shift read as a
    *  heredoc swallows the lines after it, and a heredoc read as a shift has its
-   *  body scanned as commands, where a quote can swallow them too. A rule that
-   *  follows state from one command to the next reads each of them. */
+   *  body scanned as commands, where a quote can swallow them too. A `$((`
+   *  whose `))` is split by a line continuation is read the same two ways: as
+   *  a command substitution in the first scan, as arithmetic in the second. A
+   *  rule that follows state from one command to the next reads each of them. */
   readings?: [ShellScan, ShellScan];
 }
 
@@ -301,9 +303,10 @@ interface Shared {
   segments: ShellSegment[];
   scopeParents: number[];
   unterminated: boolean;
-  /** Read a `<<` in an arithmetic-looking place as a shift, not a heredoc. */
+  /** Read a `<<` in an arithmetic-looking place as a shift, not a heredoc,
+   *  and a `$((` whose `))` is split by a line continuation as arithmetic. */
   shifts: boolean;
-  /** The command holds such a `<<`. */
+  /** The command holds such a `<<` or `$((`. */
   ambiguous: boolean;
   /** See ShellScan.text. */
   text: string;
@@ -581,9 +584,16 @@ function run(text: string, shared: Shared, startScope: number): string {
         j++;
         while (j < n && cmd[j] !== '"') j += cmd[j] === "\\" ? 2 : 1;
       } else if (c === "(") depth++;
-      // Not `skip(j + 1)`: `j` may sit in a heredoc body, where a
-      // backslash-newline is text. `)\<newline>)` reads as a command.
-      else if (c === ")" && --depth === 0) return cmd[j + 1] === ")";
+      else if (c === ")" && --depth === 0) {
+        if (cmd[j + 1] === ")") return true;
+        // `)\<newline>)` closes arithmetic in bash, unless `j` sits in a
+        // heredoc body, where the continuation is text: read it both ways.
+        let q = j + 1;
+        while (continuationAt(cmd, q) > 0) q += continuationAt(cmd, q);
+        if (q === j + 1 || cmd[q] !== ")") return false;
+        shared.ambiguous = true;
+        return shared.shifts;
+      }
     }
     return false;
   }
@@ -593,6 +603,10 @@ function run(text: string, shared: Shared, startScope: number): string {
     let depth = 0;
     const start = i;
     while (i < n) {
+      if (continuationAt(cmd, i) > 0) {
+        i = skip(i);
+        continue;
+      }
       if (cmd[i] === "(") depth++;
       else if (cmd[i] === ")" && --depth === 0) {
         i++;
@@ -600,7 +614,7 @@ function run(text: string, shared: Shared, startScope: number): string {
       }
       i++;
     }
-    return cmd.slice(start, i);
+    return textOf(start, i);
   }
 
   // `$'...'` whose quote is at `quote`: backslash escapes can include `\'`.

@@ -2338,6 +2338,10 @@ describe("TS safety-net — updates of main or master", () => {
       expectBlock("cat <<$\\\n'EOF'\nhi\nEOF\ngit stash clear"));
     test("allow: the body of <<$\\<newline>'EOF' stays text", () =>
       expectAllow("cat <<$\\\n'EOF'\ngit stash clear\nEOF\nls"));
+    test("block: a $(( )) whose )) is split by a backslash-newline is arithmetic", () =>
+      expectBlock("echo $((1<<X\n)\\\n)\ngit stash clear\nX"));
+    test("allow: arithmetic whose )) is split by a backslash-newline", () =>
+      expectAllow("echo $((1<<2)\\\n)"));
   });
 
   // biome-ignore lint/suspicious/noTemplateCurlyInString: a shell expansion
@@ -4521,6 +4525,14 @@ describe("shared scanner and parser — arithmetic shifts and wrappers", () => {
   test("operators inside ${...} stay in the word", () => {
     // biome-ignore lint/suspicious/noTemplateCurlyInString: a shell expansion
     expect(commands(scanShell("echo ${x:-a;b} && ls"))).toEqual(["echo ${x:-a;b}", "ls"]);
+  });
+
+  test("a $(( whose )) is split by a backslash-newline is read both ways", () => {
+    const scan = scanShell("echo $((1<<X\n)\\\n)\ngit stash clear\nX");
+    const [asCommand, asArithmetic] = scan.readings ?? [];
+    expect(commands(asCommand)).not.toContain("git stash clear");
+    expect(commands(asArithmetic)).toContain("git stash clear");
+    expect(asArithmetic?.text).toBe("echo $((1<<X\n))\ngit stash clear\nX");
   });
 
   test("a command with no such << has a single reading", () => {
