@@ -33,6 +33,7 @@ import {
   type ParsedShellCommand,
   PROCESS_SUBSTITUTION_RE,
   parseShellCommand,
+  readHeredocWord,
   type ShellScan,
   type ShellSegment,
   SUBSTITUTION,
@@ -992,6 +993,7 @@ function reparse(words: string[], c: Command): Command {
     word: again.word,
     typed: again.typed,
     args: again.args,
+    lead: again.lead,
     env: { ...c.env, ...again.env },
     viaXargs: c.viaXargs || again.viaXargs,
     xargsReshapes: c.xargsReshapes || again.xargsReshapes,
@@ -1579,21 +1581,137 @@ function trackState(c: Command, ctx: ShellCtx, seg: ShellSegment): void {
     // rest of its chain does.
     if (ctx.after === "||") ctx.elseDirs = otherDirs([...ctx.elseDirs, ...before]);
     else if (ctx.after === "&&") ctx.chainDirs.push(...before);
-  } else trackAliases(c, ctx, 0, seg.clean);
+  }
+  // Any command may write an alias table entry (`read`, `${T[k]:=v}`).
+  trackAliases(c, ctx, 0, seg.clean);
 }
 
 // bash and zsh reject `$` in an alias name, so no command word is this key. It
 // holds the texts of aliases whose name the hook cannot read: any command word
 // may run them.
 const ANY_ALIAS = "$";
-const ALIAS_TABLE_RE = /^(?:BASH_ALIASES|aliases)\[(.*?)\](\+?)=(.*)$/s;
+// An alias text the hook cannot read (`read 'BASH_ALIASES[p]'`): running the
+// name asks. No command line the hook reads as text holds a NUL.
+const UNREAD_ALIAS = "\0";
+// bash's alias table, and zsh's tables of aliases, global aliases and functions:
+// an entry in any of them runs its text when its name is the command word.
+const ALIAS_TABLE = "(?:BASH_ALIASES|g?aliases|functions)";
+const ALIAS_TABLE_RE = new RegExp(`^${ALIAS_TABLE}\\[(.*?)\\](\\+?)=(.*)$`, "s");
+const ALIAS_STAGE_RE = new RegExp(`${ALIAS_TABLE}\\[`);
+const ALIAS_TARGET_RE = new RegExp(`^${ALIAS_TABLE}\\[(.*)\\]$`, "s");
+const ALIAS_DEFAULT_HEAD_RE = new RegExp(`\\$\\{${ALIAS_TABLE}\\[`, "y");
+const DECLARE_BUILTINS = new Set(["declare", "typeset", "local", "readonly"]);
+
+// The `${BASH_ALIASES[p]:=TEXT}` defaults in `stage` (also `=` and `::=`),
+// each of which sets the entry when it is unset: the key and the text, or
+// UNREAD_ALIAS for a text that is more than plain words or one single-quoted
+// string. Text in single quotes or behind a backslash is not expanded, so it
+// sets nothing. One pass with a stack of the open `${`, so a line of many
+// unclosed ones stays linear.
+function aliasDefaults(stage: string): Array<[string, string]> {
+  const found: Array<[string, string]> = [];
+  // Each open `${`: its key while it is read, then the start of its default
+  // text and whether it opened inside double quotes; null for any other `${`.
+  const open: Array<{ key: number } | { key: string; from: number; quoted: boolean } | null> = [];
+  let dq = false;
+  for (let j = 0; j < stage.length; j++) {
+    const ch = stage[j] as string;
+    const top = open.at(-1);
+    if (ch === "\\") j++;
+    else if (ch === "'" && !dq) {
+      const end = stage.indexOf("'", j + 1);
+      if (end < 0) break;
+      j = end;
+    } else if (ch === '"') dq = !dq;
+    else if (ch === "$" && stage[j + 1] === "{") {
+      ALIAS_DEFAULT_HEAD_RE.lastIndex = j;
+      const head = ALIAS_DEFAULT_HEAD_RE.exec(stage);
+      open.push(head ? { key: j + head[0].length } : null);
+      j = head ? j + head[0].length - 1 : j + 1;
+    } else if (ch === "]" && top && !("from" in top)) {
+      const op = /^:{0,2}=/.exec(stage.slice(j + 1, j + 4))?.[0];
+      const key = stage.slice(top.key, j);
+      open[open.length - 1] =
+        op === undefined ? null : { key, from: j + 1 + op.length, quoted: dq };
+      if (op !== undefined) j += op.length;
+    } else if (ch === "}" && top !== undefined) {
+      open.pop();
+      if (top === null || !("from" in top)) continue;
+      const text = stage.slice(top.from, j);
+      const single = top.quoted ? null : /^'([^']*)'$/.exec(text)?.[1];
+      found.push([top.key, /^[^'"\\$`{}]*$/.test(text) ? text : (single ?? UNREAD_ALIAS)]);
+    }
+  }
+  return found;
+}
+
+// The variables `read ARGS` may write: the names after its options, and the
+// array of bash's `-a`. bash's `-p`, `-t`, `-n`, `-N` and `-i` take a value,
+// where zsh's take none (`-t` and `-k` an optional number), so zsh writes the
+// word after them; that word counts unless it is bash's BASH_ALIASES, which
+// zsh does not read as aliases. `-d` and `-u` take a value in both.
+function readTargets(args: string[]): string[] {
+  const targets: string[] = [];
+  let i = 0;
+  for (; i < args.length; i++) {
+    const t = args[i] as string;
+    if (t === "--") {
+      i++;
+      break;
+    }
+    if (!/^-./.test(t)) break;
+    const at = t.slice(1).search(/[adinNptuk]/);
+    if (at < 0) continue;
+    const flag = t[at + 1] as string;
+    const attached = t.slice(at + 2);
+    const value = attached !== "" ? attached : args[++i];
+    if (value === undefined) break;
+    if (
+      flag === "a" ||
+      (attached === "" && !"du".includes(flag) && !value.startsWith("BASH_ALIASES"))
+    )
+      targets.push(value);
+  }
+  return [...targets, ...args.slice(i)];
+}
+
+// The variables `printf ARGS` may write: the value of each `-v` before the
+// format. Every word after the format is printed.
+function printfTargets(args: string[]): string[] {
+  const targets: string[] = [];
+  for (let i = 0; i < args.length; i++) {
+    const t = args[i] as string;
+    if (t === "--" || !t.startsWith("-") || t === "-") break;
+    if (t === "-v") targets.push(args[++i] ?? "");
+    else if (t.startsWith("-v")) targets.push(t.slice(2));
+  }
+  return targets;
+}
 
 // The names an alias name word may give: each word a `{a,b}` list in it makes,
-// with its variables filled in, or ANY_ALIAS when one cannot be read.
+// with its variables filled in, or ANY_ALIAS when one cannot be read. A value
+// with whitespace is split by bash (`N='p q'; alias $N=...` defines q).
 function aliasNames(word: string, ctx: ShellCtx): string[] {
   return (braceExpand(word) ?? [ANY_ALIAS])
     .map((name) => (/[$`]/.test(name) ? (expandCommandWord(name, ctx) ?? ANY_ALIAS) : name))
+    .map((name) => (/[\s$`]/.test(name) ? ANY_ALIAS : name))
     .filter(Boolean);
+}
+
+// The `NAME=TEXT` definitions one `alias` argument makes. A `{a,b}` list that
+// opens before the first `=` may span the `=` (`alias {p=x,q=y}`), so the
+// whole argument is expanded before it is split. Null when braceExpand does
+// not read it (a `{a..b}` sequence, or too many words): any name may get any
+// text.
+function aliasDefinitions(arg: string): Array<[string, string]> | null {
+  const eq = arg.indexOf("=");
+  if (eq < 0) return [];
+  const words = arg.slice(0, eq).includes("{") ? braceExpand(arg) : [arg];
+  if (words === null) return null;
+  return words.flatMap((word) => {
+    const m = word.match(/^([^=\s]+)=(.*)$/s);
+    return m ? [[m[1] as string, m[2] as string] as [string, string]] : [];
+  });
 }
 
 // Records the aliases a command may define: `alias NAME=TEXT`; each one an
@@ -1601,9 +1719,12 @@ function aliasNames(word: string, ctx: ShellCtx): string[] {
 // argument of a command word the hook cannot read, which may be `alias`
 // (`A=alias; $A p='...'`). A text is added to the ones NAME already has, never
 // put in their place, because the hook does not know which definition ran
-// last (`$X p=true`, `false && alias p=true`). An entry set in bash's
-// `BASH_ALIASES` or zsh's `aliases` table defines an alias too. `stage` is the
-// text `c` was parsed from, when there is one.
+// last (`$X p=true`, `false && alias p=true`). An entry set in an alias table
+// (ALIAS_TABLE) defines an alias too, whether assigned, declared
+// (`declare 'BASH_ALIASES[p]=...'`) or set as a default
+// (`${BASH_ALIASES[p]:=...}`); one written by `read` or `printf -v` gets a text
+// the hook cannot read. `stage` is the text `c` was parsed from, when there is
+// one.
 function trackAliases(c: Command, ctx: ShellCtx, depth: number, stage?: string): void {
   const record = (name: string, text: string): void => {
     const texts = ctx.aliases.get(name);
@@ -1611,25 +1732,46 @@ function trackAliases(c: Command, ctx: ShellCtx, depth: number, stage?: string):
     const next = [...(texts ?? []), text];
     ctx.aliases.set(name, next.length > MAX_ADDED_READINGS ? null : next);
   };
+  const recordEntry = (key: string, text: string, append: boolean): void => {
+    for (const name of aliasNames(key, ctx)) {
+      // `+=` appends to the text the name has.
+      const before = append ? [...(ctx.aliases.get(name) ?? []), ""] : [""];
+      for (const start of before) record(name, start === UNREAD_ALIAS ? start : start + text);
+    }
+  };
+  // A form without a stage holds words already expanded, which the shell does
+  // not expand again.
+  for (const [key, text] of stage === undefined ? [] : aliasDefaults(stage)) {
+    recordEntry(key, text, false);
+  }
   // The parser keeps the last path segment of a command word, which cuts a
   // table entry at any `/` in its value, so the entry is read from the stage.
   const head =
-    stage !== undefined && /(?:BASH_ALIASES|aliases)\[/.test(stage)
-      ? (shellWords(stage).find((w) => !GROUP_KEYWORDS.has(w) && w !== "{") ?? c.typed)
+    stage !== undefined && ALIAS_STAGE_RE.test(stage)
+      ? (shellWords(stage).find((w) => !COMMAND_KEYWORDS.has(w)) ?? c.typed)
       : c.typed;
   const entry = head.match(ALIAS_TABLE_RE);
   if (entry) {
     const [, key, append, text] = entry as [string, string, string, string];
-    for (const name of aliasNames(key, ctx)) {
-      // `+=` appends to the text the name has.
-      const before = append ? [...(ctx.aliases.get(name) ?? []), ""] : [""];
-      for (const start of before) record(name, start + text);
+    recordEntry(key, text, append === "+");
+  } else if (DECLARE_BUILTINS.has(c.typed)) {
+    for (const t of c.args) {
+      const declared = t.match(ALIAS_TABLE_RE);
+      if (declared) recordEntry(declared[1] as string, declared[3] as string, declared[2] === "+");
+    }
+  } else if (c.typed === "read" || c.typed === "printf") {
+    const targets = c.typed === "read" ? readTargets(c.args) : printfTargets(c.args);
+    for (const t of targets) {
+      const key = t.match(ALIAS_TARGET_RE)?.[1];
+      if (key !== undefined) for (const name of aliasNames(key, ctx)) record(name, UNREAD_ALIAS);
     }
   } else if (c.typed === "alias" || /[$`]/.test(c.typed)) {
     for (const t of c.args) {
-      const m = t.match(/^([^=\s]+)=(.*)$/s);
-      if (!m) continue;
-      for (const name of aliasNames(m[1] as string, ctx)) record(name, m[2] as string);
+      const definitions = aliasDefinitions(t);
+      if (definitions === null) record(ANY_ALIAS, UNREAD_ALIAS);
+      for (const [word, text] of definitions ?? []) {
+        for (const name of aliasNames(word, ctx)) record(name, text);
+      }
     }
   } else if (c.typed === "eval" && depth < MAX_DEPTH) {
     // bash and zsh take `eval -- script`.
@@ -3723,6 +3865,10 @@ function unwrapShellStage(
     block(`alias ${c.typed} has too many definitions to analyze`, c.word);
   }
   for (const alias of [...(named ?? []), ...(unnamed ?? [])]) {
+    if (alias === UNREAD_ALIAS) {
+      pendingAsks.push(UNREAD_COMMAND_ASK);
+      continue;
+    }
     // The script quotes each argument, which hides a flag from the rules that
     // read text (`alias r=rm`, then `r -rf ~`).
     checkSegmentText([alias, ...c.args].join(" "), seg);
@@ -3801,6 +3947,33 @@ function analyzeSegment(
   stages.forEach((typed, i) => {
     if (i > 0) invalidateCheckoutBranches(ctx);
     const forms = stageForms(typed, ctx, seg);
+    // The shell looks the first word up as an alias before a wrapper in it
+    // runs (`alias sudo='rm -rf ~;'`, then `sudo ls`). The alias replaces the
+    // wrapper, so nothing the wrapper would set (`env GH_REPO=...`, `sudo -D`)
+    // reaches its text.
+    const {
+      words: [lead, ...leadArgs],
+      env: leadEnv,
+      quoted: leadQuoted,
+    } = typed.lead;
+    if (
+      lead !== undefined &&
+      !leadQuoted &&
+      lead !== typed.typed &&
+      (ctx.aliases.has(lead) || ctx.aliases.has(ANY_ALIAS))
+    ) {
+      forms.push({
+        ...typed,
+        env: leadEnv,
+        word: lead.toLowerCase(),
+        typed: lead,
+        args: leadArgs,
+        chdirs: [],
+        viaXargs: false,
+        xargsReshapes: false,
+        resplit: false,
+      });
+    }
     const dirs = dirReadings(ctx);
     for (const c of forms) {
       // The rules that read text have seen the segment as typed, which is not
@@ -3852,7 +4025,7 @@ function invalidateCheckoutBranches(ctx: ShellCtx): void {
 
 function analyzeShell(cmd: string, depth: number, inherited: ShellCtx): void {
   const scan = scanShell(cmd);
-  const globbed = zshGroupReadings(cmd);
+  const globbed = zshGroupReadings(cmd, scan.readings !== undefined);
   // `repo` and `opaque` are shared by every scope of a line, so each group
   // reading starts from a copy of them taken before the line was read.
   const start = globbed.length > 0 ? forkCtx(inherited) : inherited;
@@ -3952,8 +4125,8 @@ function analyzeCommand(cmd: string, depth: number, ctx: ShellCtx = rootCtx()): 
   analyzeShell(cmd, depth, ctx);
 }
 
-// Words in front of a `(` that opens shell syntax rather than a zsh glob group.
-const GROUP_KEYWORDS = new Set([
+// Keywords in command position that a command follows (`if (true)`).
+const COMMAND_KEYWORDS = new Set([
   "if",
   "then",
   "else",
@@ -3961,16 +4134,15 @@ const GROUP_KEYWORDS = new Set([
   "do",
   "while",
   "until",
-  "for",
-  "in",
-  "select",
-  "case",
   "time",
-  "function",
   "coproc",
   "!",
+  "{",
 ]);
-const GROUP_BODY_RE = /[\s;&<>'"`\\$]/;
+// Keywords in command position that a name or a word follows (`for ((`,
+// `case x in (a|b)`).
+const NAME_KEYWORDS = new Set(["for", "select", "case", "function"]);
+const GROUP_BODY_RE = /[\s;&<>]/;
 
 // zsh reads a `(` inside or after an argument word as a glob group:
 // `git (push|x)`, `git pu(s)h` and `git pu?h(N)` run push beside a file named
@@ -3980,43 +4152,273 @@ const GROUP_BODY_RE = /[\s;&<>'"`\\$]/;
 // as nothing (it may be a glob qualifier, which drops out), and any other group
 // as its text. Empty when the line holds no such group. Past
 // MAX_ADDED_READINGS combinations the rest are not read and the command asks.
-// A group holding whitespace, a quote, a `$` or an operator is not read, and
-// neither is `$(`, `<(`, `=(` or `()`.
-function zshGroupReadings(cmd: string): string[] {
+// A group holding whitespace or an operator is not read (see groupSpan), and
+// neither is `$(`, `<(`, `=(` or `()`. `ambiguous`: the line holds a `<<` that
+// may be a shift (ShellScan.readings), so it is read with heredocs and without.
+function zshGroupReadings(cmd: string, ambiguous: boolean): string[] {
+  // bash and zsh delete a backslash-newline pair before they split words.
+  const joined = cmd.replace(/\\\r?\n/g, "");
+  const withHeredocs = groupReadingsOf(joined, true);
+  // A heredoc whose delimiter line never comes may be one the hook misread.
+  if (!ambiguous && !withHeredocs.unclosed) return withHeredocs.readings;
+  return [...new Set([...withHeredocs.readings, ...groupReadingsOf(joined, false).readings])];
+}
+
+// The words read so far of the command a `(` sits in.
+interface GroupWords {
+  /** The word being read; "" between words. */
+  word: string;
+  count: number;
+  first: string;
+  last: string;
+  /** Inside `[[ ]]`, where a group is a pattern, never a glob qualifier. */
+  cond: boolean;
+}
+
+// For each `(` of `text`, the index of the `)` that closes it or -1, and the
+// number of quote characters before each index. Only a backslash escapes a
+// parenthesis here: zsh does not skip quotes when it looks for the `))` of a
+// `((`, and bash does, so a `((` whose `))` spans a quote is read as subshells.
+function parenMatches(text: string): { match: Int32Array; quotes: Int32Array } {
+  const match = new Int32Array(text.length).fill(-1);
+  const quotes = new Int32Array(text.length + 1);
+  const stack: number[] = [];
+  for (let j = 0; j < text.length; j++) {
+    const ch = text[j];
+    quotes[j + 1] = (quotes[j] as number) + (ch === "'" || ch === '"' ? 1 : 0);
+    if (ch === "(") stack.push(j);
+    else if (ch === ")" && stack.length > 0) match[stack.pop() as number] = j;
+    else if (ch === "\\" && j + 1 < text.length) {
+      quotes[j + 2] = quotes[j + 1] as number;
+      j++;
+    }
+  }
+  return { match, quotes };
+}
+
+// The readings of `cmd` (see zshGroupReadings). Comments, quoted heredoc
+// bodies and the text of unquoted ones are copied as they are, and a quote
+// that never closes is read as a character. A backtick is read as a command
+// line of its own. `unclosed`: a heredoc ran to the end of the line.
+function groupReadingsOf(
+  cmd: string,
+  heredocs: boolean,
+): { readings: string[]; unclosed: boolean } {
   // The line in order: literal text, and the texts each group may match.
   const pieces: Array<string | string[]> = [];
   let text = "";
   let spanEnd = -1;
-  for (let i = 0; i < cmd.length; ) {
+  let unclosed = false;
+  let at: GroupWords = { word: "", count: 0, first: "", last: "", cond: false };
+  // One entry per open `(` that is not a group: the words around a `$(`, `<(`
+  // or `x=(`, which its `)` returns to, or null for a subshell.
+  const open: Array<GroupWords | null> = [];
+  const pending: Array<{ word: string; strip: boolean; expand: boolean }> = [];
+  // The heredoc bodies still to read, the next one last: where its text ends,
+  // where the line after its delimiter starts, and how many `(` were open when
+  // it started. The shell runs a `$(...)` or a backtick in an unquoted body.
+  const bodies: Array<{ end: number; next: number; depth: number; expand: boolean }> = [];
+  let parens: { match: Int32Array; quotes: Int32Array } | null = null;
+  let i = 0;
+  const copy = (end: number): string => {
+    const s = cmd.slice(i, end);
+    text += s;
+    i = end;
+    return s;
+  };
+  const endWord = (): void => {
+    const { word } = at;
+    if (word === "") return;
+    at.word = "";
+    if (at.count === 0 && COMMAND_KEYWORDS.has(word)) return;
+    if (at.count === 0 && word === "[[") at.cond = true;
+    else if (word === "]]") at.cond = false;
+    if (at.count === 0) at.first = word;
+    at.count++;
+    at.last = word;
+  };
+  const newCommand = (): void => {
+    at = { word: "", count: 0, first: "", last: "", cond: false };
+  };
+  // The index past the `))` of the `((` at `from` when it is arithmetic, else
+  // null: zsh and bash read `((` as two subshells when its first `)` that
+  // closes it is not followed by the `)` of the outer one (`((true) ; x)`).
+  const arithmeticEnd = (from: number): number | null => {
+    parens ??= parenMatches(cmd);
+    const inner = parens.match[from + 1] as number;
+    if (inner < 0 || cmd[inner + 1] !== ")") return null;
+    return parens.quotes[inner + 2] === parens.quotes[from] ? inner + 2 : null;
+  };
+  // Where the text of the heredoc body being read ends, or -1 when the reader
+  // is in a command.
+  const bodyEnd = (): number => {
+    const body = bodies.at(-1);
+    return body !== undefined && open.length === body.depth ? body.end : -1;
+  };
+  // Whether the `(` at `i` sits in or after an argument word.
+  const argumentGroup = (): boolean => {
+    if (spanEnd === i) return true;
+    const glued = cmd[i - 1];
+    if (glued === undefined) return false;
+    if (at.word !== "") {
+      // `{ (` and `{(` open a subshell in a group; `x {(a|b),}` is a list.
+      if (glued === "{") return !(at.count === 0 && at.word === "{") && cmd[i - 2] !== "$";
+      return !/[$=<>(){}[!]/.test(glued);
+    }
+    if (glued !== " " && glued !== "\t") return false;
+    if (at.count === 0) return false;
+    if (at.count === 1 && NAME_KEYWORDS.has(at.first)) return false;
+    // `for x in (a|b)`, `case x in (a|b)`: here `in` is a keyword.
+    return !(at.count === 3 && at.last === "in" && /^(?:for|select|case)$/.test(at.first));
+  };
+  while (i < cmd.length) {
     const ch = cmd[i] as string;
-    if (ch === "\\") {
-      text += cmd.slice(i, i + 2);
-      i += 2;
-      continue;
-    }
-    if (ch === "'" || ch === '"') {
+    const textEnd = bodyEnd();
+    const runs = ch === "`" || (ch === "$" && cmd[i + 1] === "(");
+    const body = textEnd >= 0 ? bodies.at(-1) : undefined;
+    if (body !== undefined && (i >= textEnd || !body.expand)) {
+      bodies.pop();
+      copy(Math.max(i, body.next));
+    } else if (body !== undefined && !runs) {
+      // The text of an unquoted heredoc body, up to its next substitution. A
+      // backslash is read as text, as the scanner reads it (scanShell).
       let j = i + 1;
-      if (ch === "'" && cmd[i - 1] !== "$") j = cmd.indexOf("'", j);
-      else while (j < cmd.length && cmd[j] !== ch) j += cmd[j] === "\\" ? 2 : 1;
-      const end = j < 0 || j >= cmd.length ? cmd.length : j + 1;
-      text += cmd.slice(i, end);
-      i = end;
-      continue;
+      while (j < textEnd && !/[$`]/.test(cmd[j] as string)) j++;
+      copy(Math.min(j, textEnd));
+    } else if (ch === "`") {
+      // The first backtick no backslash escapes closes it, quotes or not.
+      const limit = textEnd >= 0 ? textEnd : cmd.length;
+      let j = i + 1;
+      while (j < limit && cmd[j] !== "`") j += cmd[j] === "\\" ? 2 : 1;
+      const inner =
+        j < limit ? groupReadingsOf(cmd.slice(i + 1, j).replace(/\\`/g, "`"), heredocs) : null;
+      unclosed ||= inner?.unclosed ?? false;
+      if (inner === null) {
+        // A backtick that never closes is read as a character.
+        at.word += copy(i + 1);
+      } else if (inner.readings.length === 0) {
+        at.word += copy(j + 1);
+      } else {
+        pieces.push(
+          text,
+          inner.readings.map((reading) => `\`${reading.replace(/`/g, "\\`")}\``),
+        );
+        text = "";
+        at.word += "``";
+        i = j + 1;
+      }
+    } else if (ch === "\\") {
+      at.word += copy(i + 2);
+    } else if (ch === "'" || ch === '"' || (ch === "$" && cmd[i + 1] === "'")) {
+      const quote = ch === '"' ? '"' : "'";
+      let j = i + (ch === "$" ? 2 : 1);
+      if (ch === "'") j = cmd.indexOf("'", j);
+      else while (j < cmd.length && cmd[j] !== quote) j += cmd[j] === "\\" ? 2 : 1;
+      // A quote that never closes is read as a character, so it does not hide
+      // the rest of the line.
+      at.word += j < 0 || j >= cmd.length ? copy(i + 1) : copy(j + 1);
+    } else if (ch === "#" && at.word === "") {
+      let j = i;
+      while (j < cmd.length && cmd[j] !== "\n" && cmd[j] !== "\r") j++;
+      copy(j);
+    } else if (ch === "$" && cmd[i + 1] === "(") {
+      const end = cmd[i + 2] === "(" ? arithmeticEnd(i + 1) : null;
+      if (end !== null) at.word += copy(end);
+      else {
+        open.push({ ...at, word: `${at.word}$()` });
+        newCommand();
+        copy(i + 2);
+      }
+    } else if ((ch === "<" || ch === ">") && cmd[i + 1] === "(") {
+      endWord();
+      open.push({ ...at, word: "<()" });
+      newCommand();
+      copy(i + 2);
+    } else if (ch === "<" && cmd[i + 1] === "<" && cmd[i + 2] === "<") {
+      endWord();
+      copy(i + 3);
+    } else if (ch === "<" && cmd[i + 1] === "<" && heredocs) {
+      endWord();
+      const strip = cmd[i + 2] === "-";
+      let j = i + (strip ? 3 : 2);
+      while (cmd[j] === " " || cmd[j] === "\t") j++;
+      const marker = readHeredocWord(cmd, j);
+      if (marker) pending.push({ word: marker.word, strip, expand: !marker.quoted });
+      copy(marker ? marker.end : i + 2);
+    } else if (ch === "\n" || ch === "\r") {
+      endWord();
+      // A `[[ ]]` test may go on across a line break.
+      const { cond } = at;
+      newCommand();
+      at.cond = cond;
+      copy(i + (ch === "\r" && cmd[i + 1] === "\n" ? 2 : 1));
+      // Each heredoc's body starts on the line after its `<<WORD`, or after
+      // the body before it. The shell finds where each ends before it runs
+      // anything in it.
+      let p = i;
+      const found = pending.splice(0).map((doc) => {
+        let closed = false;
+        let end = p;
+        while (p < cmd.length && !closed) {
+          const nl = cmd.indexOf("\n", p);
+          const stop = nl < 0 ? cmd.length : nl + 1;
+          const line = cmd.slice(p, stop).replace(/\r?\n$/, "");
+          end = p;
+          p = stop;
+          closed = (doc.strip ? line.replace(/^\t+/, "") : line) === doc.word;
+        }
+        unclosed ||= !closed;
+        return { end: closed ? end : p, next: p, depth: open.length, expand: doc.expand };
+      });
+      bodies.push(...found.reverse());
+    } else if (ch === " " || ch === "\t" || ch === "<" || ch === ">") {
+      endWord();
+      copy(i + 1);
+    } else if (ch === ";" || ch === "&" || ch === "|") {
+      endWord();
+      // `&&` and `||` join the tests of one `[[ ]]`.
+      if (!at.cond || ch === ";") newCommand();
+      copy(i + 1);
+    } else if (ch === ")") {
+      endWord();
+      // A `)` with nothing open ends a `case` pattern: a command follows.
+      const outer = open.pop();
+      if (outer) at = outer;
+      else newCommand();
+      copy(i + 1);
+    } else if (ch !== "(") {
+      at.word += copy(i + 1);
+    } else if (
+      at.word === "" &&
+      cmd[i + 1] === "(" &&
+      (at.count === 0 || (at.count === 1 && at.first === "for")) &&
+      arithmeticEnd(i) !== null
+    ) {
+      at.word += copy(arithmeticEnd(i) as number);
+    } else {
+      const group = argumentGroup() ? groupSpan(cmd, i) : null;
+      const next = group === null ? "" : (cmd[group.end] ?? "");
+      const last = next === "" || /[\s;&|<>)]/.test(next);
+      const texts = group === null ? null : groupTexts(group.tokens, last);
+      if (group !== null && texts !== null) {
+        // A group that ends its word may be a glob qualifier, which can run
+        // its text (`(e:...:)`, `(+name)`); a pattern in `[[ ]]` is not one.
+        if (group.named && last && !at.cond) pendingAsks.push(UNREAD_COMMAND_ASK);
+        pieces.push(text, texts);
+        text = "";
+        at.word += "()";
+        i = spanEnd = group.end;
+        continue;
+      }
+      // Inside `[[ ]]` a `(` groups tests, which stay in it.
+      const { cond } = at;
+      open.push(at.word === "" && !cond ? null : { ...at, word: at.word && `${at.word}()` });
+      newCommand();
+      at.cond = cond;
+      copy(i + 1);
     }
-    const span = ch === "(" && (spanEnd === i || groupMayGlob(cmd, i)) ? groupSpan(cmd, i) : -1;
-    const next = cmd[span] ?? "";
-    const texts =
-      span < 0 ? null : groupTexts(cmd.slice(i, span), next === "" || /[\s;&|<>)]/.test(next));
-    if (texts === null) {
-      text += ch;
-      i++;
-      continue;
-    }
-    pieces.push(text, texts);
-    text = "";
-    i = spanEnd = span;
   }
-  if (pieces.length === 0) return [];
+  if (pieces.length === 0) return { readings: [], unclosed };
   pieces.push(text);
   let readings = [""];
   for (const piece of pieces) {
@@ -4027,67 +4429,97 @@ function zshGroupReadings(cmd: string): string[] {
       readings = readings.slice(0, MAX_ADDED_READINGS);
     }
   }
-  return readings;
+  return { readings, unclosed };
 }
 
-// Whether the `(` at `at` sits in an argument word, where zsh reads it as a glob.
-function groupMayGlob(cmd: string, at: number): boolean {
-  const glued = cmd[at - 1];
-  if (glued === undefined) return false;
-  if (!/[ \t]/.test(glued)) return !/[\n$=<>(){}[;&|!]/.test(glued);
-  // The word in front, found by walking back so a line of many groups stays
-  // linear. A word on an earlier line ends its own command.
-  let end = at - 1;
-  while (end >= 0 && (cmd[end] === " " || cmd[end] === "\t")) end--;
-  let start = end;
-  while (start >= 0 && !/[\s;&|(){}]/.test(cmd[start] as string)) start--;
-  return start < end && !GROUP_KEYWORDS.has(cmd.slice(start + 1, end + 1));
+// A quoted or escaped character of a group as the readings spell it: bare
+// when the shell reads it the same either way, else escaped, so it stays
+// literal text and never adds a `(` the next pass would read as a group.
+function literalChar(ch: string): string {
+  if (/[\w./+:@%,-]/.test(ch)) return ch;
+  return ch === "\n" ? "'\n'" : `\\${ch}`;
 }
 
-// The index past the `)` that closes the group opening at `at`; -1 when the
-// group is empty or holds text that is not a glob. A group longer than
-// MAX_GLOB_WORD is not read and asks: bounding each search keeps a word of
-// many unclosed groups linear.
-function groupSpan(cmd: string, at: number): number {
+// The group opening at `at`: the index past its `)`, and its body as tokens,
+// where an unquoted `(`, `|` or `)` is a token of its own and every other
+// token is text. zsh removes quotes and backslashes inside a group before it
+// matches, so `pu('s')h` is `pu(s)h`. `$NAME` is kept as `${NAME}`, which the
+// rules read as the variable (`named`). Any other `$`, or a backtick, fills in
+// text the hook does not read: the command asks, and the rest of the group is
+// still read. Null when the group is empty, holds whitespace or an operator, or has
+// a quote that never closes. A group longer than MAX_GLOB_WORD is not read
+// and asks: bounding each search keeps a word of many unclosed groups linear.
+function groupSpan(
+  cmd: string,
+  at: number,
+): { end: number; tokens: string[]; named: boolean } | null {
+  const tokens: string[] = [];
   let depth = 0;
+  let named = false;
+  const tooLong = (j: number): boolean => {
+    if (j - at <= MAX_GLOB_WORD) return false;
+    pendingAsks.push(UNREAD_COMMAND_ASK);
+    return true;
+  };
   for (let j = at; j < cmd.length; j++) {
-    if (j - at > MAX_GLOB_WORD) {
-      pendingAsks.push(UNREAD_COMMAND_ASK);
-      return -1;
-    }
+    if (tooLong(j)) return null;
     const ch = cmd[j] as string;
-    if (ch === "(") depth++;
-    else if (ch === ")") {
-      depth--;
-      if (depth === 0) return j === at + 1 ? -1 : j + 1;
-    } else if (GROUP_BODY_RE.test(ch)) return -1;
+    if (ch === "(" || ch === "|" || ch === ")") {
+      tokens.push(ch);
+      if (ch === "(") depth++;
+      else if (ch === ")" && --depth === 0)
+        return tokens.length === 2 ? null : { end: j + 1, tokens, named };
+    } else if (ch === "\\") {
+      j++;
+      if (j < cmd.length) tokens.push(literalChar(cmd[j] as string));
+    } else if (ch === "'" || ch === '"') {
+      for (j++; j < cmd.length && cmd[j] !== ch; j++) {
+        if (tooLong(j)) return null;
+        let c = cmd[j] as string;
+        if (ch === '"' && c === "\\" && /["\\$`\n]/.test(cmd[j + 1] ?? "")) c = cmd[++j] as string;
+        else if (ch === '"' && (c === "$" || c === "`")) pendingAsks.push(UNREAD_COMMAND_ASK);
+        tokens.push(literalChar(c));
+      }
+      if (j >= cmd.length) return null;
+    } else if (ch === "$" && /[A-Za-z_]/.test(cmd[j + 1] ?? "")) {
+      let k = j + 1;
+      while (k < cmd.length && /\w/.test(cmd[k] as string)) k++;
+      tokens.push(`\${${cmd.slice(j + 1, k)}}`);
+      named = true;
+      j = k - 1;
+    } else if (ch === "$" || ch === "`") {
+      pendingAsks.push(UNREAD_COMMAND_ASK);
+      tokens.push(ch);
+    } else if (GROUP_BODY_RE.test(ch)) return null;
+    else tokens.push(ch);
   }
-  return -1;
+  return null;
 }
 
 // The texts one group may match, nested groups included; null past
 // MAX_ADDED_READINGS, which asks. `last`: the group ends its word.
-function groupTexts(group: string, last: boolean): string[] | null {
+function groupTexts(group: string[], last: boolean): string[] | null {
   // For each open group: the texts in front of it, and its finished alternatives.
   const open: Array<{ before: string[]; done: string[] }> = [];
   let cur = [""];
   for (let k = 0; k < group.length; k++) {
-    const ch = group[k] as string;
+    const token = group[k] as string;
     const frame = open.at(-1);
-    if (ch === "(") {
+    if (token === "(") {
       open.push({ before: cur, done: [] });
       cur = [""];
-    } else if (ch === "|" && frame) {
+    } else if (token === "|" && frame) {
       frame.done.push(...cur);
       cur = [""];
-    } else if (ch === ")" && frame) {
+    } else if (token === ")" && frame) {
       open.pop();
-      const ends = k === group.length - 1 ? last : /[|)]/.test(group[k + 1] ?? "");
+      const after = group[k + 1];
+      const ends = k === group.length - 1 ? last : after === "|" || after === ")";
       const choices = [
         ...new Set([...(frame.done.length === 0 && ends ? [""] : []), ...frame.done, ...cur]),
       ];
       cur = frame.before.flatMap((head) => choices.map((choice) => head + choice));
-    } else cur = cur.map((head) => head + ch);
+    } else cur = cur.map((head) => head + token);
     if (cur.length > MAX_ADDED_READINGS) {
       pendingAsks.push(UNREAD_COMMAND_ASK);
       return null;

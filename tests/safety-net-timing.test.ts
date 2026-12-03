@@ -2,11 +2,16 @@
 // analysis alone: no Bun start, and the blocked-command log is stubbed out so a
 // slow disk cannot fail the test.
 
-import { describe, expect, mock, test } from "bun:test";
+import { afterAll, describe, expect, mock, test } from "bun:test";
 import * as fs from "node:fs/promises";
 
 const original = { ...fs };
 mock.module("node:fs/promises", () => ({ ...original, appendFile: async () => {} }));
+// A module mock outlives this file: without --isolate, every later test file in
+// the same process would get the no-op appendFile.
+afterAll(() => {
+  mock.module("node:fs/promises", () => original);
+});
 
 const { main: safetyNetMain } = await import("../src/hooks/safety-net.ts");
 const { captureIO, HookBlocked } = await import("../src/lib/hook-runtime.ts");
@@ -35,6 +40,16 @@ describe("TS safety-net — zsh glob groups stay bounded in time", () => {
     await decide("grep KEY README.md");
     const { ms } = await decide(`git log ${"a (b c) ".repeat(16000)}`);
     expect(ms).toBeLessThan(2500);
+  });
+});
+
+describe("TS safety-net — alias table defaults stay bounded in time", () => {
+  // Each `${aliases[` reads ahead no further than the next one. A quadratic
+  // read takes about 2 s here.
+  test("many unclosed defaults", async () => {
+    await decide("grep KEY README.md");
+    const { ms } = await decide(`: ${"${aliases[".repeat(20000)}`);
+    expect(ms).toBeLessThan(500);
   });
 });
 

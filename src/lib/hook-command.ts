@@ -346,6 +346,53 @@ export function scanShell(cmd: string): ShellScan {
   };
 }
 
+/** Reads the delimiter word after `<<` / `<<-` starting at `j`. Bash removes
+ *  quotes and backslashes from it, as shellWords does for `heredocWords`, and
+ *  any quoting at all (`'EOF'`, `"E"OF`, `E\OF`) leaves the body unexpanded.
+ *  Null when a quote in it never closes, or there is no word. */
+export function readHeredocWord(
+  cmd: string,
+  j: number,
+): { word: string; quoted: boolean; end: number } | null {
+  const n = cmd.length;
+  let word = "";
+  let quoted = false;
+  while (j < n) {
+    const c = cmd[j] as string;
+    if (c === "'" || (c === "$" && cmd[j + 1] === "'")) {
+      const ansi = c === "$";
+      const start = j + (ansi ? 2 : 1);
+      let k = start;
+      while (k < n && cmd[k] !== "'") k += ansi && cmd[k] === "\\" ? 2 : 1;
+      if (k >= n) return null;
+      const body = cmd.slice(start, k);
+      word += ansi ? decodeAnsiC(body) : body;
+      quoted = true;
+      j = k + 1;
+    } else if (c === '"') {
+      let k = j + 1;
+      while (k < n && cmd[k] !== '"') {
+        if (cmd[k] === "\\" && /["\\$`]/.test(cmd[k + 1] ?? "")) k++;
+        word += cmd[k] ?? "";
+        k++;
+      }
+      if (k >= n) return null;
+      quoted = true;
+      j = k + 1;
+    } else if (c === "\\") {
+      word += cmd[j + 1] ?? "";
+      quoted = true;
+      j += 2;
+    } else if (/[\s;&|()<>]/.test(c)) {
+      break;
+    } else {
+      word += c;
+      j++;
+    }
+  }
+  return word === "" && !quoted ? null : { word, quoted, end: j };
+}
+
 // Scans `cmd` into shared.segments, starting in scope `startScope`.
 function run(cmd: string, shared: Shared, startScope: number): void {
   let i = 0;
@@ -433,48 +480,6 @@ function run(cmd: string, shared: Shared, startScope: number): void {
       owner?.heredocs.push({ word, body });
       if (expand) expansionsIn(body);
     }
-  }
-
-  // Reads the delimiter word after `<<` / `<<-` starting at `j`. Bash removes
-  // quotes and backslashes from it, as shellWords does for `heredocWords`, and
-  // any quoting at all (`'EOF'`, `"E"OF`, `E\OF`) leaves the body unexpanded.
-  function readHeredocWord(j: number): { word: string; quoted: boolean; end: number } | null {
-    let word = "";
-    let quoted = false;
-    while (j < n) {
-      const c = cmd[j] as string;
-      if (c === "'" || (c === "$" && cmd[j + 1] === "'")) {
-        const ansi = c === "$";
-        const start = j + (ansi ? 2 : 1);
-        let k = start;
-        while (k < n && cmd[k] !== "'") k += ansi && cmd[k] === "\\" ? 2 : 1;
-        if (k >= n) return null;
-        const body = cmd.slice(start, k);
-        word += ansi ? decodeAnsiC(body) : body;
-        quoted = true;
-        j = k + 1;
-      } else if (c === '"') {
-        let k = j + 1;
-        while (k < n && cmd[k] !== '"') {
-          if (cmd[k] === "\\" && /["\\$`]/.test(cmd[k + 1] ?? "")) k++;
-          word += cmd[k] ?? "";
-          k++;
-        }
-        if (k >= n) return null;
-        quoted = true;
-        j = k + 1;
-      } else if (c === "\\") {
-        word += cmd[j + 1] ?? "";
-        quoted = true;
-        j += 2;
-      } else if (/[\s;&|()<>]/.test(c)) {
-        break;
-      } else {
-        word += c;
-        j++;
-      }
-    }
-    return word === "" && !quoted ? null : { word, quoted, end: j };
   }
 
   // Scans simple commands until the end of input or, when `nested`, the `)`
@@ -585,11 +590,15 @@ function run(cmd: string, shared: Shared, startScope: number): void {
       } else if (ch === "#" && escapedUntil !== i && (cur === "" || /\s$/.test(cur))) {
         // A comment runs to the end of the line.
         while (i < n && cmd[i] !== "\n" && cmd[i] !== "\r") i++;
-      } else if (ch === "<" && cmd[i + 1] === "<" && cmd[i + 2] !== "<" && !shiftHere()) {
+      } else if (ch === "<" && cmd[i + 1] === "<" && cmd[i + 2] === "<") {
+        // A here-string, read whole so its last two `<` do not open a heredoc.
+        cur += "<<<";
+        i += 3;
+      } else if (ch === "<" && cmd[i + 1] === "<" && !shiftHere()) {
         const strip = cmd[i + 2] === "-";
         let j = i + (strip ? 3 : 2);
         while (cmd[j] === " " || cmd[j] === "\t") j++;
-        const marker = readHeredocWord(j);
+        const marker = readHeredocWord(cmd, j);
         if (marker) {
           heredocs.push({ word: marker.word, strip, expand: !marker.quoted });
           cur += cmd.slice(i, marker.end);
@@ -718,12 +727,14 @@ function decodeAnsiC(body: string): string {
 }
 
 /** Splits a simple command into words: quotes removed, redirection operators
- *  separated and prefixed with OP. */
-export function shellWords(stage: string): string[] {
+ *  separated and prefixed with OP. `quoted`, when given, gets one entry per
+ *  word: whether a quote or a backslash was in it. */
+export function shellWords(stage: string, quoted?: boolean[]): string[] {
   const text = joinContinuations(stage);
   const words: string[] = [];
   let cur = "";
   let active = false; // a word is in progress (an empty quoted word counts)
+  let quoting = false;
   // Where in `cur` a `$` the shell expands sits, and whether a quote or a
   // backslash has come since the last character. The quotes are removed, so
   // a name they ended (`$S'ash'`, `"$S"ash`) is braced to keep it apart from
@@ -741,9 +752,13 @@ export function shellWords(stage: string): string[] {
     active = true;
   };
   const push = (): void => {
-    if (active) words.push(cur);
+    if (active) {
+      words.push(cur);
+      quoted?.push(quoting);
+    }
     cur = "";
     active = false;
+    quoting = false;
     live = -1;
     cut = false;
   };
@@ -755,17 +770,20 @@ export function shellWords(stage: string): string[] {
       break; // a comment: the rest of the line is not part of the command
     } else if (ch === "\\") {
       cut = true;
+      quoting = true;
       add(text[i + 1] ?? "");
       i++;
     } else if (ch === "$" && text[i + 1] === "'") {
       let j = i + 2;
       while (j < text.length && text[j] !== "'") j += text[j] === "\\" ? 2 : 1;
       cut = true;
+      quoting = true;
       add(decodeAnsiC(text.slice(i + 2, j)));
       i = j;
     } else if (ch === "'") {
       const end = text.indexOf("'", i + 1);
       cut = true;
+      quoting = true;
       add(text.slice(i + 1, end < 0 ? text.length : end));
       i = end < 0 ? text.length : end;
     } else if (ch === '"' || (ch === "$" && text[i + 1] === '"')) {
@@ -773,6 +791,7 @@ export function shellWords(stage: string): string[] {
       if (ch === "$") i++;
       active = true;
       cut = true;
+      quoting = true;
       i++;
       while (i < text.length && text[i] !== '"') {
         const escaped = text[i] === "\\" && /["\\$`]/.test(text[i + 1] ?? "");
@@ -792,6 +811,7 @@ export function shellWords(stage: string): string[] {
       }
       const op = text.slice(i).match(/^(?:<<<|<<-|<<|<>|<&|<|>>|>&|>\||>)/)?.[0] ?? ch;
       words.push(`${OP}${prefix}${op}`);
+      quoted?.push(false);
       i += op.length - 1;
     } else {
       add(ch, ch === "$");
@@ -823,6 +843,11 @@ export interface ParsedShellCommand {
   /** `env -S` split one word of the text into several of the command's, so a
    *  rule that reads the text does not see the command. */
   resplit: boolean;
+  /** The first word the shell looks up as an alias, past keywords and
+   *  assignments and before any wrapper is removed (`sudo ls`): the words from
+   *  it on, the assignments in front of it, and whether it was quoted or
+   *  escaped, which keeps the shell from looking it up. */
+  lead: { words: string[]; env: Record<string, string>; quoted: boolean };
 }
 
 const KEYWORDS = new Set([
@@ -896,11 +921,14 @@ export function parseShellCommand(stage: string): ParsedShellCommand {
   const reads: string[] = [];
   const heredocWords: string[] = [];
   const hereStrings: string[] = [];
-  const raw = shellWords(stage);
+  const rawQuoted: boolean[] = [];
+  const quoted: boolean[] = [];
+  const raw = shellWords(stage, rawQuoted);
   for (let i = 0; i < raw.length; i++) {
     const w = raw[i] as string;
     if (!w.startsWith(OP)) {
       words.push(w);
+      quoted.push(rawQuoted[i] ?? false);
       continue;
     }
     const op = w.slice(1).replace(/^(?:\d+|&)/, "");
@@ -925,6 +953,7 @@ export function parseShellCommand(stage: string): ParsedShellCommand {
   let reshapes = false;
   let resplit = false;
   const chdirs: string[] = [];
+  let lead: ParsedShellCommand["lead"] | null = null;
   let i = 0;
   while (i < words.length) {
     const t = words[i] as string;
@@ -938,6 +967,7 @@ export function parseShellCommand(stage: string): ParsedShellCommand {
       i++;
       continue;
     }
+    lead ??= { words: words.slice(i), env: { ...env }, quoted: quoted[i] ?? false };
     const wrapper = basename(t).toLowerCase();
     const valueFlags = WRAPPER_VALUE_FLAGS[wrapper];
     if (!valueFlags) break;
@@ -994,5 +1024,6 @@ export function parseShellCommand(stage: string): ParsedShellCommand {
     xargsReshapes: reshapes,
     chdirs,
     resplit,
+    lead: lead ?? { words: [], env: { ...env }, quoted: false },
   };
 }

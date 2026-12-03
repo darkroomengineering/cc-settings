@@ -712,17 +712,27 @@ rules it holds for; one that names none holds for the push rule:
   it sits on the line, and a later command word `NAME` also runs TEXT
   followed by its arguments, read as a script: `alias p='git push origin
   +HEAD:main'` followed by `p` blocks, and so does `alias r=rm` followed by
-  `r -rf ~`. An alias an `eval` script defines is recorded the same way,
+  `r -rf ~`. The first word is looked up before a wrapper in it is removed,
+  so `alias sudo='rm -rf ~;'` followed by `sudo ls` blocks. An alias an
+  `eval` script defines is recorded the same way,
   since `eval` runs in the same shell (`eval "alias p='...'"`), and so is
   one that another form of the command word defines (`{alias,p='...'}`,
   `=alias p='...'`) and each `NAME=TEXT` argument of a command word the
   hook cannot read, which may be `alias` (`A=alias; $A p='...'`). An entry
-  set in bash's `BASH_ALIASES` table or zsh's `aliases` table is an alias
-  too (`BASH_ALIASES[p]='...'`, `aliases[p]='...'`), and `+=` on an entry
-  appends to each text it has. A name is read as the shell builds it: each
+  set in bash's `BASH_ALIASES` table or zsh's `aliases`, `galiases` or
+  `functions` table is an alias too (`BASH_ALIASES[p]='...'`,
+  `functions[p]='rm -rf ~'`), whether it is assigned, declared
+  (`declare`, `typeset`, `local` or `readonly 'BASH_ALIASES[p]=...'`) or set
+  as a default (`: "${BASH_ALIASES[p]:=...}"`), and `+=` on an entry
+  appends to each text it has. An entry that `read` or `printf -v` writes
+  holds a text the hook does not read, so running its name asks. A name is
+  read as the shell builds it: each
   word a brace list makes (`alias {p,q}='...'`) with its variables filled
-  in (`N=p; alias $N='...'`). A name the hook cannot read
-  (`alias $UNKNOWN='...'`) may be any later command word, so every later
+  in (`N=p; alias $N='...'`). A list that opens before the first `=` is
+  expanded across it, so `alias {p=x,q='...'}` defines q. A name the hook
+  cannot read (`alias $UNKNOWN='...'`), or one whose value holds whitespace
+  that bash splits into more words (`N='p q'; alias $N='...'` defines q),
+  may be any later command word, so every later
   command word also runs its text. A new
   text is added to the ones a name already has and never replaces them,
   because the hook does not know which definition ran last:
@@ -804,9 +814,30 @@ rules it holds for; one that names none holds for the push rule:
   texts for one group, or 16 combinations on a line, the rest are not read
   and the command asks, and so does a group longer than 256 characters. A
   group holding whitespace or an operator is not a glob, and neither are
-  `$(`, `<(`, `=(`, `()` or a `(` after `if`, `in` or another keyword. A
-  group holding a quote, a `$` or a backslash may be a glob in zsh, but it is
-  not read.
+  `$(`, `<(`, `=(`, `$((`, `()` or a `(` after a keyword in command
+  position (`if (true)`, `for ((`) or after the `in` of `for`, `select` or
+  `case`. Elsewhere a keyword is an argument: `git -C in (push|x) --force
+  origin main` blocks. The line is read with line continuations joined
+  (`git \` and a newline, then `(push|x) ...`), with comments and heredoc
+  text skipped, so a quote in them hides nothing (`# don't` or a heredoc
+  line `it's`, then `git pu(s)h --force origin main`), and with a quote that
+  never closes read as a character. A comment inside backticks ends at the
+  closing backtick. In a heredoc whose end marker is unquoted, each `$(...)`
+  and backtick is read as a command, as the shell runs it; a quoted marker
+  (`<<'EOF'`) leaves the body as text. `((` counts as arithmetic only when
+  it closes with `))`; otherwise it is read as nested subshells, as zsh
+  does (`((true) ; git (push|x) --force origin main)` blocks). A `<<` that may be a shift is read both
+  ways. A group may sit in a brace list (`git {(push|x),} --force origin
+  main`). Quotes and backslashes inside a group are removed before it is
+  read, as zsh does, so `git pu('s')h`, `git ('push'|x)` and
+  `git (pu\sh|x)` with `--force origin main` block, while a quoted `(` or
+  `|` stays text (`git pu('(s)')h` names a file `pu(s)h`). A `$NAME` inside
+  a group is read like any other variable, and the group's other
+  alternatives are still read: `git (push|$X) --force origin main` blocks.
+  A group that ends its word and holds a `$` or a backtick asks, since it
+  may be a glob qualifier that runs code (`(e:...:)`). Inside `[[ ]]` a
+  group is a pattern, not a filename glob, so it never asks as a qualifier;
+  substitutions inside it are still read.
 - **Git subcommands that are not literal text.** When the word after `git`
   and its options holds a variable or a substitution, the push rule and the
   git hook rule read the command more than once. A variable the hook trusts
@@ -980,16 +1011,18 @@ Known limits, open for a follow-up:
   but `git ${S:-stash} clear` and `git ${C:-commit} -n -m x` pass. In other
   arguments it is not read either: `rm ${F:--rf} ~` passes, and
   `git push ${F:---force} origin main` asks instead of blocking.
-- A zsh glob group holding a quote, a `$` or a backslash (`git pu("s")h`),
-  and one written in a comment, a heredoc or across a line continuation, is
-  not read.
-- A zsh global alias (`alias -g`), which expands outside command position, is
-  read as an ordinary alias. An alias defined in a shell startup file is not
-  seen, nor is one defined by text the hook cannot read: an `eval` of a
-  substitution or a variable (`eval "$(cat aliases.sh)"`), or a sourced
-  file. A whole-table assignment (`BASH_ALIASES=([p]='...')`,
-  `BASH_ALIASES+=([p]='...')`) is not recorded, because the scanner reads the
-  list as a subshell.
+- A zsh global alias (`alias -g`, `galiases[p]=...`), which expands outside
+  command position, is read as an ordinary alias: `rm F` after
+  `galiases[F]='-rf ~'` passes. zsh's suffix aliases are not read:
+  `saliases[sh]='rm -rf ~;'` followed by `x.sh` passes. An alias defined in
+  a shell startup file is not seen, nor is one defined by text the hook
+  cannot read: an `eval` of a substitution or a variable
+  (`eval "$(cat aliases.sh)"`), or a sourced file. A whole-table assignment
+  (`BASH_ALIASES=([p]='...')`, `BASH_ALIASES+=([p]='...')`) is not recorded,
+  because the scanner reads the list as a subshell. Nor is an entry written
+  by a builtin other than an assignment, `declare`, `typeset`, `local`,
+  `readonly`, `read` or `printf -v` (zsh's `print -v`, `read -A`), or an
+  `alias` argument whose `=` comes from a variable (`N='q=rm'; alias $N`).
 - A line that nests shells and holds several possible directories is read
   once per reading at each level, so a crafted line can run past the hook's
   timeout. A timeout blocks the command.

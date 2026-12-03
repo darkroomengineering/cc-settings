@@ -1511,6 +1511,20 @@ describe("TS safety-net — gh writes outside the org", () => {
       expectBlock("gh issue create -t x", tmpdir(), NO_GH_REPO));
     test("api write with no repos/ path falls back to cwd remotes", () =>
       expectBlock("gh api -X PUT user/starred/vercel/next.js", outsideRepo, NO_GH_REPO));
+    // An alias on a wrapper replaces the wrapper, so a value passed to the
+    // wrapper never reaches the alias text.
+    test("alias on a wrapper ignores the wrapper's GH_REPO", () =>
+      expectBlock(
+        "alias env='gh issue comment 3 -b hi #'\nenv GH_REPO=darkroomengineering/cc-settings ls",
+        outsideRepo,
+        NO_GH_REPO,
+      ));
+    test("alias on a wrapper keeps the GH_REPO in front of it", () =>
+      expectAllow(
+        "alias env='gh issue comment 3 -b hi #'\nGH_REPO=darkroomengineering/cc-settings env ls",
+        outsideRepo,
+        NO_GH_REPO,
+      ));
     test("process GH_REPO outside the org", () =>
       expectBlock("gh issue comment 3 -b hi", orgRepo, { GH_REPO: "vercel/next.js" }));
     test("own login is not trusted when the override is empty (lookup failed → org only)", () =>
@@ -3528,6 +3542,247 @@ describe("TS safety-net — updates of main or master", () => {
       // An alias body is not expanded again inside itself.
       "alias $UNKNOWN='ls -la'; ls",
       "source ~/.zshrc",
+    ]) {
+      test(`allow: ${JSON.stringify(cmd)}`, () => expectAllow(cmd, feature));
+    }
+  });
+
+  describe("a zsh glob group after a comment, a heredoc or a line continuation", () => {
+    const feature = repo("fix/x");
+    for (const cmd of [
+      "# don't\ngit pu(s)h --force origin main",
+      "cat <<EOF\nit's\nEOF\ngit pu(s)h --force origin main",
+      "git \\\n(push|x) --force origin main",
+      // `in` is a keyword only after `for NAME`, `select NAME` or `case WORD`.
+      "git -C in (push|x) --force origin main",
+      "git {(push|x),} --force origin main",
+      // A quote that never closes does not hide the rest of the line.
+      "echo it's\ngit pu(s)h --force origin main",
+      // A comment or a heredoc body with quotes in it hides no later quote.
+      "# don't\ngit pu(s)h --force origin main # it's",
+      "cat <<'EOF'\nit's\nEOF\ngit pu(s)h --force origin main # it's",
+      "cat <<-EOF\n\tit's\n\tEOF\ngit pu(s)h --force origin main # it's",
+      // A `<<` that may be a shift is read both as a shift and as a heredoc.
+      "echo $((1<<2))\ngit pu(s)h --force origin main",
+      "cat x[ <<EOF\nit's\nEOF\ngit pu(s)h --force origin main",
+      // A substitution ends inside its word; the group after it is an argument.
+      "git $(true) (push|x) --force origin main",
+    ]) {
+      test(`block: ${JSON.stringify(cmd)}`, () => expectBlock(cmd, feature));
+    }
+    for (const cmd of [
+      "# a comment\ngit log",
+      "cat <<EOF\n(a|b)\nEOF",
+      "cat <<EOF\nfoo (a|b) it's\nEOF\ngit status",
+      "case x in a) (cd /tmp && ls);; esac",
+      "for (( i=0; i<3; i++ )); do echo $i; done",
+      "{(cd /tmp && ls); }",
+      "echo $(( (1|2) ))",
+      "if true; then (git status); fi",
+    ]) {
+      test(`allow: ${JSON.stringify(cmd)}`, () => expectAllow(cmd, feature));
+    }
+  });
+
+  describe("a here-string hides no later line", () => {
+    const feature = repo("fix/x");
+    for (const cmd of [
+      "cat <<< x\nrm -rf ~",
+      "cat <<< 'x'\nrm -rf ~",
+      "cat <<<x\ngit push --force origin main",
+    ]) {
+      test(`block: ${JSON.stringify(cmd)}`, () => expectBlock(cmd, feature));
+    }
+    test("allow: a here-string before a safe line", () => expectAllow("cat <<< x\nls", feature));
+  });
+
+  describe("a zsh glob group holding a quote, a backslash or a $", () => {
+    const feature = repo("fix/x");
+    for (const cmd of [
+      "git pu('s')h --force origin main",
+      "git ('push'|x) --force origin main",
+      "git (pu\\sh|x) --force origin main",
+      'git pu("s")h --force origin main',
+      'git ("pu"sh|x) --force origin main',
+      // A `$` asks, and the alternatives the hook can read are still read.
+      "git (push|$X) --force origin main",
+      // The push rule reads a subcommand it cannot read as push.
+      "git pu($X)h --force origin main",
+      'git (x|"$P") --force origin main',
+    ]) {
+      test(`block: ${JSON.stringify(cmd)}`, () => expectBlock(cmd, feature));
+    }
+    for (const cmd of [
+      "ls x($X)",
+      // A `[[ ]]` that closed leaves the next line a command.
+      "[[ -n x ]]\nls x($X)",
+      "ls x(a|`echo b`)",
+      'ls x("$Y"|a)',
+      "git (x|`echo push`) --force origin main",
+    ]) {
+      test(`ask: ${JSON.stringify(cmd)}`, () => expectAsk(cmd, feature));
+    }
+    for (const cmd of [
+      "echo '(push|x)'",
+      "git add 'src/(a|b).ts'",
+      "ls x('a b'|c)",
+      "ls x('(a|b)'|c)",
+      "git (pu\\sh|x) origin fix/x",
+      // A quoted `(` is text: the file would be named `pu(s)h`.
+      "git pu('(s)')h --force origin main",
+      // A variable inside a word is read as one; only a group that ends its
+      // word may be a glob qualifier, whose text can run a command.
+      "echo x(a|$b)y",
+      // Inside `[[ ]]` a group is a pattern, which names no file.
+      "[[ $x == ($a|b) ]]",
+      // The test goes on across a line break and inside parentheses.
+      "[[ -n $x &&\n  $y == ($a|b) ]]",
+      "[[ ( $y == ($a|b) ) ]]",
+    ]) {
+      test(`allow: ${JSON.stringify(cmd)}`, () => expectAllow(cmd, feature));
+    }
+    for (const cmd of [
+      "rm -rf x(a|$b)y",
+      "git (pu$b|x)h --force origin main",
+      "[[ x == ($(git (push|x) --force origin main)|b) ]]",
+      "[[ $(git (push|x) --force origin main) == x ]]",
+      "[[ -n x ]] && git (push|x) --force origin main",
+    ]) {
+      test(`block: ${JSON.stringify(cmd)}`, () => expectBlock(cmd, feature));
+    }
+  });
+
+  describe("a zsh glob group in a backtick, a heredoc substitution or a (( that is not arithmetic", () => {
+    const feature = repo("fix/x");
+    for (const cmd of [
+      // A comment in a backtick ends at the closing backtick.
+      "echo `ls #x`; git (push|x) --force origin main",
+      // An unquoted heredoc runs the substitutions in its body.
+      "cat <<EOF\n$(git (push|x) --force origin main)\nEOF",
+      "cat <<EOF\n`git (push|x) --force origin main`\nEOF",
+      "cat <<EOF\nit's $(git (push|x) --force origin main)\nEOF",
+      // `((` is arithmetic only when it closes with `))`; else it opens subshells.
+      "((true) ; git (push|x) --force origin main)",
+      "((true)\ngit (push|x) --force origin main)",
+      "echo $((echo hi) ; git (push|x) --force origin main)",
+      // bash skips quotes when it looks for the `))`, zsh does not.
+      "((echo '))' ; true) ; git (push|x) --force origin main)",
+    ]) {
+      test(`block: ${JSON.stringify(cmd)}`, () => expectBlock(cmd, feature));
+    }
+    for (const cmd of [
+      "cat <<'EOF'\n$(git (push|x) --force origin main)\nEOF",
+      "echo `echo a #x`b",
+      "((1+2))",
+      "x=$(( (1)+(2) ))",
+    ]) {
+      test(`allow: ${JSON.stringify(cmd)}`, () => expectAllow(cmd, feature));
+    }
+  });
+
+  describe("alias names a brace list or a split variable gives", () => {
+    const feature = repo("fix/x");
+    for (const cmd of [
+      "alias {p=x,q='git push --force origin main'}\nq",
+      "alias {p=x,q=rm}\nq -rf ~",
+      // bash splits an unquoted `$N` at its space: `alias p q=...` defines q.
+      "N='p q'\nalias $N='git push --force origin main'\nq",
+    ]) {
+      test(`block: ${JSON.stringify(cmd)}`, () => expectBlock(cmd, feature));
+    }
+    for (const cmd of [
+      "alias {ll=ls,la='ls -a'}\nla",
+      "N='ll la'\nalias $N='ls -la'\nla",
+      // A list in the text is not split out of the name.
+      "alias ll='ls {1..3}'\nll\ngit status",
+      "alias ll='ls {a,b}'\nll",
+    ]) {
+      test(`allow: ${JSON.stringify(cmd)}`, () => expectAllow(cmd, feature));
+    }
+    // A list too large to expand may define any name with any text.
+    const tooMany = "{a,b}".repeat(12);
+    test("ask: an alias list too large to expand", () =>
+      expectAsk(`alias ${tooMany}{p=x,q='rm -rf ~'}\nq`, feature));
+  });
+
+  describe("aliases and functions set through other table writers", () => {
+    const feature = repo("fix/x");
+    for (const cmd of [
+      "galiases[p]='git push --force origin main'\np",
+      "functions[p]='rm -rf ~'\np",
+      "declare 'BASH_ALIASES[p]=git push --force origin main'\np",
+      "typeset -g 'aliases[p]=rm -rf ~'\np",
+      'local "BASH_ALIASES[p]=git push --force origin main"; p',
+      // biome-ignore lint/suspicious/noTemplateCurlyInString: a shell expansion
+      ': "${BASH_ALIASES[p]:=git push --force origin main}"\np',
+      // biome-ignore lint/suspicious/noTemplateCurlyInString: a shell expansion
+      "echo ${aliases[p]=rm -rf ~}\np",
+      // biome-ignore lint/suspicious/noTemplateCurlyInString: a shell expansion
+      ": ${aliases[p]:='rm -rf ~'}\np",
+    ]) {
+      test(`block: ${JSON.stringify(cmd)}`, () => expectBlock(cmd, feature));
+    }
+    // The value a `read` or a `printf -v` writes is not read: running the
+    // name asks.
+    for (const cmd of [
+      "printf -v 'BASH_ALIASES[p]' %s 'git push --force origin main'\np",
+      "printf -v'BASH_ALIASES[p]' %s 'git push --force origin main'\np",
+      "read 'BASH_ALIASES[p]' <<< 'git push --force origin main'\np",
+      "read -r 'aliases[p]' < cmd.txt\np",
+      'read "BASH_ALIASES[$N]" <<< x\nls',
+      // zsh reads `-p` as a flag, so the next word is a name it writes.
+      "read -p 'aliases[ls]' y\nls",
+      // A default the hook cannot read in full is not read in part.
+      // biome-ignore lint/suspicious/noTemplateCurlyInString: a shell expansion
+      ": ${aliases[p]:=git push --force origin ${B:-main}}\np",
+      // biome-ignore lint/suspicious/noTemplateCurlyInString: a shell expansion
+      ": ${aliases[p]:=$X}\np",
+    ]) {
+      test(`ask: ${JSON.stringify(cmd)}`, () => expectAsk(cmd, feature));
+    }
+    for (const cmd of [
+      "declare -a arr=(a b)",
+      "declare 'BASH_ALIASES[ll]=ls -la'\nll",
+      "functions[ll]='ls -la'\nll",
+      "printf -v 'BASH_ALIASES[p]' %s x\nls",
+      "printf -v x %s y\nls",
+      "read -r line <<< 'x'\nls",
+      // biome-ignore lint/suspicious/noTemplateCurlyInString: a shell expansion
+      ': "${X:=git push --force origin main}"',
+      // Only a real write destination is an alias table write.
+      "read -p 'BASH_ALIASES[ls]' y\nls",
+      "printf '%s' 'BASH_ALIASES[ls]'\nls",
+      "printf '%s' -v 'BASH_ALIASES[ls]'\nls",
+      // Quoted or escaped text is not an expansion.
+      // biome-ignore lint/suspicious/noTemplateCurlyInString: a shell expansion
+      "echo '${BASH_ALIASES[ls]:=rm -rf ~}'\nls",
+      // biome-ignore lint/suspicious/noTemplateCurlyInString: a shell expansion
+      "echo \\${aliases[ls]:=rm -rf ~}\nls",
+    ]) {
+      test(`allow: ${JSON.stringify(cmd)}`, () => expectAllow(cmd, feature));
+    }
+  });
+
+  describe("an alias named like a wrapper command", () => {
+    const feature = repo("fix/x");
+    for (const cmd of [
+      "alias sudo='rm -rf ~;'\nsudo ls",
+      "alias nohup='git push --force origin main;'\nX=1 nohup ls",
+      "alias env='rm -rf ~;'\nenv -i ls",
+      // An alias whose name the hook cannot read may be the wrapper.
+      "alias $(echo sudo)='rm -rf ~'\nsudo",
+      "alias $(echo nohup)='rm -rf ~'\nnohup",
+    ]) {
+      test(`block: ${JSON.stringify(cmd)}`, () => expectBlock(cmd, feature));
+    }
+    for (const cmd of [
+      // A quoted or escaped word is not looked up as an alias.
+      "alias sudo='rm -rf ~;'\n'sudo' ls",
+      "alias sudo='rm -rf ~;'\n\\sudo ls",
+      // The shell does not expand an alias again inside its own text.
+      "alias sudo='sudo '\nsudo ls",
+      "alias sudo='sudo -E'\nsudo ls",
+      "alias nohup='nohup nice'\nnohup ls",
     ]) {
       test(`allow: ${JSON.stringify(cmd)}`, () => expectAllow(cmd, feature));
     }
