@@ -3879,6 +3879,53 @@ function scriptsRunBy(c: Command, previous: Command | undefined, seg: ShellSegme
   return scripts;
 }
 
+const DOWNLOADERS = new Set(["curl", "wget"]);
+
+// Whether a `$( ... )` or `<( ... )` body runs a download.
+function downloadsIn(body: string): boolean {
+  return scanShell(body).segments.some((s) =>
+    splitPipes(s.clean).some((stage) => DOWNLOADERS.has(parseCommand(stage).word)),
+  );
+}
+
+// A shell, `source`, `.` or `eval` that runs what `curl` or `wget` fetched, with
+// no chance to read it first: the download is piped to a shell's stdin, or is
+// the script operand, a `-c` string or `eval`'s text (`bash <(curl ...)`,
+// `sh -c "$(curl ...)"`). A substitution placeholder carries no index, so any
+// download in the segment's substitutions counts for a word that holds one.
+function checkDownloadedScripts(c: Command, earlier: Command[], seg: ShellSegment): void {
+  const fromDownload = (text: string): boolean =>
+    text.includes(SUBSTITUTION) && seg.subs.some(downloadsIn);
+  const processDownload = (text: string | undefined): boolean => {
+    const sub = text?.match(PROCESS_SUBSTITUTION_RE);
+    return sub !== null && sub !== undefined && downloadsIn(seg.subs[Number(sub[1])] ?? "");
+  };
+  let runs = false;
+  const script = shellCommandString(c);
+  if (c.word === "eval") {
+    runs = c.args.some(fromDownload);
+  } else if (script !== undefined) {
+    runs = fromDownload(script);
+  } else {
+    const operands = scriptOperands(c, seg);
+    if (operands !== null) {
+      const [first] = positionals(c.args, ["-o", "-O", "+o", "+O"]);
+      runs =
+        processDownload(first) ||
+        c.reads.some(processDownload) ||
+        (operands.stdin &&
+          (c.hereStrings.some(fromDownload) ||
+            earlier.some((stage) => DOWNLOADERS.has(stage.word) || stage.args.some(fromDownload))));
+    }
+  }
+  if (runs) {
+    block(
+      "a downloaded script would run without review; download it to a file first and read it",
+      [c.word, ...c.args].join(" "),
+    );
+  }
+}
+
 // The command `git submodule foreach` runs in each submodule, as one script
 // (git hands a single argument to the shell); "" for any other command.
 function submoduleCommand(c: Command): string {
@@ -4123,6 +4170,7 @@ function analyzeSegment(
           chained && c.chdirs.length > 0 ? [null] : rmDirs,
         );
       if (c.word === "git") checkGitWords(c, ctx, text, seg.clean);
+      checkDownloadedScripts(c, stages.slice(0, i), seg);
       for (const at of dirs) {
         checkSecretReaders(c, at, text);
         checkGhWrites(c, at, text);
