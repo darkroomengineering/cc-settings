@@ -23,7 +23,7 @@ import {
   runtimePathsForVersion,
 } from "../src/lib/codex-runtime-manifests.ts";
 import { AUDIT_PERFORMANCE_RESOURCES } from "../src/lib/install-source-inventory.ts";
-import { prependTestPath, shellFixtureCommand } from "./support/portable-process.ts";
+import { gitBashPath, prependTestPath, shellFixtureCommand } from "./support/portable-process.ts";
 
 const REPO = resolve(import.meta.dir, "..");
 const SETUP_TS = join(REPO, "src", "setup.ts");
@@ -5106,16 +5106,18 @@ describe("Codex Browsee MCP registration", () => {
     }
   });
 
-  test("an existing browsee entry is left alone at install and at uninstall", async () => {
+  test("a hand-added browsee entry is left alone at install, reinstall and uninstall", async () => {
     const home = await mkdtemp(join(tmpdir(), "cc-codex-browsee-user-entry-"));
     const codexHome = join(home, ".codex");
     try {
       const { fake, env } = await fakeEnv(home);
-      await installBrowseeHelper(home);
-      const userConfig = `model = "gpt-5"\n${BROWSEE_TABLE}\ncommand = "/opt/user/browsee-mcp"\n`;
+      // Same command the installer would register, as `codex mcp add browsee -- <helper>` writes it.
+      const helper = await installBrowseeHelper(home);
+      const userConfig = `model = "gpt-5"\n${BROWSEE_TABLE}\ncommand = "${helper}"\n`;
       await mkdir(codexHome, { recursive: true });
       await writeFile(join(codexHome, "config.toml"), userConfig);
 
+      expectSuccess(await runCodex(home, [], "codex", env));
       expectSuccess(await runCodex(home, [], "codex", env));
 
       expect(await readConfig(codexHome)).toBe(userConfig);
@@ -5215,7 +5217,7 @@ describe("Codex Browsee MCP registration", () => {
       const wrapper = join(failingBin, "codex");
       await writeFile(
         wrapper,
-        `#!/bin/sh\n"${join(fake.bin, "codex")}" "$@"\nstatus=$?\nif [ "$1:$2" = "plugin:add" ]; then mkdir "$CODEX_HOME/.cc-settings-version"; fi\nexit $status\n`,
+        `#!/bin/sh\nsh "${gitBashPath(join(fake.bin, "codex"))}" "$@"\nstatus=$?\nif [ "$1:$2" = "plugin:add" ]; then mkdir "$CODEX_HOME/.cc-settings-version"; fi\nexit $status\n`,
       );
       await chmod(wrapper, 0o755);
 
