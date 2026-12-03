@@ -3721,6 +3721,8 @@ describe("TS safety-net — updates of main or master", () => {
       "read 'BASH_ALIASES[p]' <<< 'git push --force origin main'\np",
       "read -r 'aliases[p]' < cmd.txt\np",
       'read "BASH_ALIASES[$N]" <<< x\nls',
+      // zsh reads `-p` as a flag, so the next word is a name it writes.
+      "read -p 'aliases[ls]' y\nls",
       // A default the hook cannot read in full is not read in part.
       // biome-ignore lint/suspicious/noTemplateCurlyInString: a shell expansion
       ": ${aliases[p]:=git push --force origin ${B:-main}}\np",
@@ -3738,6 +3740,10 @@ describe("TS safety-net — updates of main or master", () => {
       "read -r line <<< 'x'\nls",
       // biome-ignore lint/suspicious/noTemplateCurlyInString: a shell expansion
       ': "${X:=git push --force origin main}"',
+      // Only a real write destination is an alias table write.
+      "read -p 'BASH_ALIASES[ls]' y\nls",
+      "printf '%s' 'BASH_ALIASES[ls]'\nls",
+      "printf '%s' -v 'BASH_ALIASES[ls]'\nls",
       // Quoted or escaped text is not an expansion.
       // biome-ignore lint/suspicious/noTemplateCurlyInString: a shell expansion
       "echo '${BASH_ALIASES[ls]:=rm -rf ~}'\nls",

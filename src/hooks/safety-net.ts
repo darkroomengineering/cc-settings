@@ -1631,20 +1631,61 @@ function aliasDefaults(stage: string): Array<[string, string]> {
     } else if (ch === "]" && top && !("from" in top)) {
       const op = /^:{0,2}=/.exec(stage.slice(j + 1, j + 4))?.[0];
       const key = stage.slice(top.key, j);
-      open[open.length - 1] = op === undefined ? null : { key, from: j + 1 + op.length, quoted: dq };
+      open[open.length - 1] =
+        op === undefined ? null : { key, from: j + 1 + op.length, quoted: dq };
       if (op !== undefined) j += op.length;
     } else if (ch === "}" && top !== undefined) {
       open.pop();
       if (top === null || !("from" in top)) continue;
       const text = stage.slice(top.from, j);
       const single = top.quoted ? null : /^'([^']*)'$/.exec(text)?.[1];
-      found.push([
-        top.key,
-        /^[^'"\\$`{}]*$/.test(text) ? text : (single ?? UNREAD_ALIAS),
-      ]);
+      found.push([top.key, /^[^'"\\$`{}]*$/.test(text) ? text : (single ?? UNREAD_ALIAS)]);
     }
   }
   return found;
+}
+
+// The variables `read ARGS` may write: the names after its options, and the
+// array of bash's `-a`. bash's `-p`, `-t`, `-n`, `-N` and `-i` take a value,
+// where zsh's take none (`-t` and `-k` an optional number), so zsh writes the
+// word after them; that word counts unless it is bash's BASH_ALIASES, which
+// zsh does not read as aliases. `-d` and `-u` take a value in both.
+function readTargets(args: string[]): string[] {
+  const targets: string[] = [];
+  let i = 0;
+  for (; i < args.length; i++) {
+    const t = args[i] as string;
+    if (t === "--") {
+      i++;
+      break;
+    }
+    if (!/^-./.test(t)) break;
+    const at = t.slice(1).search(/[adinNptuk]/);
+    if (at < 0) continue;
+    const flag = t[at + 1] as string;
+    const attached = t.slice(at + 2);
+    const value = attached !== "" ? attached : args[++i];
+    if (value === undefined) break;
+    if (
+      flag === "a" ||
+      (attached === "" && !"du".includes(flag) && !value.startsWith("BASH_ALIASES"))
+    )
+      targets.push(value);
+  }
+  return [...targets, ...args.slice(i)];
+}
+
+// The variables `printf ARGS` may write: the value of each `-v` before the
+// format. Every word after the format is printed.
+function printfTargets(args: string[]): string[] {
+  const targets: string[] = [];
+  for (let i = 0; i < args.length; i++) {
+    const t = args[i] as string;
+    if (t === "--" || !t.startsWith("-") || t === "-") break;
+    if (t === "-v") targets.push(args[++i] ?? "");
+    else if (t.startsWith("-v")) targets.push(t.slice(2));
+  }
+  return targets;
 }
 
 // The names an alias name word may give: each word a `{a,b}` list in it makes,
@@ -1716,12 +1757,7 @@ function trackAliases(c: Command, ctx: ShellCtx, depth: number, stage?: string):
       if (declared) recordEntry(declared[1] as string, declared[3] as string, declared[2] === "+");
     }
   } else if (c.typed === "read" || c.typed === "printf") {
-    const targets =
-      c.typed === "read"
-        ? c.args
-        : c.args.flatMap((t, i) =>
-            t === "-v" ? [c.args[i + 1] ?? ""] : t.startsWith("-v") ? [t.slice(2)] : [],
-          );
+    const targets = c.typed === "read" ? readTargets(c.args) : printfTargets(c.args);
     for (const t of targets) {
       const key = t.match(ALIAS_TARGET_RE)?.[1];
       if (key !== undefined) for (const name of aliasNames(key, ctx)) record(name, UNREAD_ALIAS);
