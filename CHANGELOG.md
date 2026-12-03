@@ -4,6 +4,10 @@ All notable changes to cc-settings are documented here.
 
 > **Versioning** — cc-settings uses a single version number matching the installer (`src/setup.ts` `VERSION` constant, written to `~/.claude/.cc-settings-version` sentinel). Historical entries below 10.0 predate this unification; the jump from v8.x to v10.x in April 2026 realigned the product version with the installer version that was already ahead.
 
+## [Unreleased]
+
+- The model asks fewer questions that cannot change the outcome (OSS-314). A command denied with `Permission to use Bash with command ... has been denied` goes to the handoff script or is skipped, because the message comes from a deny rule or a subagent with no one to prompt, and a yes in chat changes neither. In 7 days of local transcripts, 351 unique Bash commands got that message and 309 of them match an explicit deny rule (rule hits: `curl * -o*` 252, `git checkout -- *` 33, `rm -rf /*` 17). The Autonomy floor now covers removing scratch directories, build output and worktrees the session created, and filing a follow-up ticket for deferred work. `AGENTS.md` tells the model not to ask whether to proceed with approved work or to confirm a recommended choice that a revert undoes. No permission rule changed; narrowing `curl * -o*` for `-o /dev/null` status probes is a separate decision.
+
 ## [16.9.0] — 2026-12-03
 
 cc-settings is synced with Claude Code v2.1.335 and Codex v0.173.0, and the Codex safety net blocks a command when the hook itself fails (OSS-313).
