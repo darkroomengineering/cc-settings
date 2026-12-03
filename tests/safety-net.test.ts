@@ -3694,6 +3694,10 @@ describe("TS safety-net — updates of main or master", () => {
     ]) {
       test(`allow: ${JSON.stringify(cmd)}`, () => expectAllow(cmd, feature));
     }
+    // A list too large to expand may define any name with any text.
+    const tooMany = "{a,b}".repeat(12);
+    test("ask: an alias list too large to expand", () =>
+      expectAsk(`alias ${tooMany}{p=x,q='rm -rf ~'}\nq`, feature));
   });
 
   describe("aliases and functions set through other table writers", () => {

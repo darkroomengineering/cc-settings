@@ -1700,11 +1700,14 @@ function aliasNames(word: string, ctx: ShellCtx): string[] {
 
 // The `NAME=TEXT` definitions one `alias` argument makes. A `{a,b}` list that
 // opens before the first `=` may span the `=` (`alias {p=x,q=y}`), so the
-// whole argument is expanded before it is split.
-function aliasDefinitions(arg: string): Array<[string, string]> {
+// whole argument is expanded before it is split. Null when braceExpand does
+// not read it (a `{a..b}` sequence, or too many words): any name may get any
+// text.
+function aliasDefinitions(arg: string): Array<[string, string]> | null {
   const eq = arg.indexOf("=");
   if (eq < 0) return [];
-  const words = arg.slice(0, eq).includes("{") ? (braceExpand(arg) ?? [arg]) : [arg];
+  const words = arg.slice(0, eq).includes("{") ? braceExpand(arg) : [arg];
+  if (words === null) return null;
   return words.flatMap((word) => {
     const m = word.match(/^([^=\s]+)=(.*)$/s);
     return m ? [[m[1] as string, m[2] as string] as [string, string]] : [];
@@ -1764,7 +1767,9 @@ function trackAliases(c: Command, ctx: ShellCtx, depth: number, stage?: string):
     }
   } else if (c.typed === "alias" || /[$`]/.test(c.typed)) {
     for (const t of c.args) {
-      for (const [word, text] of aliasDefinitions(t)) {
+      const definitions = aliasDefinitions(t);
+      if (definitions === null) record(ANY_ALIAS, UNREAD_ALIAS);
+      for (const [word, text] of definitions ?? []) {
         for (const name of aliasNames(word, ctx)) record(name, text);
       }
     }
