@@ -748,6 +748,136 @@ describe("TS safety-net — shell wrappers safe → ALLOW", () => {
   test("sh -c 'ls -la'", () => expectAllow("sh -c 'ls -la'"));
 });
 
+// A quoted subcommand, a hook skip and a secret read are seen only by the rules
+// that read parsed words, so these rows fail when a wrapper is not unwrapped.
+describe("TS safety-net — commands a wrapper, find or xargs runs", () => {
+  for (const cmd of [
+    "script -q /dev/null git stash clear",
+    "script -q /dev/null git reset --merge",
+    'script -q /dev/null git "stash" clear',
+    "script -q /dev/null git commit --no-verify -m x",
+    "script -c 'git stash clear'",
+    "script -qc 'git stash clear' /dev/null",
+    "script --command='git stash clear' out.log",
+    "script out.log -c 'git stash clear'",
+    "script -t -c 'git stash clear'",
+    "script -t 0 /dev/null cat ~/.ssh/id_rsa",
+    "gtimeout 5 git stash clear",
+    'gtimeout 5 git "stash" clear',
+    "gtimeout -s KILL 5 cat ~/.ssh/id_rsa",
+    "gtimeout --kill-after 5 10 git commit --no-verify -m x",
+    "unbuffer git stash clear",
+    'unbuffer git "stash" clear',
+    "unbuffer -p rm -rf ~",
+    "flock /tmp/l git stash clear",
+    'flock /tmp/l git "stash" clear',
+    "flock -w 5 /tmp/l git commit --no-verify -m x",
+    'flock --start 0 /tmp/l git "stash" clear',
+    'flock --length=1 --length 1 /tmp/l git "stash" clear',
+    "flock -c 'git stash clear' /tmp/l",
+    "flock /tmp/l -c 'git stash clear'",
+    "flock -xc 'git stash clear' /tmp/l",
+    "setsid git stash clear",
+    'setsid git "stash" clear',
+    "setsid -f git push --force origin main",
+    "find . -exec git stash clear \\;",
+    'find . -exec git "stash" clear \\;',
+    'find . -execdir git "stash" clear \\;',
+    'find . -ok git "stash" clear \\;',
+    'find . -okdir git "stash" clear \\;',
+    'find . -exec git "stash" clear {} +',
+    "find . -name x -exec ls {} \\; -exec git commit --no-verify -m x \\;",
+    "find . -exec cat ~/.ssh/id_rsa ';'",
+    "watch git stash clear",
+    'watch git "stash" clear',
+    "watch -n 1 'git stash clear'",
+    "watch -n1 'git stash clear'",
+    "watch --interval 1 'git stash clear'",
+    "watch -d -n 1 'git stash clear'",
+    "watch -x git commit --no-verify -m x",
+    "sandbox-exec -p '(version 1)' git stash clear",
+    "sandbox-exec -p '(version 1)' git \"stash\" clear",
+    'sandbox-exec -f prof.sb git "stash" clear',
+    "sandbox-exec -n no-network cat ~/.ssh/id_rsa",
+    "echo stash clear | xargs git",
+    "printf 'stash\\nclear' | xargs git",
+    "echo reset --merge | xargs git",
+    "echo 'stash clear' | xargs git",
+    "echo -rf ~ | xargs rm",
+    "echo --no-verify -m x | xargs git commit",
+    // xargs reads a here-string or heredoc on it, not the pipe.
+    "echo stash list | xargs git <<< 'stash clear'",
+    "echo stash list | xargs git <<'EOF'\nstash clear\nEOF",
+    // Each batch `-n` or `-L` makes is a command of its own.
+    "echo list stash clear | xargs -n 1 git stash",
+    "echo log x stash clear | xargs -n 2 git",
+    "printf 'log\\nstash clear' | xargs -L 1 git",
+    "echo list clear | xargs --max-args=1 git stash",
+    "echo list clear | xargs --max-args 1 git stash",
+    "echo list clear | xargs -tn1 git stash",
+    // A word equal to an action may be a test's value (`-name -exec`).
+    'find . -name -exec -exec git "stash" clear \\;',
+    "find . -name -exec -exec git commit --no-verify -m x \\;",
+    // A value-taking short option ends a group of them.
+    "watch -bn 2 git commit --no-verify -m x",
+    "watch -dn 1 cat ~/.ssh/id_rsa",
+    "echo ~/.ssh/id_rsa | xargs cat",
+  ]) {
+    test(`block: ${cmd}`, () => expectBlock(cmd));
+  }
+  // Words xargs reads from input the hook cannot see may make the command destructive.
+  for (const cmd of [
+    "cat f | xargs git",
+    "cat f | xargs git stash",
+    "cat f | xargs git -C . reset",
+    "xargs git < f",
+    "cat f | xargs rm",
+    "find . -name '*.tmp' | xargs rm",
+    `echo '"stash" clear' | xargs git`,
+    "echo clear | xargs -I{} git stash {}",
+    "echo $X | xargs git",
+    "echo $(cat f) | xargs git",
+    "echo $FILES | xargs rm",
+    "echo stash list | xargs git < f",
+    "echo list clear | xargs -n $N git stash",
+  ]) {
+    test(`ask: ${cmd}`, () => expectAsk(cmd));
+  }
+  for (const cmd of [
+    "script -q out.log ls",
+    "script -q /dev/null git status",
+    "script -c 'git status' out.log",
+    "gtimeout 5 git status",
+    "unbuffer ls",
+    "flock /tmp/l ls",
+    "flock -c 'ls' /tmp/l",
+    "setsid -f sleep 1",
+    "find . -name '*.ts' -exec grep -l foo {} +",
+    "find . -execdir ls {} \\;",
+    "find . -exec grep -l foo {} + && git status",
+    "watch -n 2 git status",
+    "watch -x git status",
+    "sandbox-exec -f prof.sb ls",
+    "ls | xargs echo",
+    "echo a b | xargs echo",
+    "ls | xargs wc -l",
+    "echo status | xargs git",
+    "git ls-files | xargs git add",
+    "cat f | xargs git add",
+    "echo README.md | xargs rm",
+    'echo "git stash clear" | xargs',
+    'echo "rm -rf ~" | xargs echo',
+    "printf 'stash clear' | xargs printf",
+    "echo x | xargs git <<< 'stash list'",
+    "echo stash clear | xargs -n 1 git",
+    "watch -bn 2 git status",
+    "find . -exec printf 'a|pkill' {} +",
+    "find . -exec printf 'a|pkill|x' {} +",
+  ]) {
+    test(`allow: ${cmd}`, () => expectAllow(cmd));
+  }
+});
+
 describe("TS safety-net — interpreters → BLOCK", () => {
   test("python -c os.system rm -rf /", () =>
     expectBlock("python -c 'import os; os.system(\"rm -rf /\")'"));
@@ -2395,6 +2525,28 @@ describe("TS safety-net — updates of main or master", () => {
       `gh api -X DELETE ${API}/git/refs/heads/main`,
     ]) {
       test(`allow: ${cmd}`, () => expectAllow(cmd));
+    }
+  });
+
+  // A command a wrapper, find or xargs runs, run where `env -C` or `sudo -D` moves it.
+  describe("a command run by another, in the directory a wrapper moves to", () => {
+    const feature = repo("fix/x");
+    const onMain = repo("main");
+    for (const cmd of [
+      `env -C ${onMain} git push`,
+      `env -C ${onMain} watch git push`,
+      `sudo -D ${onMain} watch git push`,
+      `env -C ${onMain} sh -c 'git push'`,
+      `env -C ${onMain} script -c 'git push'`,
+      `env -C ${onMain} flock /tmp/l -c 'git push'`,
+      `env -C ${onMain} find . -maxdepth 0 -exec git push \\;`,
+      `echo push | env -C ${onMain} xargs git`,
+      "env -C $D watch git push",
+    ]) {
+      test(`ask: ${cmd}`, () => expectAsk(cmd, feature));
+    }
+    for (const cmd of [`env -C ${feature} watch git push`, "watch git push"]) {
+      test(`allow: ${cmd}`, () => expectAllow(cmd, feature));
     }
   });
 
@@ -4487,6 +4639,23 @@ describe("shared scanner and parser — arithmetic shifts and wrappers", () => {
     ["xcrun --sdk macosx git status", "git", ["status"]],
     ["arch -arm64 git status", "git", ["status"]],
     ["coproc git status", "git", ["status"]],
+    ["gtimeout --signal KILL 10 git status", "git", ["status"]],
+    ["unbuffer -p git status", "git", ["status"]],
+    ["setsid -f git status", "git", ["status"]],
+    ["sandbox-exec -p '(version 1)' -D A=b git status", "git", ["status"]],
+    ["script -q /dev/null git status", "git", ["status"]],
+    ["script -t 0 out.log git status", "git", ["status"]],
+    ["flock -w 5 /tmp/l git status", "git", ["status"]],
+    ["watch -x git status", "git", ["status"]],
+    // A command string runs the way `sh -c` runs it.
+    ["script -qc 'git status' /dev/null", "sh", ["-c", "git status"]],
+    ["script out.log -c 'git status'", "sh", ["-c", "git status"]],
+    ["flock -c 'git status' /tmp/l", "sh", ["-c", "git status"]],
+    ["flock /tmp/l --command='git status'", "sh", ["-c", "git status"]],
+    ["watch -n 1 git status", "sh", ["-c", "git status"]],
+    ["watch 'git status'", "sh", ["-c", "git status"]],
+    ["watch -bn 2 git status", "sh", ["-c", "git status"]],
+    ["watch -dn1 git status", "sh", ["-c", "git status"]],
     // Only the wrapper is folded: the command word keeps its spelling.
     ["SUDO GIT status", "GIT", ["status"]],
   ] as const) {
