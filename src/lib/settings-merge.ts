@@ -159,7 +159,8 @@ export const DEPRECATED_PERMISSION_PATTERNS: RegExp[] = [
 // Deny rules cc-settings shipped for workflow cleanup and has since allowed, so
 // agents run these commands instead of handing them back to the user. Without
 // this list the union merge keeps them on existing installs as user extras.
-// Exact strings, pruned from `deny` only: the same rule in a user's `ask` or
+// Exact strings, pruned from `deny` only, and only when the previous install
+// shipped them (see `retiredDenyRules`): the same rule in a user's `ask` or
 // `allow` is their choice, and a user's own variant is left alone.
 export const RETIRED_PERMISSION_RULES = new Set<string>([
   "Bash(git push --force-with-lease:*)",
@@ -376,6 +377,10 @@ const NON_DROPPABLE_DENY_RULES = new Set([
   "Bash(rm -rf /private/var*)",
   "Bash(rm -rf /Users)",
   "Bash(rm -rf /home)",
+  "Bash(rm -rf /private)",
+  "Bash(rm -rf /Users/)",
+  "Bash(rm -rf /home/)",
+  "Bash(rm -rf /private/)",
   "Bash(rm -rf ~)",
   "Bash(rm -rf ~/*)",
   "Bash(rm -rf $HOME:*)",
@@ -394,6 +399,10 @@ const NON_DROPPABLE_DENY_RULES = new Set([
   "Bash(rm -fr /private/var*)",
   "Bash(rm -fr /Users)",
   "Bash(rm -fr /home)",
+  "Bash(rm -fr /private)",
+  "Bash(rm -fr /Users/)",
+  "Bash(rm -fr /home/)",
+  "Bash(rm -fr /private/)",
   "Bash(rm -fr ~:*)",
   "Bash(rm -fr ~/*)",
   "Bash(rm -Rf /:*)",
@@ -456,6 +465,15 @@ function dropPermissionRules(
   return kept;
 }
 
+// With a baseline, a retired deny rule is pruned only when the previous install
+// shipped it: the same string in a user's own deny list is their choice. Installs
+// without a baseline fall back to the exact strings.
+function retiredDenyRules(opts: MergeOptions): ReadonlySet<string> {
+  if (opts.baselineSettings === undefined) return RETIRED_PERMISSION_RULES;
+  const shipped = stringArrayField(asRecord(baselineValueAt(opts, "permissions")), "deny") ?? [];
+  return new Set(shipped.filter((rule) => RETIRED_PERMISSION_RULES.has(rule)));
+}
+
 // permissions: deep object with array unions (allow/deny/ask/additionalDirectories)
 // + scalar fields (defaultMode/autoMode). Deny unions never prompt; personal drops follow.
 export const permissionsStrategy: Strategy = async (_key, team, user, ctx) => {
@@ -480,7 +498,7 @@ export const permissionsStrategy: Strategy = async (_key, team, user, ctx) => {
     "deny rule",
     true, // deny always accepts team additions — guardrail
     true,
-    RETIRED_PERMISSION_RULES,
+    retiredDenyRules(opts),
   );
   const ask = await unionPermissionArray(
     stringArrayField(t, "ask"),

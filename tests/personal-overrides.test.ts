@@ -247,6 +247,10 @@ describe("personal permission overrides", () => {
       "Bash(rm -rf /usr*)",
       "Bash(rm -fr /etc*)",
       "Bash(rm -rf /Users)",
+      "Bash(rm -rf /private)",
+      "Bash(rm -fr /Users/)",
+      "Bash(rm -rf /home/)",
+      "Bash(rm -fr /private/)",
       "Bash(rm -rf ~)",
       "Bash(rm -rf $HOME:*)",
       "Read(~/.ssh/*)",
@@ -259,6 +263,8 @@ describe("personal permission overrides", () => {
       "Bash(mv ~/.gnupg/*)",
       "Bash(curl * | bash)",
       "Bash(curl * | sh)",
+      "Bash(curl *-*o ~/.zshrc*)",
+      "Bash(curl *--output *.claude/settings.json*)",
     ];
     const ask = [
       "Edit(**/.claude/personal-overrides.json)",

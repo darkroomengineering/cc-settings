@@ -242,7 +242,15 @@ describe("permissionsStrategy", () => {
       "Bash(git checkout -- *)",
     ];
     for (const rule of oldRules) expect(teamDeny).not.toContain(rule);
-    for (const rule of ["Bash(rm -rf /usr*)", "Bash(rm -fr /Users)", "Bash(rm -rf /home)"])
+    for (const rule of [
+      "Bash(rm -rf /usr*)",
+      "Bash(rm -fr /Users)",
+      "Bash(rm -rf /home)",
+      "Bash(rm -rf /private)",
+      "Bash(rm -rf /Users/)",
+      "Bash(rm -fr /home/)",
+      "Bash(rm -fr /private/)",
+    ])
       expect(teamDeny).toContain(rule);
     expect(teamAsk).toContain("Bash(git checkout -- *)");
     expect(teamDeny).toContain("Bash(git checkout -- .:*)");
@@ -256,6 +264,38 @@ describe("permissionsStrategy", () => {
     for (const rule of ["Bash(rm -rf /usr*)", "Bash(rm -fr /Users)", "Bash(rm -rf /home)"])
       expect(merged.deny).toContain(rule);
     expect(ctx.accounting.permissionsPruned).toBe(oldRules.length);
+  });
+
+  test("with a baseline, a retired deny rule is pruned only when the previous install shipped it", async () => {
+    const team = { deny: ["Bash(sudo:*)"] };
+    const user = { deny: ["Bash(sudo:*)", "Bash(curl * -o*)", "Bash(rm -rf /*)"] };
+
+    const own = makeCtx({ baselineSettings: { permissions: { deny: ["Bash(sudo:*)"] } } });
+    const kept = await permissionsStrategy("permissions", team, user, own);
+    if (!kept.keep) throw new Error("expected keep");
+    expect((kept.value as Record<string, string[]>).deny).toEqual([
+      "Bash(sudo:*)",
+      "Bash(curl * -o*)",
+      "Bash(rm -rf /*)",
+    ]);
+    expect(own.accounting.permissionsPruned).toBe(0);
+
+    const shipped = makeCtx({
+      baselineSettings: { permissions: { deny: ["Bash(sudo:*)", "Bash(curl * -o*)"] } },
+    });
+    const pruned = await permissionsStrategy("permissions", team, user, shipped);
+    if (!pruned.keep) throw new Error("expected keep");
+    expect((pruned.value as Record<string, string[]>).deny).toEqual([
+      "Bash(sudo:*)",
+      "Bash(rm -rf /*)",
+    ]);
+    expect(shipped.accounting.permissionsPruned).toBe(1);
+
+    const legacy = makeCtx();
+    const exact = await permissionsStrategy("permissions", team, user, legacy);
+    if (!exact.keep) throw new Error("expected keep");
+    expect((exact.value as Record<string, string[]>).deny).toEqual(["Bash(sudo:*)"]);
+    expect(legacy.accounting.permissionsPruned).toBe(2);
   });
 
   test("a user's own ask or allow copy of an over-matching deny rule is kept", async () => {

@@ -107,6 +107,10 @@
 			"Bash(rm -rf /private/var*)",
 			"Bash(rm -rf /Users)",
 			"Bash(rm -rf /home)",
+			"Bash(rm -rf /private)",
+			"Bash(rm -rf /Users/)",
+			"Bash(rm -rf /home/)",
+			"Bash(rm -rf /private/)",
 			"Bash(rm -rf ~)",
 			"Bash(rm -rf ~/*)",
 			"Bash(rm -rf ~/.ssh)",
@@ -128,6 +132,10 @@
 			"Bash(rm -fr /private/var*)",
 			"Bash(rm -fr /Users)",
 			"Bash(rm -fr /home)",
+			"Bash(rm -fr /private)",
+			"Bash(rm -fr /Users/)",
+			"Bash(rm -fr /home/)",
+			"Bash(rm -fr /private/)",
 			"Bash(rm -fr ~:*)",
 			"Bash(rm -fr ~/*)",
 			"Bash(rm -Rf /:*)",
@@ -253,7 +261,19 @@
 			"Bash(cp * ~/.bashrc*)",
 			"Bash(mv * ~/.bashrc*)",
 			"Bash(cp * ~/.bash_profile*)",
-			"Bash(mv * ~/.bash_profile*)"
+			"Bash(mv * ~/.bash_profile*)",
+			"Bash(curl *-*o *.claude/settings.json*)",
+			"Bash(curl *--output *.claude/settings.json*)",
+			"Bash(curl *-*o *.claude/settings.local.json*)",
+			"Bash(curl *--output *.claude/settings.local.json*)",
+			"Bash(curl *-*o ~/.claude.json*)",
+			"Bash(curl *--output ~/.claude.json*)",
+			"Bash(curl *-*o ~/.zshrc*)",
+			"Bash(curl *--output ~/.zshrc*)",
+			"Bash(curl *-*o ~/.bashrc*)",
+			"Bash(curl *--output ~/.bashrc*)",
+			"Bash(curl *-*o ~/.bash_profile*)",
+			"Bash(curl *--output ~/.bash_profile*)"
 		]
 	}
 }

@@ -23,6 +23,7 @@ import {
   RETIRED_SCALAR_DEFAULTS,
   subtractByKey,
 } from "./merge-keyed.ts";
+import { RETIRED_PERMISSION_RULES } from "./settings-merge.ts";
 
 export type Profile = "full" | "light";
 
@@ -216,16 +217,23 @@ export function stripManagedSettings(
   }
 
   // --- permissions ---
+  // A rule the previous install shipped and the current config dropped is still
+  // cc-settings' own. Without a baseline, only the exact retired deny rules count.
   const fullPerms = asRecord(full.permissions);
+  const previousPerms = asRecord(previous?.permissions);
   if (out.permissions !== null && typeof out.permissions === "object") {
     const userPerms = out.permissions as Record<string, unknown>;
     for (const field of ["allow", "deny", "ask", "additionalDirectories"] as const) {
       const userList = userPerms[field];
       const fullList = fullPerms[field];
+      const previousList = previousPerms[field];
       if (Array.isArray(userList) && Array.isArray(fullList)) {
-        const filtered = subtractByKey(userList as unknown[], fullList as unknown[], (v) =>
-          JSON.stringify(v),
-        );
+        const managed = [
+          ...fullList,
+          ...(Array.isArray(previousList) ? previousList : []),
+          ...(previous === undefined && field === "deny" ? RETIRED_PERMISSION_RULES : []),
+        ] as unknown[];
+        const filtered = subtractByKey(userList as unknown[], managed, (v) => JSON.stringify(v));
         if (filtered.length === 0) {
           delete userPerms[field];
         } else {
