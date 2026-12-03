@@ -10,7 +10,12 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSyn
 import { homedir, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { main as safetyNetMain } from "../src/hooks/safety-net.ts";
-import { parseShellCommand, type ShellScan, scanShell } from "../src/lib/hook-command.ts";
+import {
+  parseShellCommand,
+  type ShellScan,
+  scanShell,
+  splitPipes,
+} from "../src/lib/hook-command.ts";
 import { captureIO, HookBlocked } from "../src/lib/hook-runtime.ts";
 
 const SAFETY_NET_TS = resolve(import.meta.dir, "..", "src", "hooks", "safety-net.ts");
@@ -2472,6 +2477,12 @@ describe("TS safety-net — updates of main or master", () => {
       expectBlock("echo $((1<<X\n)\\\n)\ngit stash clear\nX"));
     test("allow: arithmetic whose )) is split by a backslash-newline", () =>
       expectAllow("echo $((1<<2)\\\n)"));
+    test("allow: a | inside $\\<newline>'...' stays in the word", () =>
+      expectAllow("echo $\\\n'a\\'|git push origin main'", repo("fix/x")));
+    test("allow: a | inside $\\<newline>'...' does not split off a command", () =>
+      expectAllow("echo $\\\n'a\\'| git commit --no-verify -m x'"));
+    test("ask: a | after $\\<newline>'...' still splits", () =>
+      expectAsk("echo $\\\n'a' | git push origin main", repo("fix/x")));
     // Bash decodes a backtick's text before it reads the quotes inside it.
     test("block: a backtick's continuation joins a heredoc end line", () =>
       expectBlock("echo `cat <<'E'\nE\\\n\ngit stash clear\nE`"));
@@ -4701,6 +4712,12 @@ describe("shared scanner and parser — arithmetic shifts and wrappers", () => {
     expect(commands(asCommand)).not.toContain("git stash clear");
     expect(commands(asArithmetic)).toContain("git stash clear");
     expect(asArithmetic?.text).toBe("echo $((1<<X\n))\ngit stash clear\nX");
+  });
+
+  test("a $\\<newline>'...' string reads as $'...' in its command", () => {
+    const [seg] = scanShell("echo $\\\n'a\\'|b'").segments;
+    expect(seg?.clean).toBe("echo $'a\\'|b'");
+    expect(splitPipes(seg?.clean ?? "")).toEqual(["echo $'a\\'|b'"]);
   });
 
   test("a command with no such << has a single reading", () => {

@@ -632,7 +632,7 @@ function run(text: string, shared: Shared, startScope: number): string {
     while (i < n && cmd[i] !== "'") i += cmd[i] === "\\" ? 2 : 1;
     if (i >= n) shared.unterminated = true;
     i = Math.min(i + 1, n);
-    return cmd.slice(start, i);
+    return textOf(start, i);
   }
 
   // The body of an unquoted-delimiter heredoc is expanded by the shell, so a
