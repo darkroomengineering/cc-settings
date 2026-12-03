@@ -244,6 +244,9 @@ describe("personal permission overrides", () => {
     const path = join(dir, "settings.json");
     const deny = [
       "Bash(rm -rf /)",
+      "Bash(rm -rf /usr*)",
+      "Bash(rm -fr /etc*)",
+      "Bash(rm -rf /Users)",
       "Bash(rm -rf ~)",
       "Bash(rm -rf $HOME:*)",
       "Read(~/.ssh/*)",

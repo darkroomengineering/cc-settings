@@ -170,6 +170,15 @@ export const RETIRED_PERMISSION_RULES = new Set<string>([
   "Bash(gh api --method DELETE:*)",
   "Bash(gh api * --method DELETE*)",
   "Bash(gh release delete:*)",
+  // Deny rules that over-matched: `curl * -o*` and `curl * -O*` hit status
+  // probes like `curl -s -o /dev/null URL`, `rm -rf /*` hit every absolute
+  // path (config/ names the system directories instead), and
+  // `git checkout -- *` belongs in `ask`.
+  "Bash(curl * -o*)",
+  "Bash(curl * -O*)",
+  "Bash(rm -rf /*)",
+  "Bash(rm -fr /*)",
+  "Bash(git checkout -- *)",
   // Older configs shipped these mixing a `*` wildcard with the trailing `:*`
   // prefix form. Claude Code reads that `*` literally, so the rules never
   // matched and warn at startup. config/ carries the working `*` forms.
@@ -353,13 +362,35 @@ const NON_DROPPABLE_PERMISSION_PATH_RE =
 
 const NON_DROPPABLE_DENY_RULES = new Set([
   "Bash(rm -rf /)",
-  "Bash(rm -rf /*)",
+  "Bash(rm -rf /usr*)",
+  "Bash(rm -rf /etc*)",
+  "Bash(rm -rf /System*)",
+  "Bash(rm -rf /bin*)",
+  "Bash(rm -rf /sbin*)",
+  "Bash(rm -rf /Library*)",
+  "Bash(rm -rf /Applications*)",
+  "Bash(rm -rf /opt*)",
+  "Bash(rm -rf /var*)",
+  "Bash(rm -rf /private*)",
+  "Bash(rm -rf /Users)",
+  "Bash(rm -rf /home)",
   "Bash(rm -rf ~)",
   "Bash(rm -rf ~/*)",
   "Bash(rm -rf $HOME:*)",
   "Bash(rm -rf $HOME/*)",
   "Bash(rm -fr /:*)",
-  "Bash(rm -fr /*)",
+  "Bash(rm -fr /usr*)",
+  "Bash(rm -fr /etc*)",
+  "Bash(rm -fr /System*)",
+  "Bash(rm -fr /bin*)",
+  "Bash(rm -fr /sbin*)",
+  "Bash(rm -fr /Library*)",
+  "Bash(rm -fr /Applications*)",
+  "Bash(rm -fr /opt*)",
+  "Bash(rm -fr /var*)",
+  "Bash(rm -fr /private*)",
+  "Bash(rm -fr /Users)",
+  "Bash(rm -fr /home)",
   "Bash(rm -fr ~:*)",
   "Bash(rm -fr ~/*)",
   "Bash(rm -Rf /:*)",

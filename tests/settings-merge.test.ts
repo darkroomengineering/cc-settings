@@ -226,6 +226,57 @@ describe("permissionsStrategy", () => {
     expect(ctx.accounting.permissionsPruned).toBe(3);
   });
 
+  test("over-matching deny rules are pruned from an older install; the narrowed rules arrive", async () => {
+    const ctx = makeCtx();
+    const team = (await composeSettings(join(import.meta.dir, ".."))).permissions as Record<
+      string,
+      unknown
+    >;
+    const teamDeny = team.deny as string[];
+    const teamAsk = team.ask as string[];
+    const oldRules = [
+      "Bash(curl * -o*)",
+      "Bash(curl * -O*)",
+      "Bash(rm -rf /*)",
+      "Bash(rm -fr /*)",
+      "Bash(git checkout -- *)",
+    ];
+    for (const rule of oldRules) expect(teamDeny).not.toContain(rule);
+    for (const rule of ["Bash(rm -rf /usr*)", "Bash(rm -fr /Users)", "Bash(rm -rf /home)"])
+      expect(teamDeny).toContain(rule);
+    expect(teamAsk).toContain("Bash(git checkout -- *)");
+    expect(teamDeny).toContain("Bash(git checkout -- .:*)");
+
+    const user = { deny: ["Bash(sudo:*)", ...oldRules] };
+    const result = await permissionsStrategy("permissions", team, user, ctx);
+    expect(result.keep).toBe(true);
+    if (!result.keep) return;
+    const merged = result.value as Record<string, string[]>;
+    for (const rule of oldRules) expect(merged.deny).not.toContain(rule);
+    for (const rule of ["Bash(rm -rf /usr*)", "Bash(rm -fr /Users)", "Bash(rm -rf /home)"])
+      expect(merged.deny).toContain(rule);
+    expect(ctx.accounting.permissionsPruned).toBe(oldRules.length);
+  });
+
+  test("a user's own ask or allow copy of an over-matching deny rule is kept", async () => {
+    const ctx = makeCtx();
+    const result = await permissionsStrategy(
+      "permissions",
+      { deny: ["Bash(sudo:*)"], ask: ["Bash(git checkout -- *)"] },
+      {
+        allow: ["Bash(curl * -o*)", "Bash(rm -rf /*)"],
+        ask: ["Bash(curl * -O*)", "Bash(git checkout -- *)"],
+      },
+      ctx,
+    );
+    expect(result.keep).toBe(true);
+    if (!result.keep) return;
+    const merged = result.value as Record<string, string[]>;
+    expect(merged.allow).toEqual(["Bash(curl * -o*)", "Bash(rm -rf /*)"]);
+    expect(merged.ask).toEqual(["Bash(git checkout -- *)", "Bash(curl * -O*)"]);
+    expect(ctx.accounting.permissionsPruned).toBe(0);
+  });
+
   test("stale wildcard deny rules from older installs are pruned against the shipped config", async () => {
     const ctx = makeCtx();
     const team = (await composeSettings(join(import.meta.dir, ".."))).permissions as Record<
