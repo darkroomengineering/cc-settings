@@ -2240,6 +2240,23 @@ describe("TS safety-net — updates of main or master", () => {
     test("block: a command after echo a#b is still read", () => expectBlock("echo a#b; rm -rf ~"));
   });
 
+  describe("quoted heredoc: backslash-newline is literal", () => {
+    for (const open of ["<<'EOF'", "<<-'EOF'", '<<"EOF"', "<<\\EOF", "<<-\\EOF"]) {
+      test(`block: ${open} body line ending in a backslash, then EOF, then git stash clear`, () =>
+        expectBlock(`cat ${open}\nfoo \\\nEOF\ngit stash clear`));
+      test(`block: ${open} body line ending in a backslash, then EOF, then rm -rf ~`, () =>
+        expectBlock(`cat ${open}\nfoo \\\nEOF\nrm -rf ~`));
+    }
+    test("allow: <<'EOF' body that ends in a backslash stays text", () =>
+      expectAllow("cat <<'EOF'\nrm -rf ~ \\\ngit stash clear\nEOF\nls"));
+    test("allow: an unquoted heredoc still joins backslash-newline", () =>
+      expectAllow("cat <<EOF\nfoo \\\nEOF\ngit stash clear"));
+    test("block: backslash-newline outside a heredoc still joins words", () =>
+      expectBlock("git stash \\\nclear"));
+    test("block: a fake quoted heredoc marker in quotes does not stop line joining", () =>
+      expectBlock("echo '<<\"X\"'; git stash \\\nclear\nX"));
+  });
+
   describe("other commands that update a branch", () => {
     const feature = repo("fix/x");
     for (const cmd of [

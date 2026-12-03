@@ -283,8 +283,10 @@ export interface ShellScan {
    *  with every one as a shift. Neither is trusted alone: a shift read as a
    *  heredoc swallows the lines after it, and a heredoc read as a shift has its
    *  body scanned as commands, where a quote can swallow them too. A rule that
-   *  follows state from one command to the next reads each of them. */
-  readings?: [ShellScan, ShellScan];
+   *  follows state from one command to the next reads each of them. The same
+   *  holds for a command with a quoted heredoc that has a backslash-newline
+   *  in its body (continuationReadings): one reading for each way to read it. */
+  readings?: ShellScan[];
 }
 
 interface Heredoc {
@@ -309,6 +311,62 @@ function joinContinuations(text: string): string {
   return text.replace(/\\\r?\n/g, "");
 }
 
+// The text with each backslash-newline pair kept literal in the bodies of
+// heredocs whose delimiter is quoted (bash joins it everywhere else). The
+// heredocs are found by a loose scan of the text for `<<WORD`, so a `<<` in a
+// quote, a comment or an arithmetic shift can pass for one: `all` reads every
+// `<<WORD`, and without it only the quoted ones, which a shift cannot be.
+function keepQuotedHeredocLines(text: string, all: boolean): string {
+  const lines = text.split("\n");
+  const out: string[] = [];
+  let k = 0;
+  const logicalLine = (): string => {
+    let line = lines[k++] as string;
+    while (k < lines.length && /\\\r?$/.test(line)) {
+      line = line.replace(/\\\r?$/, "") + (lines[k++] as string);
+    }
+    return line;
+  };
+  while (k < lines.length) {
+    const line = logicalLine();
+    out.push(line);
+    const pending: Array<{ word: string; strip: boolean; quoted: boolean }> = [];
+    for (let at = line.indexOf("<<"); at >= 0; at = line.indexOf("<<", at + 2)) {
+      if (line[at + 2] === "<") {
+        at++;
+        continue;
+      }
+      const strip = line[at + 2] === "-";
+      let j = at + (strip ? 3 : 2);
+      while (line[j] === " " || line[j] === "\t") j++;
+      const marker = readHeredocWord(line, j);
+      if (marker === null) continue;
+      if (all || marker.quoted) pending.push({ word: marker.word, strip, quoted: marker.quoted });
+      at = marker.end - 2;
+    }
+    for (const { word, strip, quoted } of pending) {
+      while (k < lines.length) {
+        const body = quoted ? (lines[k++] as string) : logicalLine();
+        out.push(body);
+        if ((strip ? body.replace(/^\t+/, "") : body).replace(/\r$/, "") === word) break;
+      }
+    }
+  }
+  return out.join("\n");
+}
+
+/** The readings of `cmd` with its line continuations joined: the text bash
+ *  reads, and a text for each guess at which heredocs have a quoted delimiter,
+ *  whose bodies keep a backslash-newline literal. A guess can be wrong, so a
+ *  caller reads them all. The joined text comes first. */
+export function continuationReadings(cmd: string): string[] {
+  const joined = joinContinuations(cmd);
+  if (joined === cmd || !cmd.includes("<<")) return [joined];
+  return [
+    ...new Set([joined, keepQuotedHeredocLines(cmd, false), keepQuotedHeredocLines(cmd, true)]),
+  ];
+}
+
 function read(text: string, shifts: boolean): Shared {
   const shared: Shared = {
     segments: [],
@@ -326,7 +384,34 @@ function toScan({ segments, scopeParents, unterminated }: Shared): ShellScan {
 }
 
 export function scanShell(cmd: string): ShellScan {
-  const text = joinContinuations(cmd);
+  const [scan, ...others] = continuationReadings(cmd).map(scanJoined) as [
+    ShellScan,
+    ...ShellScan[],
+  ];
+  if (others.length === 0) return scan;
+  // The commands another reading finds that the first does not get a scope of
+  // their own, as in scanJoined.
+  const known = new Set(scan.segments.map((s) => s.clean));
+  const scopeParents = [...scan.scopeParents];
+  const segments = [...scan.segments];
+  for (const other of others) {
+    const scope = scopeParents.length;
+    scopeParents.push(0);
+    for (const seg of other.segments) {
+      if (known.has(seg.clean)) continue;
+      known.add(seg.clean);
+      segments.push({ ...seg, scope, joiner: "\n" });
+    }
+  }
+  return {
+    unterminated: scan.unterminated || others.some((o) => o.unterminated),
+    scopeParents,
+    segments,
+    readings: [...(scan.readings ?? [scan]), ...others.flatMap((o) => o.readings ?? [o])],
+  };
+}
+
+function scanJoined(text: string): ShellScan {
   const shifted = read(text, true);
   if (!shifted.ambiguous) return toScan(shifted);
   const heredoc = read(text, false);

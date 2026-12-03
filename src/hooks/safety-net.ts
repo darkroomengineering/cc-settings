@@ -30,6 +30,7 @@ import { appendFile, mkdir } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, posix, relative, resolve, sep } from "node:path";
 import {
+  continuationReadings,
   type ParsedShellCommand,
   PROCESS_SUBSTITUTION_RE,
   parseShellCommand,
@@ -4156,12 +4157,13 @@ const GROUP_BODY_RE = /[\s;&<>]/;
 // neither is `$(`, `<(`, `=(` or `()`. `ambiguous`: the line holds a `<<` that
 // may be a shift (ShellScan.readings), so it is read with heredocs and without.
 function zshGroupReadings(cmd: string, ambiguous: boolean): string[] {
-  // bash and zsh delete a backslash-newline pair before they split words.
-  const joined = cmd.replace(/\\\r?\n/g, "");
-  const withHeredocs = groupReadingsOf(joined, true);
-  // A heredoc whose delimiter line never comes may be one the hook misread.
-  if (!ambiguous && !withHeredocs.unclosed) return withHeredocs.readings;
-  return [...new Set([...withHeredocs.readings, ...groupReadingsOf(joined, false).readings])];
+  const readingsOf = (joined: string): string[] => {
+    const withHeredocs = groupReadingsOf(joined, true);
+    // A heredoc whose delimiter line never comes may be one the hook misread.
+    if (!ambiguous && !withHeredocs.unclosed) return withHeredocs.readings;
+    return [...withHeredocs.readings, ...groupReadingsOf(joined, false).readings];
+  };
+  return [...new Set(continuationReadings(cmd).flatMap(readingsOf))];
 }
 
 // The words read so far of the command a `(` sits in.
