@@ -38,6 +38,7 @@ import {
   PROCESS_SUBSTITUTION_RE,
   parseShellCommand,
   readHeredocWord,
+  type SegmentRange,
   type ShellScan,
   type ShellSegment,
   SUBSTITUTION,
@@ -3935,12 +3936,25 @@ function heredocDownloads(c: Command, seg: ShellSegment): boolean {
   });
 }
 
+// Whether a segment of a scan runs `curl` or `wget` as a command of its own. A
+// segment that opens a `{ }` group starts with the `{` words.
+function downloadSegment(s: ShellSegment): boolean {
+  return splitPipes(s.clean.replace(/^(?:\{\s+)+/, "")).some((stage) =>
+    DOWNLOADERS.has(parseCommand(stage).word),
+  );
+}
+
 // A shell, `source`, `.` or `eval` that runs what `curl` or `wget` fetched, with
 // no chance to read it first: the download is piped to a shell's stdin, or is
 // the script operand, a `-c` string or `eval`'s text (`bash <(curl ...)`,
 // `sh -c "$(curl ...)"`). A substitution placeholder carries no index, so any
 // download in the segment's substitutions counts for a word that holds one.
-function checkDownloadedScripts(c: Command, earlier: Command[], seg: ShellSegment): void {
+function checkDownloadedScripts(
+  c: Command,
+  earlier: Command[],
+  seg: ShellSegment,
+  fed: boolean,
+): void {
   const fromDownload = (text: string): boolean =>
     text.includes(SUBSTITUTION) && seg.subs.some(downloadsIn);
   const processDownload = (text: string | undefined): boolean => {
@@ -3963,6 +3977,7 @@ function checkDownloadedScripts(c: Command, earlier: Command[], seg: ShellSegmen
         (operands.stdin &&
           (c.hereStrings.some(fromDownload) ||
             heredocDownloads(c, seg) ||
+            fed ||
             earlier.some((stage) => DOWNLOADERS.has(stage.word) || stage.args.some(fromDownload))));
     }
   }
@@ -4163,6 +4178,7 @@ function analyzeSegment(
   depth: number,
   chained: boolean,
   plainCdPrefix: boolean,
+  fed: boolean,
 ): void {
   const text = seg.clean;
   const stages = splitPipes(text).map(parseCommand);
@@ -4218,7 +4234,7 @@ function analyzeSegment(
           chained && c.chdirs.length > 0 ? [null] : rmDirs,
         );
       if (c.word === "git") checkGitWords(c, ctx, text, seg.clean);
-      checkDownloadedScripts(c, stages.slice(0, i), seg);
+      checkDownloadedScripts(c, stages.slice(0, i), seg, fed);
       for (const at of dirs) {
         checkSecretReaders(c, at, text);
         checkGhWrites(c, at, text);
@@ -4288,6 +4304,23 @@ function analyzeReading(cmd: string, scan: ShellScan, depth: number, inherited: 
   const pipelines = new Map<number, ShellSegment>();
   const chained = scan.segments.length > 1;
   let plainCdPrefix = !base.unterminated;
+  // Whether a command reads the output of a group that runs a download
+  // (`(curl ...) | bash`). `downloads[k]` counts the segments before segment
+  // `k` that run one or read one, so a group's range costs two reads.
+  let downloads: number[] | null = null;
+  const fedByDownload = (feed: SegmentRange | undefined): boolean => {
+    if (feed === undefined) return false;
+    if (downloads === null) {
+      const counts = [0];
+      for (const s of scan.segments) {
+        const hit =
+          downloadSegment(s) || (s.feed !== undefined && counts[s.feed.to] !== counts[s.feed.from]);
+        counts.push((counts.at(-1) ?? 0) + +hit);
+      }
+      downloads = counts;
+    }
+    return downloads[feed.to] !== downloads[feed.from];
+  };
   for (const scanned of scan.segments) {
     const first = pipelines.get(scanned.scope);
     const seg = first
@@ -4308,7 +4341,14 @@ function analyzeReading(cmd: string, scan: ShellScan, depth: number, inherited: 
     }
     pipelines.delete(seg.scope);
     const ctx = ctxOf(seg.scope);
-    analyzeSegment(seg, ctx, depth, chained, plainCdPrefix);
+    analyzeSegment(
+      seg,
+      ctx,
+      depth,
+      chained,
+      plainCdPrefix,
+      fedByDownload(scanned.feed) || fedByDownload(first?.feed),
+    );
     // The parser strips wrappers and quotes, which can hide a non-cd command.
     plainCdPrefix &&=
       seg.joiner !== "&" &&
@@ -4320,7 +4360,7 @@ function analyzeReading(cmd: string, scan: ShellScan, depth: number, inherited: 
   }
   for (const seg of pipelines.values()) {
     const ctx = ctxOf(seg.scope);
-    analyzeSegment(seg, ctx, depth, chained, false);
+    analyzeSegment(seg, ctx, depth, chained, false, fedByDownload(seg.feed));
     endCommand(ctx, null);
     invalidateCheckoutBranches(ctx);
   }
