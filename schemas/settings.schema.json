@@ -299,6 +299,7 @@
           "Notification",
           "Stop",
           "StopFailure",
+          "Interrupt",
           "SessionEnd",
           "SubagentStart",
           "SubagentStop",
