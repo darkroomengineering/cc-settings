@@ -2799,8 +2799,9 @@ describe("TS safety-net — updates of main or master", () => {
 
   // A command a wrapper, find or xargs runs, run where `env -C` or `sudo -D` moves it.
   describe("a command run by another, in the directory a wrapper moves to", () => {
+    const slash = (p: string): string => p.replaceAll("\\", "/");
     const feature = repo("fix/x");
-    const onMain = repo("main");
+    const onMain = slash(repo("main"));
     for (const cmd of [
       `env -C ${onMain} git push`,
       `env -C ${onMain} watch git push`,
@@ -2814,7 +2815,7 @@ describe("TS safety-net — updates of main or master", () => {
     ]) {
       test(`ask: ${cmd}`, () => expectAsk(cmd, feature));
     }
-    for (const cmd of [`env -C ${feature} watch git push`, "watch git push"]) {
+    for (const cmd of [`env -C ${slash(feature)} watch git push`, "watch git push"]) {
       test(`allow: ${cmd}`, () => expectAllow(cmd, feature));
     }
   });
