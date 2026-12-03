@@ -2257,6 +2257,28 @@ describe("TS safety-net — updates of main or master", () => {
       expectBlock("echo '<<\"X\"'; git stash \\\nclear\nX"));
   });
 
+  describe("--force-with-lease does not mask --force", () => {
+    const feature = repo("fix/x");
+    for (const cmd of [
+      "git push --force-with-lease --force origin main",
+      "git push --force --force-with-lease origin main",
+      "git push --force-with-lease --force origin fix/x",
+      "git push --force --force-with-lease origin fix/x",
+      "git push -f --force-with-lease origin fix/x",
+      "git push --force-with-lease -f origin fix/x",
+      "git push --force-with-lease -uf origin fix/x",
+      "git push --force-with-lease=fix/x --force origin fix/x",
+    ]) {
+      test(`block: ${cmd}`, () => expectBlock(cmd, feature));
+    }
+    for (const cmd of [
+      "git push --force-with-lease origin fix/x",
+      "git push --force-with-lease=fix/x origin fix/x",
+    ]) {
+      test(`allow: ${cmd}`, () => expectAllow(cmd, feature));
+    }
+  });
+
   describe("other commands that update a branch", () => {
     const feature = repo("fix/x");
     for (const cmd of [

@@ -692,7 +692,6 @@ function checkGitSubcommand(
         const refspecs = targets.length > 1 ? targets.slice(1) : [currentBranch() ?? ""];
         if (refspecs.some((t) => /(^|:)(refs\/heads\/)?(main|master)$/.test(t)))
           block(`git ${sub} --force-with-lease to main or master rewrites shared history`, cmd);
-        return;
       }
       const forceBlock = (): void => {
         const reason = `git ${sub} --force can overwrite remote history`;
@@ -2685,8 +2684,7 @@ function checkRefUpdate(
   // The generic force check can yield only after this contextual reading
   // proves every destination is outside main and master.
   const plainForce = args.some((arg) => arg === "--force" || /^-[a-zA-Z]*f[a-zA-Z]*$/.test(arg));
-  const lease = args.some((arg) => arg.includes("--force-with-lease"));
-  if (allowedChecks.has("git-force-push") && plainForce && !lease && (unknown || u.submodules)) {
+  if (allowedChecks.has("git-force-push") && plainForce && (unknown || u.submodules)) {
     block(
       `git ${u.verb} --force has an unresolved destination and may overwrite main or master`,
       cmd,
