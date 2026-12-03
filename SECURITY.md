@@ -632,7 +632,11 @@ rules it holds for; one that names none holds for the push rule:
   keyword. `script -c CMD`, `flock -c CMD` and `watch` (without `-x`) run
   their command through `sh -c`, so the parser reads them as `sh -c CMD`,
   with `script`'s and `flock`'s options read on both sides of their file
-  (`flock FILE -c CMD`, `script -qc CMD /dev/null`). That
+  (`flock FILE -c CMD`, `script -qc CMD /dev/null`). Their short options
+  may share a word, ended by the first one that takes a value
+  (`watch -bn 2 CMD`). A script or command one of them runs, like a
+  `sh -c` script, runs in the directory `env -C` or `sudo -D` in front moves
+  to, or in an unknown one when that path cannot be read. That
   includes env's flag clusters (`env -vS 'git push origin main'`,
   `env -iC DIR`, `env -vu NAME`), `env -P`, `env --unset`, `timeout --signal`
   and `--kill-after`, and `sudo --chdir DIR` or `--chdir=DIR`. Wrapper names
@@ -905,12 +909,16 @@ a nameref or sources a file (either can set `IFS`), a command word
   another command, 2000 characters or 64 words of a brace list) ends in an
   ask. A forced push to main that sits past a cap therefore asks; it does not
   block.
-- **xargs.** The words a literal `echo` or `printf` pipes into `xargs` are
-  added to the command it runs, which every rule reads
-  (`echo stash clear | xargs git` blocks). The words are unknown when that
-  text holds a quote, a backslash escape or a `printf` format, when `xargs`
-  is told to split or place its input another way (`-0`, `-d`, `-I`, `-J`,
-  `-a`, `-E` and their long forms), or when the input is a file or another
+- **xargs.** The words on `xargs`'s stdin are added to the command it runs,
+  which every rule reads, when they come from a here-string, a heredoc, or
+  the literal text an `echo` or `printf` pipes in
+  (`echo stash clear | xargs git` blocks). With `-n`, `-L`, `-l` or their
+  long forms each batch is read as a command of its own
+  (`echo list clear | xargs -n 1 git stash` blocks). The words are unknown
+  when that text holds a quote, a backslash escape or a `printf` format, when
+  `xargs` is told to split or place its input another way (`-0`, `-d`, `-I`,
+  `-J`, `-a`, `-E` and their long forms), when the batch size cannot be read,
+  or when the input is a file (`< f`), more than one redirection or another
   command's output. Unknown words, or a variable or substitution the `echo`
   prints, make a push ask, and every rule asks when they follow `rm`, a `git`
   without its subcommand, or a git subcommand some rule reads
@@ -919,8 +927,10 @@ a nameref or sources a file (either can set `IFS`), a command word
   `xargs echo` or `xargs printf` are printed, not run.
 - **find.** Every rule reads the command each `-exec`, `-execdir`, `-ok` and
   `-okdir` runs, up to its `;` or `{} +`, as a command of its own
-  (`find . -exec git "stash" clear \;` blocks). The `dir` forms run in the
-  directory of each file found, which the hook does not read.
+  (`find . -exec git "stash" clear \;` blocks). Each such word starts a
+  reading, even one that may be a test's value or an argument
+  (`find . -name -exec -exec ...`). The `dir` forms run in the directory of
+  each file found, which the hook does not read.
 - **Git config.** A `+` on a `remote.<name>.push` line counts as forced, so a
   bare push through it onto main blocks. With `push.default=upstream`, git
   sends a branch pushed without a destination to its upstream
