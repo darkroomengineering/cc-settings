@@ -618,11 +618,12 @@ answer; a failing git means "unknown", which asks, not "detached".
 How safety-net reads the command line. One rule governs it: where a command
 can be read in more than one way, the hook checks every reading and the
 strictest decision stands. A reading can add an ask or a block and never
-removes one. Shifts, wrappers and the letter case of wrapper names come from
-the scanner and parser that safety-net shares with config-guard, linear-gate,
-test-protect and visual-proof, so those points hold for all five hooks. The
-first two points hold for every safety-net rule. Each later point names the
-rules it holds for; one that names none holds for the push rule:
+removes one. Shifts, wrappers, line continuations and the letter case of
+wrapper names come from the scanner and parser that safety-net shares with
+config-guard, linear-gate, test-protect and visual-proof, so those points hold
+for all five hooks. The first two points hold for every safety-net rule.
+Each later point names the rules it holds for; one that names none holds for
+the push rule:
 
 - **Shifts.** A `<<` inside `(( ))`, `$[ ]`, `${ }`, an array literal
   (`a=([1<<2]=x)`) or after `name[` may shift
@@ -656,6 +657,29 @@ rules it holds for; one that names none holds for the push rule:
   `env -S 'git push --force origin fix/x'` and `env -S 'rm -rf ~'` block.
   The join drops the quoting inside the string, so an argument there that
   names a guarded command is reported.
+- **Line continuations.** The scanner splits the line into commands with each
+  backslash-newline removed where bash removes it: between and inside words
+  (`g\` and a newline, then `it stash clear`, is `git stash clear`), inside
+  double quotes, and in the body of a heredoc whose end marker is unquoted. It
+  keeps the pair as text inside single quotes, in a comment, which ends at the
+  newline, and in the body of a heredoc whose end marker is quoted
+  (`<<'EOF'`), where a line ending in a backslash does not join the end
+  marker. A backslash that is itself escaped (`\\` before the newline) joins
+  nothing. A heredoc opens only where the scanner reads a `<<` outside quotes,
+  comments and arithmetic, so a `<<'X'` in a comment or a quote cannot pair
+  with a later line `X`. Inside `${...}`, `;`, `&` and `|` are part of the
+  word (`echo ${x:-a;b}` is one command); in bash 5.3's `${ cmd; }` and
+  `${|cmd;}` they separate commands. The split of a command into pipeline
+  stages reads `|` the same way. Inside a backtick, the scanner first decodes
+  the text as bash does: it removes each line continuation, inside inner
+  single quotes too, and reads `\\`, `` \` `` and `\$` as the plain character.
+  A `$((` whose `))` is split by a line continuation is read both as
+  arithmetic and as a command substitution. A backslash before a CRLF is
+  removed like a line continuation, though bash keeps it and splits the line
+  there, so a command after it is read as part of the line before. This holds
+  for every rule that judges one command at a time. Within a command, the
+  parser and the rules that read the line as text still remove every
+  backslash-newline, single quotes included.
 - **Letter case.** safety-net matches command words in any letter case, on
   every platform: `GIT`, `Rm` and `/USR/BIN/GIT` are read as git and rm.
   macOS and Windows resolve those spellings to the same program. On a
@@ -837,9 +861,9 @@ rules it holds for; one that names none holds for the push rule:
   `$(`, `<(`, `=(`, `$((`, `()` or a `(` after a keyword in command
   position (`if (true)`, `for ((`) or after the `in` of `for`, `select` or
   `case`. Elsewhere a keyword is an argument: `git -C in (push|x) --force
-  origin main` blocks. The line is read with line continuations joined
-  (`git \` and a newline, then `(push|x) ...`), with comments and heredoc
-  text skipped, so a quote in them hides nothing (`# don't` or a heredoc
+  origin main` blocks. The line is read with each line continuation joined
+  where the scanner joins it (`git \` and a newline, then `(push|x) ...`),
+  with comments and heredoc text skipped, so a quote in them hides nothing (`# don't` or a heredoc
   line `it's`, then `git pu(s)h --force origin main`), and with a quote that
   never closes read as a character. A comment inside backticks ends at the
   closing backtick. In a heredoc whose end marker is unquoted, each `$(...)`

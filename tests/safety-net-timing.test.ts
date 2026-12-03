@@ -73,3 +73,28 @@ describe("TS safety-net — brace expansion stays bounded in time", () => {
     });
   }
 });
+
+describe("TS safety-net — line continuations stay bounded in time", () => {
+  // The scanner steps over each backslash-newline instead of cutting it out of
+  // the text, which would copy the whole line once per continuation. At 512 KB
+  // the first takes about 250 ms locally and the copying one about 5 s.
+  test("many continuations, then a command to block", async () => {
+    await decide("grep KEY README.md");
+    const { decision, ms } = await decide(`${"a \\\n".repeat(128000)}x\ngit stash clear`);
+    expect(decision).toBe("block");
+    expect(ms).toBeLessThan(2500);
+  });
+});
+
+// biome-ignore lint/suspicious/noTemplateCurlyInString: a shell expansion
+describe("TS safety-net — operators inside ${...} stay bounded in time", () => {
+  // Each `;`, `&` or `|` inside a `${` checks that a `}` can still close it
+  // against one index found up front. Searching the rest of the line at each
+  // one is quadratic: at 512 KB about 400 ms locally against about 12.6 s.
+  test("many operators in one expansion", async () => {
+    await decide("grep KEY README.md");
+    const { decision, ms } = await decide(`echo \${x:-${"a;|".repeat(172000)}}`);
+    expect(decision).toBe("allow");
+    expect(ms).toBeLessThan(2500);
+  });
+});
