@@ -2627,6 +2627,19 @@ describe("TS safety-net — updates of main or master", () => {
       expectBlock("# note \\\ngit stash clear"));
     test("block: an escaped backslash before a newline is not a line continuation", () =>
       expectBlock("echo \\\\\ngit stash clear"));
+    // The script `eval` runs holds an escaped backslash before a newline, so
+    // the newline ends the first command and `git stash clear` runs second.
+    test("block: eval of a script whose line ends in an escaped backslash", () =>
+      expectBlock("eval 'echo \\\\\ngit stash clear'"));
+    test("block: eval of a script whose line ends in two escaped backslashes", () =>
+      expectBlock("eval 'echo \\\\\\\\\ngit stash clear'"));
+    test("block: eval of a CRLF script whose line ends in an escaped backslash", () =>
+      expectBlock("eval 'echo \\\\\r\ngit stash clear'"));
+    test("block: a double-quoted eval script whose line ends in an escaped backslash", () =>
+      expectBlock('eval "echo \\\\\\\\\ngit stash clear"'));
+    test("allow: eval of a script whose backslash-newline is a real continuation", () =>
+      expectAllow("eval 'echo \\\nhi'"));
+    test("allow: a backslash-newline between words joins them", () => expectAllow("echo a \\\nb"));
     test("block: an escaped backslash ends an unquoted heredoc body line", () =>
       expectBlock("cat <<EOF\nfoo \\\\\nEOF\ngit stash clear"));
     test("block: a backslash-newline inside the heredoc word is removed", () =>
