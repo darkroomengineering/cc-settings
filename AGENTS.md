@@ -133,7 +133,7 @@ Default to no comment. Add one only when an agent without it would make a wrong 
 
 Read before asking. Make routine decisions yourself and state any assumption that affects the work. Always ask for the user's guidance, preferences, missing information, or decisions through the host's interactive question tool (`AskUserQuestion` in Claude Code), including during ongoing work. Ask at most 4 related questions per round. Offer 2 to 4 concrete options when useful, with the recommendation first. Use free text in the form when the answer needs it.
 
-Do not ask whether to proceed with work the user already approved, or to confirm a choice you recommend when a revert undoes it: state the choice and proceed.
+Do not ask whether to proceed with work the user already approved, or to confirm a choice you recommend inside that approved scope when a revert undoes it: state the choice and proceed. A change to the user's stated direction still follows `Recommend, Don't Override`.
 
 If the interactive tool is unavailable, finish the work that can proceed and pause the work that depends on the answer. State what is blocked and how to enable the form if the host offers a way. Keep the question itself in the interactive form.
 

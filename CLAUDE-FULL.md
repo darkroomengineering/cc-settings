@@ -132,8 +132,11 @@ never hand them back.
 **When a command is denied:** never split or rephrase it to get past the
 check. `Permission to use Bash with command ... has been denied` comes from a
 deny rule or a subagent with no one to prompt, and a yes in chat changes
-neither: do not ask. Send the step to the handoff script below, or skip it and
-say so in the report. Work inside the Autonomy floor needs no question either.
+neither: do not ask. A subagent returns the blocked step and the exact command
+to its parent. A deny rule's block is reported with the exact command and the
+rule it hit, and never goes into the handoff script, which is only for
+authorized steps that need the user's terminal. Work inside the Autonomy floor
+needs no question either.
 For a classifier or hook block on any other action, ask through
 `AskUserQuestion`, naming the exact command and what it does; the user is often
 on Remote Control and cannot run a script. A yes is explicit intent for that
