@@ -2,11 +2,16 @@
 // analysis alone: no Bun start, and the blocked-command log is stubbed out so a
 // slow disk cannot fail the test.
 
-import { describe, expect, mock, test } from "bun:test";
+import { afterAll, describe, expect, mock, test } from "bun:test";
 import * as fs from "node:fs/promises";
 
 const original = { ...fs };
 mock.module("node:fs/promises", () => ({ ...original, appendFile: async () => {} }));
+// A module mock outlives this file: without --isolate, every later test file in
+// the same process would get the no-op appendFile.
+afterAll(() => {
+  mock.module("node:fs/promises", () => original);
+});
 
 const { main: safetyNetMain } = await import("../src/hooks/safety-net.ts");
 const { captureIO, HookBlocked } = await import("../src/lib/hook-runtime.ts");
