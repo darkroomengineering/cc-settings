@@ -637,22 +637,24 @@ the push rule:
   `env -S 'git push --force origin fix/x'` and `env -S 'rm -rf ~'` block.
   The join drops the quoting inside the string, so an argument there that
   names a guarded command is reported.
-- **Line continuations.** The scanner splits the line into commands with
-  each backslash-newline (or backslash-CRLF) removed where bash removes it:
-  between and inside words (`g\` and a newline, then `it stash clear`, is
-  `git stash clear`), inside double quotes, and in the body of a heredoc
-  whose end marker is unquoted. It keeps the pair as text inside single quotes, in a comment,
-  which ends at the newline, and in the body of a heredoc whose end marker is
-  quoted (`<<'EOF'`), where a line ending in a backslash does not join the
-  end marker. A backslash that is itself escaped (`\\` before the newline)
-  joins nothing. A heredoc opens only where the scanner reads a `<<` outside
-  quotes, comments and arithmetic, so a `<<'X'` in a comment or a quote
-  cannot pair with a later line `X`. Inside `${...}`, `;`, `&` and `|` are
-  part of the word (`echo ${x:-a;b}` is one command); in bash 5.3's
-  `${ cmd; }` and `${|cmd;}` they separate commands. This holds for every
-  rule that judges one command at a time. Within a command, the parser and
-  the rules that read the line as text still remove every backslash-newline,
-  single quotes included.
+- **Line continuations.** The scanner splits the line into commands with each
+  backslash-newline removed where bash removes it: between and inside words
+  (`g\` and a newline, then `it stash clear`, is `git stash clear`), inside
+  double quotes, and in the body of a heredoc whose end marker is unquoted. It
+  keeps the pair as text inside single quotes, in a comment, which ends at the
+  newline, and in the body of a heredoc whose end marker is quoted
+  (`<<'EOF'`), where a line ending in a backslash does not join the end
+  marker. A backslash that is itself escaped (`\\` before the newline) joins
+  nothing. A heredoc opens only where the scanner reads a `<<` outside quotes,
+  comments and arithmetic, so a `<<'X'` in a comment or a quote cannot pair
+  with a later line `X`. Inside `${...}`, `;`, `&` and `|` are part of the
+  word (`echo ${x:-a;b}` is one command); in bash 5.3's `${ cmd; }` and
+  `${|cmd;}` they separate commands. A backslash before a CRLF is removed the
+  same way, though bash keeps it and splits the line there, so a command after
+  it is read as part of the line before. This holds for every rule that judges
+  one command at a time. Within a command, the parser and the rules that read
+  the line as text still remove every backslash-newline, single quotes
+  included.
 - **Letter case.** safety-net matches command words in any letter case, on
   every platform: `GIT`, `Rm` and `/USR/BIN/GIT` are read as git and rm.
   macOS and Windows resolve those spellings to the same program. On a

@@ -536,7 +536,8 @@ function run(text: string, shared: Shared, startScope: number): string {
     return textOf(start, end);
   }
 
-  // Reads a backtick substitution starting at the opening backtick.
+  // Reads a backtick substitution starting at the opening backtick; returns
+  // the inner text as its own scan joins it.
   function readBacktick(): string {
     const start = i + 1;
     let j = start;
@@ -545,9 +546,9 @@ function run(text: string, shared: Shared, startScope: number): string {
     const inner = cmd.slice(start, Math.min(j, n)).replace(/\\`/g, "`");
     i = Math.min(j + 1, n);
     enterScope();
-    run(inner, shared, curScope);
+    const joined = run(inner, shared, curScope);
     leaveScope();
-    return inner;
+    return joined;
   }
 
   // Whether the `$((` whose second `(` is at `from` is arithmetic. Bash and zsh

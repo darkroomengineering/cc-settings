@@ -4344,9 +4344,10 @@ function groupReadingsOf(
         i = j + 1;
       }
     } else if (continuationAt(cmd, i) > 0) {
-      // A line continuation the scan left in (inside a backtick): the scan of
-      // each reading removes it, so the character before it is the one a `(`
-      // after it is glued to.
+      // A line continuation the scan kept as text, in a heredoc body that the
+      // pass without heredocs reads as commands: the scan of each reading
+      // removes it, so the character before it is the one a `(` after it is
+      // glued to.
       if (joinEnd !== i) joinGlued = cmd[i - 1];
       copy(i + continuationAt(cmd, i));
       joinEnd = i;
