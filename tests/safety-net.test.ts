@@ -2342,6 +2342,15 @@ describe("TS safety-net — updates of main or master", () => {
       expectBlock("echo $((1<<X\n)\\\n)\ngit stash clear\nX"));
     test("allow: arithmetic whose )) is split by a backslash-newline", () =>
       expectAllow("echo $((1<<2)\\\n)"));
+    // Bash decodes a backtick's text before it reads the quotes inside it.
+    test("block: a backtick's continuation joins a heredoc end line", () =>
+      expectBlock("echo `cat <<'E'\nE\\\n\ngit stash clear\nE`"));
+    test("block: an escaped backslash in a backtick does not open a quote", () =>
+      expectBlock("echo `echo \\\\'; git stash clear; echo \\\\'`"));
+    test("allow: a quoted heredoc in a backtick keeps its body as text", () =>
+      expectAllow("echo `cat <<'E'\ngit stash clear\nE`"));
+    test("allow: a backtick's continuation carries its comment onto the next line", () =>
+      expectAllow("echo `echo a # \\\ngit stash clear`"));
   });
 
   // biome-ignore lint/suspicious/noTemplateCurlyInString: a shell expansion

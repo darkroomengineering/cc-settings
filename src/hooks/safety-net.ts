@@ -31,6 +31,7 @@ import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, posix, relative, resolve, sep } from "node:path";
 import {
   continuationAt,
+  decodeBacktick,
   heredocLine,
   opensExpansion,
   type ParsedShellCommand,
@@ -4326,7 +4327,7 @@ function groupReadingsOf(
       // The scan joins the line continuations of a backtick on its own.
       const inner =
         j < limit
-          ? groupReadingsOf(scanShell(cmd.slice(i + 1, j).replace(/\\`/g, "`")).text, heredocs)
+          ? groupReadingsOf(scanShell(decodeBacktick(cmd.slice(i + 1, j))).text, heredocs)
           : null;
       unclosed ||= inner?.unclosed ?? false;
       if (inner === null) {
@@ -4337,7 +4338,7 @@ function groupReadingsOf(
       } else {
         pieces.push(
           text,
-          inner.readings.map((reading) => `\`${reading.replace(/`/g, "\\`")}\``),
+          inner.readings.map((reading) => `\`${reading.replace(/[\\`$]/g, "\\$&")}\``),
         );
         text = "";
         at.word += "``";

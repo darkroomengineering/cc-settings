@@ -352,6 +352,14 @@ export function heredocLine(
   }
 }
 
+/** The inside of a backtick substitution as the shell runs it. Before the
+ *  inner text's own quotes and comments are read, a backslash before another
+ *  backslash, a backtick or `$` quotes that character, and a line
+ *  continuation is removed, inside inner single quotes too. */
+export function decodeBacktick(raw: string): string {
+  return raw.replace(/\\(\r?\n|[\\`$])/g, (_m, c: string) => (c.endsWith("\n") ? "" : c));
+}
+
 /** Whether the `{` at `at` opens a `${` the shell expands: the `$` before it
  *  neither is escaped nor is the second half of a `$$`. */
 export function opensExpansion(text: string, at: number): boolean {
@@ -559,7 +567,7 @@ function run(text: string, shared: Shared, startScope: number): string {
     let j = start;
     while (j < n && cmd[j] !== "`") j += cmd[j] === "\\" ? 2 : 1;
     if (j >= n) shared.unterminated = true;
-    const inner = cmd.slice(start, Math.min(j, n)).replace(/\\`/g, "`");
+    const inner = decodeBacktick(cmd.slice(start, Math.min(j, n)));
     i = Math.min(j + 1, n);
     enterScope();
     const joined = run(inner, shared, curScope);
