@@ -817,6 +817,9 @@ describe("TS safety-net — commands a wrapper, find or xargs runs", () => {
     "find . -name '*.tmp' | xargs rm",
     `echo '"stash" clear' | xargs git`,
     "echo clear | xargs -I{} git stash {}",
+    "echo $X | xargs git",
+    "echo $(cat f) | xargs git",
+    "echo $FILES | xargs rm",
   ]) {
     test(`ask: ${cmd}`, () => expectAsk(cmd));
   }
@@ -842,6 +845,9 @@ describe("TS safety-net — commands a wrapper, find or xargs runs", () => {
     "git ls-files | xargs git add",
     "cat f | xargs git add",
     "echo README.md | xargs rm",
+    'echo "git stash clear" | xargs',
+    'echo "rm -rf ~" | xargs echo',
+    "printf 'stash clear' | xargs printf",
   ]) {
     test(`allow: ${cmd}`, () => expectAllow(cmd));
   }

@@ -3928,9 +3928,13 @@ function unwrapShellStage(
     scripts.push(foreach);
   }
   const input = xargsInput(c, previous, seg);
-  if (input.unknown && destructiveWithMoreWords(c)) pendingAsks.push(XARGS_INPUT_ASK);
+  // `echo $FILES | xargs rm`: echo prints a value the hook does not read.
+  const unread = input.unknown || input.words.some((w) => /[$`]/.test(w));
+  if (unread && destructiveWithMoreWords(c)) pendingAsks.push(XARGS_INPUT_ASK);
   const runs = findCommands(c);
-  if (!input.unknown && input.words.length > 0) {
+  // xargs with no command, or with echo or printf, only prints the words.
+  const prints = c.word === "" || c.word === "echo" || c.word === "printf";
+  if (!input.unknown && input.words.length > 0 && !prints) {
     runs.push({ words: [c.typed, ...c.args, ...input.words], elsewhere: false });
   }
   for (const { words, elsewhere } of runs) {
