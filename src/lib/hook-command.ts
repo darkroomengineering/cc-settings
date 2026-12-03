@@ -970,6 +970,10 @@ export interface ParsedShellCommand {
   /** `xargs` is told to split or place its input its own way (`-0`, `-d`,
    *  `-I`, `-a`, `-E`), so the added arguments are not the piped words. */
   xargsReshapes: boolean;
+  /** How many input words (`-n`) or lines (`-L`, `-l`) `xargs` passes to each
+   *  command it runs; null when one command gets them all. The size is NaN
+   *  when it cannot be read (`-n $N`). */
+  xargsBatch: { by: "words" | "lines"; size: number } | null;
   /** Directories a wrapper moves into first (`env -C DIR`, `sudo -D DIR`), in order. */
   chdirs: string[];
   /** `env -S` split one word of the text into several of the command's, so a
@@ -1037,7 +1041,24 @@ const WRAPPER_VALUE_FLAGS: Record<string, string[]> = {
   flock: ["-w", "-E", "--wait", "--timeout", "--conflict-exit-code"],
   // watch runs its words through `sh -c`; `-x` runs them as they are.
   watch: ["-n", "-q", "-s", "--interval", "--equexit", "--shotsdir"],
-  xargs: ["-I", "-n", "-P", "-L", "-d", "-a", "-E", "-s", "-J", "-R", "-S"],
+  xargs: [
+    "-I",
+    "-n",
+    "-P",
+    "-L",
+    "-d",
+    "-a",
+    "-E",
+    "-s",
+    "-J",
+    "-R",
+    "-S",
+    "--max-args",
+    "--max-procs",
+    "--max-chars",
+    "--delimiter",
+    "--arg-file",
+  ],
   xcrun: ["--sdk", "-sdk", "--toolchain", "-toolchain"],
   arch: ["-arch", "-d", "-e"],
 };
@@ -1053,6 +1074,55 @@ function xargsReshapes(flag: string): boolean {
     if ("LnPRsS".includes(ch)) return false; // the rest of the word is its value
   }
   return false;
+}
+
+// The batch an xargs flag sets: `-n N`, `--max-args=N`, `-L N`, `-l[N]` and
+// `--max-lines[=N]`, also inside a cluster (`-tn1`). Undefined for any other flag.
+function xargsBatchFlag(
+  flag: string,
+  next: string | undefined,
+): ParsedShellCommand["xargsBatch"] | undefined {
+  const size = (value: string | undefined): number =>
+    value !== undefined && /^[1-9]\d*$/.test(value) ? Number(value) : Number.NaN;
+  const long = flag.match(/^--max-(args|lines)(?:=(.*))?$/s);
+  if (long) {
+    if (long[1] === "args") return { by: "words", size: size(long[2] ?? next) };
+    return { by: "lines", size: long[2] === undefined ? 1 : size(long[2]) };
+  }
+  if (flag.startsWith("--")) return undefined;
+  for (let k = 1; k < flag.length; k++) {
+    const ch = flag[k] as string;
+    const rest = flag.slice(k + 1);
+    if (ch === "n") return { by: "words", size: size(rest || next) };
+    if (ch === "L") return { by: "lines", size: size(rest || next) };
+    if (ch === "l") return { by: "lines", size: rest ? size(rest) : 1 };
+    if ("IPRsSdaEJei".includes(ch)) return undefined; // the rest is its value
+  }
+  return undefined;
+}
+
+// Wrappers whose short options group in one word (`watch -bn 2`, `xargs -tI {}`):
+// the first one that takes a value ends the group, with the value attached
+// or in the next word.
+const CLUSTER_WRAPPERS = new Set([
+  "watch",
+  "flock",
+  "script",
+  "setsid",
+  "unbuffer",
+  "gtimeout",
+  "sandbox-exec",
+  "xargs",
+]);
+
+function clusterWidth(wrapper: string, flag: string, valueFlags: string[]): number {
+  if (!CLUSTER_WRAPPERS.has(wrapper) || !/^-[A-Za-z]{2}/.test(flag)) return 1;
+  for (let k = 1; k < flag.length; k++) {
+    const ch = flag[k] as string;
+    if (!/[A-Za-z]/.test(ch)) return 1;
+    if (valueFlags.includes(`-${ch}`)) return k === flag.length - 1 ? 2 : 1;
+  }
+  return 1;
 }
 
 // `script -c CMD` and `flock -c CMD` run CMD through `sh -c`. Short options
@@ -1133,6 +1203,7 @@ export function parseShellCommand(stage: string): ParsedShellCommand {
   const env: Record<string, string> = {};
   let viaXargs = false;
   let reshapes = false;
+  let batch: ParsedShellCommand["xargsBatch"] = null;
   let resplit = false;
   const chdirs: string[] = [];
   let lead: ParsedShellCommand["lead"] | null = null;
@@ -1174,6 +1245,7 @@ export function parseShellCommand(stage: string): ParsedShellCommand {
         break;
       }
       if (wrapper === "xargs" && xargsReshapes(flag)) reshapes = true;
+      if (wrapper === "xargs") batch = xargsBatchFlag(flag, words[i + 1]) ?? batch;
       const command = commandFlag(wrapper, flag, words[i + 1]);
       if (command) {
         script = command.command;
@@ -1215,7 +1287,7 @@ export function parseShellCommand(stage: string): ParsedShellCommand {
       if (chdir !== undefined) chdirs.push(chdir);
       // Linux script's `-t` takes its value only in the same word (`-tFILE`).
       const optional = wrapper === "script" && flag === "-t" && words[i + 1]?.startsWith("-");
-      i += valueFlags.includes(flag) && !optional ? 2 : 1;
+      i += valueFlags.includes(flag) ? (optional ? 1 : 2) : clusterWidth(wrapper, flag, valueFlags);
     }
     if (wrapper === "watch" && !direct && i < words.length) script = words.slice(i).join(" ");
     // The command string runs as a script of its own, the way `sh -c` runs one.
@@ -1230,6 +1302,7 @@ export function parseShellCommand(stage: string): ParsedShellCommand {
     hereStrings,
     viaXargs,
     xargsReshapes: reshapes,
+    xargsBatch: batch,
     chdirs,
     resplit,
     lead: lead ?? { words: [], env: { ...env }, quoted: false },

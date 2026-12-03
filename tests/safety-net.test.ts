@@ -4607,6 +4607,8 @@ describe("shared scanner and parser — arithmetic shifts and wrappers", () => {
     ["flock /tmp/l --command='git status'", "sh", ["-c", "git status"]],
     ["watch -n 1 git status", "sh", ["-c", "git status"]],
     ["watch 'git status'", "sh", ["-c", "git status"]],
+    ["watch -bn 2 git status", "sh", ["-c", "git status"]],
+    ["watch -dn1 git status", "sh", ["-c", "git status"]],
     // Only the wrapper is folded: the command word keeps its spelling.
     ["SUDO GIT status", "GIT", ["status"]],
   ] as const) {
