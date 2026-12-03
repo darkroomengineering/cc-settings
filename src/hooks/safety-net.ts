@@ -605,7 +605,7 @@ function isBulkCheckoutPath(token: string): boolean {
 
 // The text after a `git` word anywhere in the command, split on whitespace.
 // This reads git behind a command the parser does not unwrap
-// (`script -q /dev/null git ...`); `checkGitWords` reads the parsed command.
+// (`chronic git ...`); `checkGitWords` reads the parsed command.
 function analyzeGitAfterVerb(afterVerb: string, cmd: string, segment: string): void {
   const afterGlobal = stripGitGlobalOpts(afterVerb.trimStart());
   if (!afterGlobal) return;
@@ -1025,6 +1025,7 @@ function reparse(words: string[], c: Command): Command {
     env: { ...c.env, ...again.env },
     viaXargs: c.viaXargs || again.viaXargs,
     xargsReshapes: c.xargsReshapes || again.xargsReshapes,
+    xargsBatch: c.xargsBatch ?? again.xargsBatch,
     chdirs: [...c.chdirs, ...again.chdirs],
   };
 }
@@ -1974,6 +1975,8 @@ const UNKNOWN_PUSH_ASK =
   "git push to a branch or repository the hook cannot read (a variable, command substitution, xargs input, an earlier checkout, or config set on the command line): approve only if it does not update main or master, or the user asked for a direct push";
 const UNREAD_COMMAND_ASK =
   "a command word or script the hook cannot read in full (more substitutions or values than it follows, a brace list it does not expand, or words split by an IFS it cannot read): approve only if it does not push to main or master, skip git hooks, write to another owner's repository or read a secret file";
+const XARGS_INPUT_ASK =
+  "xargs adds words the hook cannot read (a file, a command's output, or input it splits or places its own way) to git or rm: approve only if they cannot clear stashes, reset or check out over work, skip git hooks or delete recursively";
 const SUBMODULE_PUSH_ASK =
   "git push --recurse-submodules=on-demand also pushes each submodule's current branch, which may be main or master: approve only if the user asked for that push";
 
@@ -2228,8 +2231,14 @@ function gitRepoDir(
   if (globals.otherRepo || env.GIT_DIR !== undefined || env.GIT_WORK_TREE !== undefined) {
     return null;
   }
-  let dir = ctx.dir;
-  for (const raw of [...c.chdirs, ...globals.dirs]) {
+  return changeDirs(ctx.dir, [...c.chdirs, ...globals.dirs]);
+}
+
+// The directory reached from `dir` through each of `dirs`; null when one of
+// them cannot be read.
+function changeDirs(start: string | null, dirs: string[]): string | null {
+  let dir = start;
+  for (const raw of dirs) {
     if (/[$`]/.test(raw)) return null;
     const path = raw === "~" || raw.startsWith("~/") ? join(homedir(), raw.slice(1)) : raw;
     if (isAbsolute(path)) dir = path;
@@ -2555,7 +2564,7 @@ function checkMainPush(
   seg: ShellSegment,
   cmd: string,
 ): void {
-  // A wrapper the parser does not know (`script -q /dev/null git push`) leaves
+  // A wrapper the parser does not know (`chronic git push`) leaves
   // git among the arguments, as `git submodule foreach git push` does. Past
   // MAX_NESTED_GIT such words the rest is not read, so the command asks.
   if (c.word !== "echo" && c.word !== "printf") {
@@ -2567,6 +2576,50 @@ function checkMainPush(
   }
   // A command word the hook cannot read (`$(SUB)`, `$GIT`) may be git.
   if (c.word === "git" || c.typed.includes("$")) checkGitPush(c, ctx, previous, seg, cmd);
+}
+
+// The words `xargs` adds to `c`, read from its stdin: a here-string or heredoc
+// on it, else the literal text an `echo` or `printf` in front pipes in, split
+// on blanks. `batches` holds the words of each command xargs runs (`-n`, `-L`).
+// The words are unknown when stdin cannot be read (a file, more than one
+// redirection, another command's output) or may differ from the text: xargs
+// strips quotes and backslashes, printf rewrites `%`, and xargs can be told to
+// split or place its input another way.
+function xargsInput(
+  c: Command,
+  previous: Command | undefined,
+  seg: ShellSegment,
+): { words: string[]; batches: string[][]; unknown: boolean } {
+  if (!c.viaXargs) return { words: [], batches: [], unknown: false };
+  const redirected = c.reads.length + c.heredocWords.length + c.hereStrings.length;
+  const heredoc = c.heredocWords[0];
+  const text =
+    redirected > 1 || c.reads.length > 0
+      ? null
+      : heredoc !== undefined
+        ? (seg.heredocs.find((h) => h.word === heredoc)?.body ?? null)
+        : (c.hereStrings[0] ?? (previous ? literalOutput(previous, seg) : null));
+  const printf = redirected === 0 && previous?.word === "printf";
+  const batch = c.xargsBatch;
+  const unknown =
+    text === null ||
+    c.xargsReshapes ||
+    /[\\'"]/.test(text) ||
+    (printf && text.includes("%")) ||
+    Number.isNaN(batch?.size);
+  const split = (t: string): string[] => t.split(/\s+/).filter(Boolean);
+  const words = text === null ? [] : split(text);
+  let batches = [words];
+  if (text !== null && batch && !Number.isNaN(batch.size)) {
+    // xargs -L skips blank lines.
+    const units = batch.by === "words" ? words.map((w) => [w]) : text.split("\n").map(split);
+    const filled = units.filter((u) => u.length > 0);
+    batches = [];
+    for (let at = 0; at < filled.length; at += batch.size) {
+      batches.push(filled.slice(at, at + batch.size).flat());
+    }
+  }
+  return { words, batches, unknown };
 }
 
 // Reads one git command as a push, under each reading of its arguments: as
@@ -2581,17 +2634,9 @@ function checkGitPush(
   cmd: string,
 ): void {
   // `echo main | xargs git push origin` adds the piped words to the arguments.
-  const piped = c.viaXargs && previous ? literalOutput(previous, seg) : null;
-  // The words may differ from the piped text: xargs strips quotes and
-  // backslashes, printf rewrites `%`, and xargs can be told to split or place
-  // its input another way.
-  let unknown =
-    c.viaXargs &&
-    (piped === null ||
-      c.xargsReshapes ||
-      /[\\'"]/.test(piped) ||
-      (previous?.word === "printf" && piped.includes("%")));
-  const typed = piped === null ? c.args : [...c.args, ...piped.split(/\s+/).filter(Boolean)];
+  const input = xargsInput(c, previous, seg);
+  let unknown = input.unknown;
+  const typed = [...c.args, ...input.words];
   const braced: string[] = [];
   for (const arg of typed) {
     const words = braceExpand(arg);
@@ -3847,6 +3892,40 @@ function submoduleCommand(c: Command): string {
   return args.slice(at).join(" ");
 }
 
+// The commands a `find` runs on what it finds: one for each `-exec`, `-execdir`,
+// `-ok` and `-okdir`, up to its `;` or its `{} +`. The `dir` forms run in the
+// directory of each file found. Every such word starts a reading, also one
+// inside another reading: it may be the value of a test (`-name -exec`) or
+// an argument of the command before it, and the hook does not tell which.
+const FIND_ACTIONS = new Set(["-exec", "-execdir", "-ok", "-okdir"]);
+
+function findCommands(c: Command): Array<{ words: string[]; elsewhere: boolean }> {
+  if (c.word !== "find") return [];
+  const found: Array<{ words: string[]; elsewhere: boolean }> = [];
+  for (let i = 0; i < c.args.length; i++) {
+    const action = c.args[i] as string;
+    if (!FIND_ACTIONS.has(action)) continue;
+    let end = i + 1;
+    while (end < c.args.length && c.args[end] !== ";") {
+      if (c.args[end] === "+" && c.args[end - 1] === "{}") break;
+      end++;
+    }
+    found.push({ words: c.args.slice(i + 1, end), elsewhere: action.endsWith("dir") });
+  }
+  return found;
+}
+
+// git before its subcommand or after one some rule reads, and rm, which more
+// words can turn destructive (`stash clear`, `--hard`, `-r`). The push rule
+// asks about unread words on a push itself.
+function destructiveWithMoreWords(c: Command): boolean {
+  if (c.word === "rm") return true;
+  if (c.word !== "git") return false;
+  const sub = c.args[readGitGlobals(c.args).sub];
+  if (sub === undefined) return true;
+  return GUARDED_GIT_SUBCOMMANDS.includes(sub) && sub !== "push" && sub !== "send-pack";
+}
+
 // The script a shell's `-c` runs: the first operand after the options, as in
 // `bash -c -- '...'`, `bash -c -e '...'`, `bash -c -o pipefail '...'`.
 function shellCommandString(c: Command): string | undefined {
@@ -3871,6 +3950,11 @@ function unwrapShellStage(
   depth: number,
 ): void {
   const inner: ShellCtx = cloneCtx({ ...ctx, env: { ...ctx.env, ...c.env } });
+  // `env -C DIR sh -c '...'` runs the script in DIR.
+  if (c.chdirs.length > 0) {
+    inner.dir = changeDirs(ctx.dir, c.chdirs);
+    inner.elseDirs = [];
+  }
   const scripts: string[] = [];
   const script = shellCommandString(c);
   if (script) scripts.push(script);
@@ -3881,6 +3965,34 @@ function unwrapShellStage(
     inner.dir = null;
     inner.elseDirs = [];
     scripts.push(foreach);
+  }
+  const input = xargsInput(c, previous, seg);
+  // `echo $FILES | xargs rm`: echo prints a value the hook does not read.
+  const runs = findCommands(c);
+  // xargs with no command, or with echo or printf, only prints the words.
+  const prints = c.word === "" || c.word === "echo" || c.word === "printf";
+  if (!input.unknown && input.words.length > 0 && !prints) {
+    for (const batch of input.batches) {
+      runs.push({ words: [c.typed, ...c.args, ...batch], elsewhere: false });
+    }
+  }
+  const unread =
+    input.unknown || input.words.some((w) => /[$`]/.test(w)) || runs.length > MAX_ADDED_READINGS;
+  if (unread && destructiveWithMoreWords(c)) pendingAsks.push(XARGS_INPUT_ASK);
+  if (runs.length > MAX_ADDED_READINGS) pendingAsks.push(UNREAD_COMMAND_ASK);
+  for (const { words, elsewhere } of runs.slice(0, MAX_ADDED_READINGS)) {
+    if (elsewhere) {
+      inner.dir = null;
+      inner.elseDirs = [];
+    }
+    // As for an alias below, the script quotes each word, so the rules that
+    // read text see the words unquoted first.
+    // A word holding `|`, `;`, `&`, `<`, `>` or a parenthesis stays quoted.
+    const text = words.map((w) =>
+      /[|;&<>()]/.test(w) && !/[\s'"\\]/.test(w) ? `"${w}"` : textWord(w),
+    );
+    checkSegmentText(text.join(" "), seg);
+    scripts.push(words.map(shellQuote).join(" "));
   }
   const named = ctx.aliases.get(c.typed);
   const unnamed = c.typed === "" ? undefined : ctx.aliases.get(ANY_ALIAS);
@@ -3998,6 +4110,7 @@ function analyzeSegment(
         chdirs: [],
         viaXargs: false,
         xargsReshapes: false,
+        xargsBatch: null,
         resplit: false,
       });
     }
