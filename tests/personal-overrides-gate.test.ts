@@ -14,7 +14,7 @@ const allow = (...ids: string[]) => ({ safetyNet: { allow: ids } });
 const team = {
   permissions: {
     ask: ["Bash(a)", "Bash(b)", "Bash(git push:*)", "Edit(**/.claude/settings.json)"],
-    deny: ["Bash(c)", "Bash(curl * | sh)"],
+    deny: ["Bash(c)", "Bash(rm -Rf /:*)"],
   },
 };
 const applied = (overrides: PersonalOverrides) => appliedOverrides(overrides, team);
@@ -26,7 +26,7 @@ describe("applied personal overrides", () => {
         safetyNet: { allow: ["git-stash-clear", "made-up", "git-push-main", "git-stash-clear"] },
         permissions: {
           dropAsk: ["Bash(b)", "Bash(a)", "Bash(b)", "Bash(not shipped)"],
-          dropDeny: ["Bash(c)", "Bash(curl * | sh)"],
+          dropDeny: ["Bash(c)", "Bash(rm -Rf /:*)"],
         },
       }),
     ).toEqual({

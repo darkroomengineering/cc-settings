@@ -33,7 +33,7 @@ const FIXTURE_RULES: RuleSet = {
   deny: [
     "Bash(rm -rf ~)", // exact
     "Bash(git push --force:*)",
-    "Bash(curl * | bash)", // embedded wildcard glob — no trailing :* / " *" marker
+    "Bash(curl * --upload-file*)", // embedded wildcard glob — no trailing :* / " *" marker
   ],
   ask: ["Bash(gh secret:*)"],
 };
