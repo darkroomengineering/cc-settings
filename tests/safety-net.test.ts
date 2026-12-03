@@ -2253,6 +2253,8 @@ describe("TS safety-net — updates of main or master", () => {
       test(`block: ${open} body line ending in a backslash, then EOF, then rm -rf ~`, () =>
         expectBlock(`cat ${open}\nfoo \\\nEOF\nrm -rf ~`));
     }
+    test("block: a << split by backslash-newline still opens a quoted heredoc", () =>
+      expectBlock("cat <\\\n<'EOF'\nfoo \\\nEOF\ngit stash clear"));
     test("allow: <<'EOF' body that ends in a backslash stays text", () =>
       expectAllow("cat <<'EOF'\nrm -rf ~ \\\ngit stash clear\nEOF\nls"));
     test("allow: an unquoted heredoc still joins backslash-newline", () =>

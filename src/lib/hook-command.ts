@@ -361,7 +361,8 @@ function keepQuotedHeredocLines(text: string, all: boolean): string {
  *  caller reads them all. The joined text comes first. */
 export function continuationReadings(cmd: string): string[] {
   const joined = joinContinuations(cmd);
-  if (joined === cmd || !cmd.includes("<<")) return [joined];
+  // `<<` can itself be split by a backslash-newline, so look in the joined text.
+  if (joined === cmd || !joined.includes("<<")) return [joined];
   return [
     ...new Set([joined, keepQuotedHeredocLines(cmd, false), keepQuotedHeredocLines(cmd, true)]),
   ];
