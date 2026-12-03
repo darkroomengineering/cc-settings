@@ -4347,7 +4347,10 @@ function groupReadingsOf(
       copy(marker ? marker.end : i + 2);
     } else if (ch === "\n" || ch === "\r") {
       endWord();
+      // A `[[ ]]` test may go on across a line break.
+      const { cond } = at;
       newCommand();
+      at.cond = cond;
       copy(i + (ch === "\r" && cmd[i + 1] === "\n" ? 2 : 1));
       // Each heredoc's body starts on the line after its `<<WORD`, or after
       // the body before it. The shell finds where each ends before it runs
@@ -4407,8 +4410,11 @@ function groupReadingsOf(
         i = spanEnd = group.end;
         continue;
       }
-      open.push(at.word === "" ? null : { ...at, word: `${at.word}()` });
+      // Inside `[[ ]]` a `(` groups tests, which stay in it.
+      const { cond } = at;
+      open.push(at.word === "" && !cond ? null : { ...at, word: at.word && `${at.word}()` });
       newCommand();
+      at.cond = cond;
       copy(i + 1);
     }
   }

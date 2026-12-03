@@ -3614,6 +3614,8 @@ describe("TS safety-net — updates of main or master", () => {
     }
     for (const cmd of [
       "ls x($X)",
+      // A `[[ ]]` that closed leaves the next line a command.
+      "[[ -n x ]]\nls x($X)",
       "ls x(a|`echo b`)",
       'ls x("$Y"|a)',
       "git (x|`echo push`) --force origin main",
@@ -3633,6 +3635,9 @@ describe("TS safety-net — updates of main or master", () => {
       "echo x(a|$b)y",
       // Inside `[[ ]]` a group is a pattern, which names no file.
       "[[ $x == ($a|b) ]]",
+      // The test goes on across a line break and inside parentheses.
+      "[[ -n $x &&\n  $y == ($a|b) ]]",
+      "[[ ( $y == ($a|b) ) ]]",
     ]) {
       test(`allow: ${JSON.stringify(cmd)}`, () => expectAllow(cmd, feature));
     }
