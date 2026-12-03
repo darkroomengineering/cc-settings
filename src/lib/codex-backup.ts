@@ -820,10 +820,8 @@ export async function removeCurrentManagedCodexState(
   if (sentinel.profile === "full") {
     await removePlugin(paths, true);
   }
-  if (
-    sentinel.managed_mcp_servers?.includes(BROWSEE_MCP_SERVER) &&
-    (await removeManagedBrowseeMcp(paths))
-  ) {
+  const browseeHash = sentinel.managed_mcp_server_hashes?.[BROWSEE_MCP_SERVER];
+  if (browseeHash && (await removeManagedBrowseeMcp(paths, browseeHash))) {
     await explicitStateChanged?.("config");
   }
   await removeAgentFiles(paths, sentinel.managed_agents, sentinel.managed_agent_hashes);

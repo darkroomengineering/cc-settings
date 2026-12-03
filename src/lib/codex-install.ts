@@ -15,15 +15,18 @@ import {
   restorePluginStateAndConfig,
 } from "./codex-backup.ts";
 import {
-  addBrowseeMcp,
+  appendBrowseeMcpBlock,
   assertCodexBoundaries,
   assertCodexExplicitStateUnchanged,
   assertCodexSentinelUnchanged,
   assertManagedAgentBoundaries,
   BROWSEE_MCP_SERVER,
   backupRelativePath,
+  browseeConfigState,
   browseeHelperPath,
+  browseeMcpBlock,
   type CodexDryRunOptions,
+  type CodexExplicitStateDrift,
   type CodexInstallOptions,
   type CodexInstallPaths,
   type CodexProfile,
@@ -37,17 +40,17 @@ import {
   captureCodexExplicitStateDrift,
   codexCliAvailable,
   codexInstallPaths,
+  commitConfigText,
   contentHash,
   copyIfPresent,
   INSTRUCTIONS_END,
   INSTRUCTIONS_START,
-  isBrowseeHelperCommand,
   isCodexCliSkippedForTests,
-  lstatOrNull,
   MANAGED_RULE_NAME,
-  readBrowseeMcpEntry,
+  readConfigText,
   readSentinel,
   refreshOperationOwnedState,
+  removeBrowseeMcpBlock,
   removeFileWithHash,
   removeManagedBrowseeMcp,
   restoreCodexExplicitStateDrift,
@@ -143,39 +146,67 @@ async function assertFirstInstallDestinationsAbsent(
   }
 }
 
-type BrowseeMcpPlan = { kind: "unmanaged" } | { kind: "kept" } | { kind: "add"; helper: string };
+type BrowseeMcpOwnership =
+  | { kind: "unmanaged" }
+  | { kind: "kept"; blockHash: string }
+  | { kind: "added"; blockHash: string };
 
-/** Decide what a full install does with the `browsee` MCP entry. An entry is
- *  kept as managed only when the sentinel says cc-settings added it and it still
- *  points at a Browsee helper; any other existing entry belongs to the user. */
-async function planBrowseeMcp(
+/** Add the Browsee block to config.toml when Browsee is installed and no `browsee`
+ *  entry exists. An entry stays managed only while it is still the exact block the
+ *  sentinel recorded; any other `browsee` entry belongs to the user. */
+async function syncBrowseeMcp(
   paths: CodexInstallPaths,
   previous: CodexSentinel | null,
-): Promise<BrowseeMcpPlan> {
-  if (isCodexCliSkippedForTests()) return { kind: "unmanaged" };
-  const previouslyManaged = previous?.managed_mcp_servers?.includes(BROWSEE_MCP_SERVER) ?? false;
+): Promise<BrowseeMcpOwnership> {
+  const recordedHash = previous?.managed_mcp_server_hashes?.[BROWSEE_MCP_SERVER] ?? null;
   const helper = browseeHelperPath(paths.homeDir);
-  if (!previouslyManaged && !helper) return { kind: "unmanaged" };
-  const live = await readBrowseeMcpEntry(paths);
-  if (live) {
-    return previouslyManaged && isBrowseeHelperCommand(live.command, paths.homeDir)
-      ? { kind: "kept" }
-      : { kind: "unmanaged" };
+  if (recordedHash === null && helper === null) return { kind: "unmanaged" };
+  const text = await readConfigText(paths);
+  const state = browseeConfigState(text ?? "", recordedHash);
+  if (state.kind === "unparseable") {
+    console.warn(
+      `${paths.configPath} does not parse as TOML, so cc-settings did not add Browsee's MCP server to it.`,
+    );
+    return recordedHash === null
+      ? { kind: "unmanaged" }
+      : { kind: "kept", blockHash: recordedHash };
   }
-  return helper ? { kind: "add", helper } : { kind: "unmanaged" };
+  if (state.kind === "present") {
+    if (state.ownedBlock && recordedHash !== null) return { kind: "kept", blockHash: recordedHash };
+    if (recordedHash !== null) {
+      console.warn(
+        `${paths.configPath} has a changed [mcp_servers.browsee] entry, so cc-settings now leaves it to you.`,
+      );
+    }
+    return { kind: "unmanaged" };
+  }
+  if (helper === null) return { kind: "unmanaged" };
+  const next = appendBrowseeMcpBlock(text ?? "", helper);
+  if (next === null) {
+    console.warn(
+      `${paths.configPath} cannot take a [mcp_servers.browsee] table (is mcp_servers an inline table?), so cc-settings did not add Browsee's MCP server to it.`,
+    );
+    return { kind: "unmanaged" };
+  }
+  await commitConfigText(paths, text, next);
+  return { kind: "added", blockHash: contentHash(browseeMcpBlock(helper)) };
 }
 
-/** Undo this install's `codex mcp add` before failure compensation captures
- *  config.toml drift, which would otherwise re-apply the entry with no owner. */
-async function undoBrowseeMcpAdd(
-  paths: CodexInstallPaths,
-  configWasPresent: boolean,
-): Promise<void> {
-  await removeManagedBrowseeMcp(paths);
-  if (configWasPresent) return;
-  // `codex mcp add` created config.toml; removing the entry leaves it empty.
-  const metadata = await lstatOrNull(paths.configPath);
-  if (metadata?.isFile() && metadata.size === 0) await rm(paths.configPath, { force: true });
+/** Drop the block this install added from captured config.toml drift, so failure
+ *  compensation keeps a concurrent user edit without re-applying an unowned entry. */
+function withoutAddedBrowsee(
+  drift: CodexExplicitStateDrift,
+  blockHash: string,
+): CodexExplicitStateDrift {
+  const config = drift.config;
+  if (!config?.bytes) return drift;
+  const text = new TextDecoder().decode(config.bytes);
+  const state = browseeConfigState(text, blockHash);
+  if (state.kind !== "present" || !state.ownedBlock) return drift;
+  const remaining = removeBrowseeMcpBlock(text, state.ownedBlock);
+  if (remaining === "") return { ...drift, config: { present: false, hash: null } };
+  const bytes = new TextEncoder().encode(remaining);
+  return { ...drift, config: { ...config, bytes, hash: contentHash(bytes) } };
 }
 
 export async function installCodex(options: CodexInstallOptions): Promise<string> {
@@ -254,7 +285,7 @@ export async function installCodex(options: CodexInstallOptions): Promise<string
   }
   await assertCodexExplicitStateUnchanged(paths, explicitState);
   let operationExplicitState = explicitState;
-  let browsee: BrowseeMcpPlan = { kind: "unmanaged" };
+  let browsee: BrowseeMcpOwnership = { kind: "unmanaged" };
   try {
     await mkdir(paths.codexHome, { recursive: true });
     await installPreparedManagedSource(paths, preparedSource);
@@ -286,8 +317,14 @@ export async function installCodex(options: CodexInstallOptions): Promise<string
       const ruleDestination = join(paths.rulesDir, MANAGED_RULE_NAME);
       await cp(ruleSource, ruleDestination);
       managedRuleHash = contentHash(await readFile(ruleDestination));
-      browsee = await planBrowseeMcp(paths, previous);
-      if (browsee.kind === "add") await addBrowseeMcp(paths, browsee.helper);
+      browsee = await syncBrowseeMcp(paths, previous);
+      if (browsee.kind === "added") {
+        operationExplicitState = await refreshOperationOwnedState(
+          paths,
+          operationExplicitState,
+          "config",
+        );
+      }
       await installPlugin(paths);
       await writeUserHooks(sourceDir, paths);
       await warnOnConfigTomlHooks(paths);
@@ -295,10 +332,8 @@ export async function installCodex(options: CodexInstallOptions): Promise<string
       if (previous?.profile === "full") {
         await removePlugin(paths, true);
       }
-      if (
-        previous?.managed_mcp_servers?.includes(BROWSEE_MCP_SERVER) &&
-        (await removeManagedBrowseeMcp(paths))
-      ) {
+      const recordedHash = previous?.managed_mcp_server_hashes?.[BROWSEE_MCP_SERVER];
+      if (recordedHash && (await removeManagedBrowseeMcp(paths, recordedHash))) {
         operationExplicitState = await refreshOperationOwnedState(
           paths,
           operationExplicitState,
@@ -318,23 +353,21 @@ export async function installCodex(options: CodexInstallOptions): Promise<string
       managed_instructions_hash: managedInstructionsHash,
       runtime_manifest_version: CURRENT_RUNTIME_MANIFEST_VERSION,
       ...(managedRuleHash ? { managed_rule_hash: managedRuleHash } : {}),
-      ...(browsee.kind !== "unmanaged" ? { managed_mcp_servers: [BROWSEE_MCP_SERVER] } : {}),
+      ...(browsee.kind !== "unmanaged"
+        ? {
+            managed_mcp_servers: [BROWSEE_MCP_SERVER],
+            managed_mcp_server_hashes: { [BROWSEE_MCP_SERVER]: browsee.blockHash },
+          }
+        : {}),
     };
     await writeFile(paths.sentinelPath, `${JSON.stringify(sentinel, null, 2)}\n`);
     return basename(backup);
-  } catch (operationCause) {
-    let cause = operationCause;
-    if (browsee.kind === "add") {
-      try {
-        await undoBrowseeMcpAdd(paths, explicitState.config.present);
-      } catch (undoCause) {
-        cause = new AggregateError(
-          [operationCause, undoCause],
-          "Codex install failed and could not remove the Browsee MCP entry it added",
-        );
-      }
-    }
-    const explicitDrift = await captureCodexExplicitStateDrift(paths, operationExplicitState);
+  } catch (cause) {
+    const capturedDrift = await captureCodexExplicitStateDrift(paths, operationExplicitState);
+    const explicitDrift =
+      browsee.kind === "added"
+        ? withoutAddedBrowsee(capturedDrift, browsee.blockHash)
+        : capturedDrift;
     await stripManagedHooks(paths).catch(() => false);
     if (!previous && options.profile === "full") {
       const restoreFailures: unknown[] = [];
@@ -699,7 +732,7 @@ export async function dryRunCodex(options: CodexDryRunOptions): Promise<string[]
           `install native role agents in ${paths.agentsDir}`,
           `install ${join(paths.rulesDir, MANAGED_RULE_NAME)}`,
           "install darkroom@cc-settings through the Codex plugin CLI",
-          "register Browsee's MCP helper as `browsee` through the Codex MCP CLI when Browsee is installed and no `browsee` entry exists",
+          `add a [mcp_servers.browsee] table for Browsee's MCP helper to ${paths.configPath} when Browsee is installed and no browsee entry exists`,
           `merge cc-settings hooks into ${paths.hooksPath}`,
         ]
       : ["skip Codex plugin, native role agents, and command rules (light profile)"]),

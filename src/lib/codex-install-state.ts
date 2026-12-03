@@ -1,5 +1,16 @@
+import { randomUUID } from "node:crypto";
 import { existsSync, type Stats } from "node:fs";
-import { chmod, cp, lstat, mkdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import {
+  chmod,
+  cp,
+  lstat,
+  mkdir,
+  readFile,
+  realpath,
+  rename,
+  rm,
+  writeFile,
+} from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, parse, relative, resolve, sep } from "node:path";
 import { runtimePathsForVersion } from "./codex-runtime-manifests.ts";
@@ -118,8 +129,10 @@ export interface CodexSentinel {
   managed_rule_hash?: string;
   managed_source_hashes?: Record<string, string>;
   managed_instructions_hash?: string;
-  /** MCP servers this install registered in config.toml; absent when it registered none. */
+  /** MCP servers this install added to config.toml; absent when it added none. */
   managed_mcp_servers?: string[];
+  /** sha256 of the exact block written for each managed MCP server. */
+  managed_mcp_server_hashes?: Record<string, string>;
   runtime_manifest_version: number;
 }
 
@@ -413,19 +426,33 @@ function validatedAgentHashes(
   return hashes;
 }
 
-function validatedMcpServers(value: unknown, source: string): string[] | undefined {
-  if (value === undefined) return undefined;
+function validatedMcpServers(
+  value: unknown,
+  hashes: unknown,
+  source: string,
+): { names: string[]; hashes: Record<string, string> } | undefined {
+  if (value === undefined && hashes === undefined) return undefined;
   const names = stringArray(value);
   if (
     !Array.isArray(value) ||
     names.length === 0 ||
     names.length !== value.length ||
     new Set(names).size !== names.length ||
-    names.some((name) => !MANAGED_MCP_SERVER_NAMES.has(name))
+    names.some((name) => !MANAGED_MCP_SERVER_NAMES.has(name)) ||
+    !isPlainObject(hashes) ||
+    Object.keys(hashes).length !== names.length
   ) {
     throw new Error(`Invalid managed MCP servers in ${source}`);
   }
-  return names;
+  const validHashes: Record<string, string> = {};
+  for (const name of names) {
+    const hash = hashes[name];
+    if (typeof hash !== "string" || !SHA256.test(hash)) {
+      throw new Error(`Invalid managed MCP server hash in ${source}: ${name}`);
+    }
+    validHashes[name] = hash;
+  }
+  return { names, hashes: validHashes };
 }
 
 export async function readSentinel(path: string): Promise<CodexSentinel | null> {
@@ -478,7 +505,11 @@ export async function readSentinel(path: string): Promise<CodexSentinel | null> 
         sourceHashes[relativePath] = hash;
       }
     }
-    const managedMcpServers = validatedMcpServers(value.managed_mcp_servers, path);
+    const managedMcpServers = validatedMcpServers(
+      value.managed_mcp_servers,
+      value.managed_mcp_server_hashes,
+      path,
+    );
     if (managedMcpServers && value.profile === "light") {
       throw new Error(`Light Codex sentinel claims managed MCP servers in ${path}`);
     }
@@ -495,7 +526,12 @@ export async function readSentinel(path: string): Promise<CodexSentinel | null> 
       ...(typeof managedInstructionsHash === "string"
         ? { managed_instructions_hash: managedInstructionsHash }
         : {}),
-      ...(managedMcpServers ? { managed_mcp_servers: managedMcpServers } : {}),
+      ...(managedMcpServers
+        ? {
+            managed_mcp_servers: managedMcpServers.names,
+            managed_mcp_server_hashes: managedMcpServers.hashes,
+          }
+        : {}),
     };
   } catch (cause) {
     if ((cause as NodeJS.ErrnoException).code === "ENOENT") return null;
@@ -677,56 +713,146 @@ export function browseeHelperPath(homeDir: string): string | null {
   return browseeHelperCandidates(homeDir).find((path) => existsSync(path)) ?? null;
 }
 
-/** The live `browsee` MCP entry, or null when Codex has none. `codex mcp add`
- *  silently replaces an entry, so callers must check this before adding. */
-export async function readBrowseeMcpEntry(
-  paths: CodexInstallPaths,
-): Promise<{ command: string | null } | null> {
-  const command = ["codex", "mcp", "get", BROWSEE_MCP_SERVER, "--json"];
-  const result = await runCommand(command, paths.codexHome);
-  const detail = (result.stderr || result.stdout).trim();
-  if (result.exitCode !== 0) {
-    if (detail.includes(`No MCP server named '${BROWSEE_MCP_SERVER}' found`)) return null;
-    throw new Error(`Codex MCP state query failed (${command.join(" ")}): ${detail}`);
-  }
-  let parsed: unknown;
+// The installer owns the `browsee` MCP entry only as the exact block it appends
+// to config.toml. It edits that text directly instead of running `codex mcp
+// add/remove`: Codex 0.173.0 reserializes every global MCP entry on those
+// commands and drops `enabled_tools = []`, widening another server's tool access.
+const BROWSEE_TABLE = `[mcp_servers.${BROWSEE_MCP_SERVER}]`;
+
+export function browseeMcpBlock(helper: string): string {
+  // JSON string syntax is TOML basic-string syntax for ordinary paths;
+  // appendBrowseeMcpBlock parses the result back to confirm it.
+  return `${BROWSEE_TABLE}\ncommand = ${JSON.stringify(helper)}\n`;
+}
+
+function parseToml(text: string): Record<string, unknown> | null {
   try {
-    parsed = JSON.parse(result.stdout);
+    const parsed: unknown = Bun.TOML.parse(text);
+    return isPlainObject(parsed) ? parsed : null;
   } catch {
-    throw new Error(`Invalid Codex MCP response (${command.join(" ")}): ${detail}`);
+    return null;
   }
-  const transport = isPlainObject(parsed) ? parsed.transport : null;
-  const helper = isPlainObject(transport) ? transport.command : null;
-  return { command: typeof helper === "string" ? helper : null };
 }
 
-async function runMcpCommand(paths: CodexInstallPaths, command: string[]): Promise<void> {
-  const result = await runCommand(command, paths.codexHome);
-  if (result.exitCode !== 0) {
-    throw new Error(
-      `Codex MCP command failed (${command.join(" ")}): ${(result.stderr || result.stdout).trim()}`,
+function browseeEntry(parsed: Record<string, unknown>): unknown {
+  const servers = parsed.mcp_servers;
+  return isPlainObject(servers) ? servers[BROWSEE_MCP_SERVER] : undefined;
+}
+
+export type BrowseeConfigState =
+  | { kind: "unparseable" }
+  | { kind: "absent" }
+  | { kind: "present"; ownedBlock: { start: number; end: number } | null };
+
+/** Where the `browsee` entry stands in config.toml text. `ownedBlock` locates the
+ *  block whose hash the sentinel recorded, or is null when the entry is defined
+ *  any other way (customized, inline table, dotted keys, subtables). */
+export function browseeConfigState(text: string, blockHash: string | null): BrowseeConfigState {
+  const parsed = parseToml(text);
+  if (!parsed) return { kind: "unparseable" };
+  const entry = browseeEntry(parsed);
+  if (entry === undefined) return { kind: "absent" };
+  if (
+    blockHash === null ||
+    !isPlainObject(entry) ||
+    Object.keys(entry).length !== 1 ||
+    typeof entry.command !== "string"
+  ) {
+    return { kind: "present", ownedBlock: null };
+  }
+  const block = browseeMcpBlock(entry.command);
+  if (contentHash(block) !== blockHash) return { kind: "present", ownedBlock: null };
+  const starts: number[] = [];
+  for (let index = text.indexOf(block); index !== -1; index = text.indexOf(block, index + 1)) {
+    if (index === 0 || text[index - 1] === "\n") starts.push(index);
+  }
+  const start = starts.length === 1 ? starts[0] : undefined;
+  return {
+    kind: "present",
+    ownedBlock: start === undefined ? null : { start, end: start + block.length },
+  };
+}
+
+/** config.toml text with the Browsee block appended as its own table, or null when
+ *  the result would not parse (for example when `mcp_servers` is an inline table). */
+export function appendBrowseeMcpBlock(text: string, helper: string): string | null {
+  const separator = text === "" ? "" : text.endsWith("\n") ? "\n" : "\n\n";
+  const next = `${text}${separator}${browseeMcpBlock(helper)}`;
+  const parsed = parseToml(next);
+  const entry = parsed ? browseeEntry(parsed) : undefined;
+  return isPlainObject(entry) && entry.command === helper ? next : null;
+}
+
+/** config.toml text without the owned block, and without the blank line
+ *  appendBrowseeMcpBlock put before it. */
+export function removeBrowseeMcpBlock(text: string, block: { start: number; end: number }): string {
+  const before = text.slice(0, block.start);
+  return `${before.endsWith("\n\n") ? before.slice(0, -1) : before}${text.slice(block.end)}`;
+}
+
+export async function readConfigText(paths: CodexInstallPaths): Promise<string | null> {
+  return await readFile(paths.configPath, "utf8").catch((cause: NodeJS.ErrnoException) => {
+    if (cause.code === "ENOENT") return null;
+    throw cause;
+  });
+}
+
+/** Replace config.toml (delete it when `content` is empty) if it still holds `expected`. */
+export async function commitConfigText(
+  paths: CodexInstallPaths,
+  expected: string | null,
+  content: string,
+): Promise<void> {
+  const changed = () =>
+    new Error(`${paths.configPath} changed since cc-settings read it; rerun the install.`);
+  const unchanged = async () => (await readConfigText(paths)) === expected;
+  const metadata = await lstatOrNull(paths.configPath);
+  if (content === "") {
+    if (!(await unchanged())) throw changed();
+    await rm(paths.configPath, { force: true });
+    return;
+  }
+  await mkdir(paths.codexHome, { recursive: true });
+  const temp = join(paths.codexHome, `.config.toml.cc-settings-${process.pid}-${randomUUID()}.tmp`);
+  let created = false;
+  try {
+    // "wx" refuses an existing path, so a planted symlink is never followed.
+    await writeFile(temp, content, { mode: metadata ? metadata.mode & 0o777 : 0o600, flag: "wx" });
+    created = true;
+    // SHORTCUT: content check, then rename, with no lock.
+    // ceiling: a write landing between the check and the rename is lost.
+    // upgrade: an advisory lock shared with Codex, when a lost config.toml edit is reported.
+    if (!(await unchanged())) throw changed();
+    await rename(temp, paths.configPath);
+  } catch (cause) {
+    if (created) await rm(temp, { force: true }).catch(() => {});
+    throw cause;
+  }
+}
+
+/** Remove the block the sentinel recorded, leaving any other `browsee` entry as the
+ *  user's. Returns whether config.toml was written. */
+export async function removeManagedBrowseeMcp(
+  paths: CodexInstallPaths,
+  blockHash: string,
+): Promise<boolean> {
+  const text = await readConfigText(paths);
+  if (text === null) return false;
+  const state = browseeConfigState(text, blockHash);
+  if (state.kind === "unparseable") {
+    console.warn(
+      `${paths.configPath} does not parse as TOML, so cc-settings left its Browsee MCP entry in place.`,
     );
+    return false;
   }
-}
-
-export async function addBrowseeMcp(paths: CodexInstallPaths, helper: string): Promise<void> {
-  await runMcpCommand(paths, ["codex", "mcp", "add", BROWSEE_MCP_SERVER, "--", helper]);
-  if ((await readBrowseeMcpEntry(paths))?.command !== helper) {
-    throw new Error("Codex MCP add reported success without registering the Browsee helper");
+  if (state.kind === "absent") return false;
+  if (state.ownedBlock === null) {
+    console.warn(
+      `${paths.configPath} has a changed [mcp_servers.browsee] entry, so cc-settings left it in place as yours.`,
+    );
+    return false;
   }
-}
-
-export function isBrowseeHelperCommand(command: string | null, homeDir: string): boolean {
-  return command !== null && browseeHelperCandidates(homeDir).includes(command);
-}
-
-/** Remove the `browsee` entry unless it was repointed away from a Browsee helper,
- *  which makes it the user's. Returns whether config.toml was written. */
-export async function removeManagedBrowseeMcp(paths: CodexInstallPaths): Promise<boolean> {
-  if (isCodexCliSkippedForTests()) return false;
-  const live = await readBrowseeMcpEntry(paths);
-  if (!live || !isBrowseeHelperCommand(live.command, paths.homeDir)) return false;
-  await runMcpCommand(paths, ["codex", "mcp", "remove", BROWSEE_MCP_SERVER]);
+  await commitConfigText(paths, text, removeBrowseeMcpBlock(text, state.ownedBlock));
   return true;
 }
 
