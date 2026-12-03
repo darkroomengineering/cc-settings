@@ -68,7 +68,9 @@ plugin provides:
 
 The plugin loads from the root `plugin.json` and `mcp.json`. Codex runs no hooks from a plugin in
 that format, so the installer writes the Codex-compatible lifecycle hooks to
-`$CODEX_HOME/hooks.json` as user-level hooks, with absolute paths into `darkroom/source`. The
+`$CODEX_HOME/hooks.json` as user-level hooks, with absolute paths into `darkroom/source`. On macOS
+and Linux the command runs Bun by the installer's own full path, because a Codex app opened from the
+Dock has no Bun on `PATH`; `commandWindows` keeps bare `bun`, since Codex may run it in PowerShell. The
 installer owns individual hook groups in that file, never the file. A group is its own when every
 handler runs `darkroom/source/src/scripts/codex-hook.ts` from any absolute path, so groups written
 under another `CODEX_HOME` still count as its own. Install and reinstall keep every other
