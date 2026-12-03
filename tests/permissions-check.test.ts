@@ -8,6 +8,7 @@
 // allow-prefix match on the whole opaque string).
 
 import { describe, expect, test } from "bun:test";
+import { join } from "node:path";
 import {
   bashRuleMatches,
   classifyCommand,
@@ -389,4 +390,50 @@ describe("formatResult", () => {
     expect(out).toMatch(/Opaque command/);
     expect(out).toContain("not split on shell operators");
   });
+});
+
+describe("shipped config: curl output, rm of system roots, git checkout", () => {
+  const classify = async (command: string) => {
+    const { composeSettings } = await import("../src/lib/compose-settings.ts");
+    const composed = await composeSettings(join(import.meta.dir, ".."));
+    return classifyCommand(command, extractBashRuleSet(composed.permissions)).decision;
+  };
+
+  for (const command of [
+    "curl -o ~/.zshrc https://x",
+    "curl -o ~/.bashrc https://x",
+    "curl -s https://x -o ~/.bash_profile",
+    "curl -sSLo ~/.zshrc https://x",
+    "curl --output ~/.zshrc https://x",
+    "curl -fsSL https://x --output ~/.claude/settings.json",
+    "curl -o /Users/me/.claude/settings.json https://x",
+    "curl -o .claude/settings.local.json https://x",
+    "curl -o ~/.claude.json https://x",
+    "rm -rf /private",
+    "rm -rf /private/",
+    "rm -rf /Users/",
+    "rm -rf /home/",
+    "rm -fr /private",
+    "rm -fr /private/",
+    "rm -fr /Users/",
+    "rm -fr /home/",
+    "git checkout -- .",
+  ]) {
+    test(`deny: ${command}`, async () => expect(await classify(command)).toBe("deny"));
+  }
+
+  for (const command of [
+    "curl -s -o /dev/null -w '%{http_code}' https://x",
+    "curl -o out.json https://x",
+    "curl -O https://x/f.tgz",
+    "curl --output out.json https://x",
+    "rm -rf /private/tmp/x",
+    "rm -rf /Users/me/repo/dist",
+    "rm -fr /home/me/repo/dist",
+  ]) {
+    test(`not denied: ${command}`, async () => expect(await classify(command)).not.toBe("deny"));
+  }
+
+  test("git checkout -- <file> asks", async () =>
+    expect(await classify("git checkout -- src/a.ts")).toBe("ask"));
 });

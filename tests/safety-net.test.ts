@@ -482,7 +482,6 @@ describe("TS safety-net — chained rm -rf inside the payload cwd's repo", () =>
 describe("TS safety-net — git destructive → BLOCK", () => {
   for (const [name, cmd] of [
     ["git checkout -- .", "git checkout -- ."],
-    ["git checkout -- src/file.ts", "git checkout -- src/file.ts"],
     ["git push --force-with-lease origin main", "git push --force-with-lease origin main"],
     [
       "git push --force-with-lease origin HEAD:master",
@@ -502,6 +501,43 @@ describe("TS safety-net — git destructive → BLOCK", () => {
   ] as const) {
     test(name, () => expectBlock(cmd));
   }
+});
+
+describe("TS safety-net — git checkout -- <path>", () => {
+  for (const cmd of [
+    "git checkout -- src/a.ts",
+    "git checkout -- src/a.ts src/b.ts",
+    "git checkout main -- src/a.ts",
+    'git checkout -- "src/a b.ts"',
+    "git checkout HEAD~1 -- package.json",
+    'bash -c "git checkout -- src/a.ts"',
+  ]) {
+    test(`named files ask: ${cmd}`, () => expectAsk(cmd));
+  }
+
+  for (const cmd of [
+    "git checkout -- .",
+    "git checkout -- ./",
+    "git checkout -- ..",
+    "git checkout -- src/",
+    "git checkout -- 'src/*.ts'",
+    "git checkout -- :/",
+    "git checkout -- ':(top)'",
+    "git checkout -- src/a.ts .",
+    "git checkout -- src/a.ts 'lib/*'",
+    "git checkout -- $(git ls-files)",
+    "git checkout -- src/a.ts src/",
+    "git checkout --",
+    "git checkout --pathspec-from-file=list.txt",
+    "git checkout --pathspec-from-file=list.txt -- src/a.ts",
+    "git checkout .",
+    "git checkout src/a.ts",
+  ]) {
+    test(`bulk restore blocks: ${cmd}`, () => expectBlock(cmd));
+  }
+
+  test("a block elsewhere in the command wins over the ask", () =>
+    expectBlock("git checkout -- src/a.ts && git stash clear"));
 });
 
 describe("TS safety-net — a git subcommand is read without its quotes", () => {

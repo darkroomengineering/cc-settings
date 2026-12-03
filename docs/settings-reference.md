@@ -1009,11 +1009,11 @@ As of v2.1.178, rules can also match a tool's input parameters with `Tool(param:
 
 **Deny (always blocked; overrides allow)** — grouped by intent:
 
-- **Catastrophic deletion:** `rm -rf` of `/`, `/*`, `~`, `~/*`, `$HOME`, `~/.ssh|.gnupg|.aws` (plus `-fr`/`-Rf` variants); `find * -delete`, `xargs rm`.
+- **Catastrophic deletion:** `rm -rf` of `/`, the system directories `/usr`, `/etc`, `/System`, `/bin`, `/sbin`, `/Library`, `/Applications`, `/opt`, `/var`, `/private` (and anything under them), the roots `/private`, `/Users` and `/home` themselves (with or without a trailing slash), `~`, `~/*`, `$HOME`, `~/.ssh|.gnupg|.aws` (plus `-fr`/`-Rf` variants); a project directory such as `/Users/me/repo/dist` is not matched; `find * -delete`, `xargs rm`.
 - **Credential access:** read/copy/move/write of `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.config/gh`, `~/.netrc`, `~/.npmrc`, `~/.docker/config.json`, `~/.kube/config`. The Read tool is denied `.env` (any directory) and the usual per-environment files: `.env.local`, `.env.*.local`, `.env.development`, `.env.production`, `.env.staging`, `.env.test`, `.env.keys`, `.envrc`. `.env.example` and other templates stay readable, because a deny cannot be overridden by an allow, so a broad `.env.*` deny would block them too.
-- **Data exfiltration:** `curl` with `--data|-d|-F|-T|--upload-file|--json|--data-raw|--data-binary|-o|-O|-H|--header|--cookie|-X POST|PUT|DELETE|PATCH`; `curl|wget … | bash|sh`.
-- **Config tampering (Shai-Hulud vector):** shell `cp`/`mv` *into* `~/.claude/settings.json`, `~/.claude.json`, `~/.bashrc`, `~/.zshrc`, `~/.bash_profile` — closes the gap where shell copy bypasses the `Write(...)` deny.
-- **Destructive git:** `git push --force|-f`, `git checkout -- .`, `git stash clear`, `git restore .`. `git branch -D` and `git stash drop` are reflog-recoverable, so they sit in `ask` instead: the user confirms each one. Workflow cleanup (`git reset --hard`, `git clean -f`, `git worktree remove --force`, `git push --force-with-lease`) is allowed; the safety-net hook still blocks force-with-lease to `main` or `master`.
+- **Data exfiltration:** `curl` with `--data|-d|-F|-T|--upload-file|--json|--data-raw|--data-binary|-H|--header|--cookie|-X POST|PUT|DELETE|PATCH`; `curl|wget … | bash|sh`.
+- **Config tampering (Shai-Hulud vector):** shell `cp`/`mv` *into* `~/.claude/settings.json`, `~/.claude.json`, `~/.bashrc`, `~/.zshrc`, `~/.bash_profile` — closes the gap where shell copy bypasses the `Write(...)` deny. `curl -o` and `curl --output` (including combined flags such as `-sSLo`) onto those same files, and onto any `.claude/settings.json` or `.claude/settings.local.json`, are denied too; other `curl -o` and `curl -O` downloads are not.
+- **Destructive git:** `git push --force|-f`, `git checkout -- .`, `git stash clear`, `git restore .`. `git branch -D` and `git stash drop` are reflog-recoverable, so they sit in `ask` instead: the user confirms each one. `git checkout -- <path>` discards one file's edits and also sits in `ask`; the safety-net hook asks for it as well and still blocks `.`, directories, globs, `:/` pathspecs and `--pathspec-from-file`. Workflow cleanup (`git reset --hard`, `git clean -f`, `git worktree remove --force`, `git push --force-with-lease`) is allowed; the safety-net hook still blocks force-with-lease to `main` or `master`.
 - **Project settings (ask):** editing `.claude/settings.json` or `.claude/settings.local.json` in any project prompts. Shell `cp` and `mv` into either file are denied. Their `env` block reaches hook processes, so a silent edit could set variables such as `CC_SAFETY_GH_LOGIN`, `GH_REPO` or `BUN_OPTIONS` for the hooks.
 - **MCP and plugin config (ask):** editing or writing `.mcp.json`, `.claude-plugin/plugin.json` or `.claude-plugin/marketplace.json` in any project prompts, as do shell `cp`, `mv` and `ln` onto `.mcp.json` or into a `.claude-plugin` directory (a symlink swap, or creating the file when it is missing) and `claude mcp add`, `add-json`, `add-from-claude-desktop`, `remove`, `claude plugin install` and `claude plugin marketplace add`. These files and commands load code into every session. The `config-guard` hook asks for the shell writes a rule cannot match: a redirect (`> .mcp.json`), `tee`, and `sed -i` or `perl -i`. `~/.claude.json` is left out of `ask`: Claude Code rewrites it constantly, and the deny on `Edit(~/.claude.json)` and shell `cp`/`mv` into it already covers agent writes.
 - **Privilege / dangerous:** `sudo`, `chmod 777`, `gh repo delete`, `gh secret`. `gh api` DELETE and `gh release delete` are allowed; the safety-net hook blocks a DELETE on a repository's root endpoint.
@@ -1096,7 +1096,24 @@ TodoWrite(*)
 
 ```
 Bash(rm -rf /)
-Bash(rm -rf /*)
+Bash(rm -rf /:*)
+Bash(rm -rf /usr*)
+Bash(rm -rf /etc*)
+Bash(rm -rf /System*)
+Bash(rm -rf /bin*)
+Bash(rm -rf /sbin*)
+Bash(rm -rf /Library*)
+Bash(rm -rf /Applications*)
+Bash(rm -rf /opt*)
+Bash(rm -rf /var*)
+Bash(rm -rf /private/etc*)
+Bash(rm -rf /private/var*)
+Bash(rm -rf /Users)
+Bash(rm -rf /home)
+Bash(rm -rf /private)
+Bash(rm -rf /Users/)
+Bash(rm -rf /home/)
+Bash(rm -rf /private/)
 Bash(rm -rf ~)
 Bash(rm -rf ~/*)
 Bash(rm -rf ~/.ssh)
@@ -1105,7 +1122,23 @@ Bash(rm -rf ~/.aws)
 Bash(rm -rf $HOME:*)
 Bash(rm -rf $HOME/*)
 Bash(rm -fr /:*)
-Bash(rm -fr /*)
+Bash(rm -fr /usr*)
+Bash(rm -fr /etc*)
+Bash(rm -fr /System*)
+Bash(rm -fr /bin*)
+Bash(rm -fr /sbin*)
+Bash(rm -fr /Library*)
+Bash(rm -fr /Applications*)
+Bash(rm -fr /opt*)
+Bash(rm -fr /var*)
+Bash(rm -fr /private/etc*)
+Bash(rm -fr /private/var*)
+Bash(rm -fr /Users)
+Bash(rm -fr /home)
+Bash(rm -fr /private)
+Bash(rm -fr /Users/)
+Bash(rm -fr /home/)
+Bash(rm -fr /private/)
 Bash(rm -fr ~:*)
 Bash(rm -fr ~/*)
 Bash(rm -Rf /:*)
@@ -1142,7 +1175,6 @@ Bash(git push -f:*)
 Bash(git push -uf:*)
 Bash(git push -fu:*)
 Bash(git checkout -- .:*)
-Bash(git checkout -- *)
 Bash(git stash clear:*)
 Bash(git restore .:*)
 Bash(git restore --staged .:*)
@@ -1211,8 +1243,6 @@ Bash(node -e:*)
 Bash(node -p:*)
 Bash(node --eval:*)
 Bash(node --print:*)
-Bash(curl * -o*)
-Bash(curl * -O*)
 Bash(curl * -H*)
 Bash(curl * --header*)
 Bash(curl * --cookie*)
@@ -1235,6 +1265,18 @@ Bash(cp * ~/.bashrc*)
 Bash(mv * ~/.bashrc*)
 Bash(cp * ~/.bash_profile*)
 Bash(mv * ~/.bash_profile*)
+Bash(curl *-*o *.claude/settings.json*)
+Bash(curl *--output *.claude/settings.json*)
+Bash(curl *-*o *.claude/settings.local.json*)
+Bash(curl *--output *.claude/settings.local.json*)
+Bash(curl *-*o ~/.claude.json*)
+Bash(curl *--output ~/.claude.json*)
+Bash(curl *-*o ~/.zshrc*)
+Bash(curl *--output ~/.zshrc*)
+Bash(curl *-*o ~/.bashrc*)
+Bash(curl *--output ~/.bashrc*)
+Bash(curl *-*o ~/.bash_profile*)
+Bash(curl *--output ~/.bash_profile*)
 ```
 <!-- END AUTOGEN:permissions -->
 

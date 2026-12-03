@@ -588,6 +588,19 @@ function looksLikePathspec(token: string): boolean {
   return /\.[a-zA-Z0-9]{1,10}$/.test(lastSegment);
 }
 
+// A `git checkout --` path that restores more than the files it names: the
+// whole tree (`.`, `..`, `./`), a directory (trailing slash), a glob, pathspec
+// magic (`:/`, `:(top)`), or text the shell expands to something unread.
+function isBulkCheckoutPath(token: string): boolean {
+  return (
+    token === "." ||
+    token === ".." ||
+    token.endsWith("/") ||
+    token.startsWith(":") ||
+    /[*?[\]{}$`~\\]/.test(token)
+  );
+}
+
 // The text after a `git` word anywhere in the command, split on whitespace.
 // This reads git behind a command the parser does not unwrap
 // (`script -q /dev/null git ...`); `checkGitWords` reads the parsed command.
@@ -627,9 +640,19 @@ function checkGitSubcommand(
     case "checkout": {
       // ALLOW: branch creation/orphan
       if (/^(?:-b|-B|--orphan)$/.test(words[0] ?? "") && words.length > 1) return;
-      // BLOCK: git checkout -- <anything>
-      if (words.includes("--")) {
-        block("git checkout -- discards uncommitted changes", cmd, "git-discard-worktree");
+      // ASK: git checkout -- <specific files>. BLOCK: no path, or a bulk
+      // restore (`.`, a glob, a pathspec magic, a directory, an expansion).
+      const separator = words.indexOf("--");
+      if (separator >= 0) {
+        const paths = words.slice(separator + 1).filter((t) => t.length > 0);
+        if (paths.length > 0 && !paths.some(isBulkCheckoutPath)) {
+          ask(
+            "git checkout -- discards uncommitted changes to the named files",
+            "git-discard-worktree",
+          );
+        } else {
+          block("git checkout -- discards uncommitted changes", cmd, "git-discard-worktree");
+        }
       }
       if (words.some((t) => t.includes("--pathspec-from-file"))) {
         block(
@@ -641,7 +664,9 @@ function checkGitSubcommand(
       // BLOCK: bareword pathspec-looking targets (`git checkout .`,
       // `git checkout src/file.ts`) — same hazard as the `--` form, just
       // without the explicit separator.
-      const positional = words.filter((t) => t && !t.startsWith("-"));
+      const positional = (separator < 0 ? words : words.slice(0, separator)).filter(
+        (t) => t && !t.startsWith("-"),
+      );
       if (positional.some((t) => looksLikePathspec(t))) {
         block(
           "git checkout <path> discards uncommitted changes without --",
