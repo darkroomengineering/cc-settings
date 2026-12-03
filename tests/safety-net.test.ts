@@ -750,7 +750,7 @@ describe("TS safety-net — shell wrappers safe → ALLOW", () => {
 
 // A quoted subcommand, a hook skip and a secret read are seen only by the rules
 // that read parsed words, so these rows fail when a wrapper is not unwrapped.
-describe("TS safety-net — commands a wrapper runs", () => {
+describe("TS safety-net — commands a wrapper, find or xargs runs", () => {
   for (const cmd of [
     "script -q /dev/null git stash clear",
     "script -q /dev/null git reset --merge",
@@ -778,6 +778,14 @@ describe("TS safety-net — commands a wrapper runs", () => {
     "setsid git stash clear",
     'setsid git "stash" clear',
     "setsid -f git push --force origin main",
+    "find . -exec git stash clear \\;",
+    'find . -exec git "stash" clear \\;',
+    'find . -execdir git "stash" clear \\;',
+    'find . -ok git "stash" clear \\;',
+    'find . -okdir git "stash" clear \\;',
+    'find . -exec git "stash" clear {} +',
+    "find . -name x -exec ls {} \\; -exec git commit --no-verify -m x \\;",
+    "find . -exec cat ~/.ssh/id_rsa ';'",
     "watch git stash clear",
     'watch git "stash" clear',
     "watch -n 1 'git stash clear'",
@@ -789,8 +797,28 @@ describe("TS safety-net — commands a wrapper runs", () => {
     "sandbox-exec -p '(version 1)' git \"stash\" clear",
     'sandbox-exec -f prof.sb git "stash" clear',
     "sandbox-exec -n no-network cat ~/.ssh/id_rsa",
+    "echo stash clear | xargs git",
+    "printf 'stash\\nclear' | xargs git",
+    "echo reset --merge | xargs git",
+    "echo 'stash clear' | xargs git",
+    "echo -rf ~ | xargs rm",
+    "echo --no-verify -m x | xargs git commit",
+    "echo ~/.ssh/id_rsa | xargs cat",
   ]) {
     test(`block: ${cmd}`, () => expectBlock(cmd));
+  }
+  // Words xargs reads from input the hook cannot see may make the command destructive.
+  for (const cmd of [
+    "cat f | xargs git",
+    "cat f | xargs git stash",
+    "cat f | xargs git -C . reset",
+    "xargs git < f",
+    "cat f | xargs rm",
+    "find . -name '*.tmp' | xargs rm",
+    `echo '"stash" clear' | xargs git`,
+    "echo clear | xargs -I{} git stash {}",
+  ]) {
+    test(`ask: ${cmd}`, () => expectAsk(cmd));
   }
   for (const cmd of [
     "script -q out.log ls",
@@ -801,9 +829,19 @@ describe("TS safety-net — commands a wrapper runs", () => {
     "flock /tmp/l ls",
     "flock -c 'ls' /tmp/l",
     "setsid -f sleep 1",
+    "find . -name '*.ts' -exec grep -l foo {} +",
+    "find . -execdir ls {} \\;",
+    "find . -exec grep -l foo {} + && git status",
     "watch -n 2 git status",
     "watch -x git status",
     "sandbox-exec -f prof.sb ls",
+    "ls | xargs echo",
+    "echo a b | xargs echo",
+    "ls | xargs wc -l",
+    "echo status | xargs git",
+    "git ls-files | xargs git add",
+    "cat f | xargs git add",
+    "echo README.md | xargs rm",
   ]) {
     test(`allow: ${cmd}`, () => expectAllow(cmd));
   }
