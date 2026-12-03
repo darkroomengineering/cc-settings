@@ -4,6 +4,10 @@ All notable changes to cc-settings are documented here.
 
 > **Versioning** — cc-settings uses a single version number matching the installer (`src/setup.ts` `VERSION` constant, written to `~/.claude/.cc-settings-version` sentinel). Historical entries below 10.0 predate this unification; the jump from v8.x to v10.x in April 2026 realigned the product version with the installer version that was already ahead.
 
+## [Unreleased]
+
+- The safety net blocks a command hidden in a `$((` that never closes with `))`, such as `echo $((x) ; git stash clear)`. The hook read every `$((` as arithmetic and skipped it, but bash and zsh run that line as a command substitution holding a subshell, so `git stash clear`, `git checkout -- .` and `git reset --merge` ran unchecked. Real arithmetic such as `$(( (1+2) * 3 ))` still passes (OSS-308).
+
 ## [16.9.0] — 2026-12-03
 
 cc-settings is synced with Claude Code v2.1.335 and Codex v0.173.0, and the Codex safety net blocks a command when the hook itself fails (OSS-313).
