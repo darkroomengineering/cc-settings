@@ -36,18 +36,21 @@ async function runAdapter(
   extraEnv: Record<string, string> = {},
   cwd?: string,
 ): Promise<AdapterResult> {
-  const child = Bun.spawn(["bun", await adapterIn(pluginRoot), target, "forwarded-arg"], {
-    ...(cwd ? { cwd } : {}),
-    env: {
-      ...process.env,
-      PLUGIN_ROOT: pluginRoot,
-      PLUGIN_DATA: join(pluginRoot, "plugin-data"),
-      ...extraEnv,
+  const child = Bun.spawn(
+    [process.execPath, await adapterIn(pluginRoot), target, "forwarded-arg"],
+    {
+      ...(cwd ? { cwd } : {}),
+      env: {
+        ...process.env,
+        PLUGIN_ROOT: pluginRoot,
+        PLUGIN_DATA: join(pluginRoot, "plugin-data"),
+        ...extraEnv,
+      },
+      stdin: new Blob([rawInput]),
+      stdout: "pipe",
+      stderr: "pipe",
     },
-    stdin: new Blob([rawInput]),
-    stdout: "pipe",
-    stderr: "pipe",
-  });
+  );
   const [exitCode, stdout, stderr] = await Promise.all([
     child.exited,
     new Response(child.stdout).text(),
@@ -267,4 +270,59 @@ describe("Codex hook adapter", () => {
       await rm(repo, { recursive: true, force: true });
     }
   }, 30_000);
+
+  test("a command over 1 MB reaches the target on stdin without failing the spawn", async () => {
+    const pluginRoot = await mkdtemp(join(tmpdir(), "cc-codex-hook-big-"));
+    try {
+      await mkdir(join(pluginRoot, "safe"), { recursive: true });
+      await writeFile(
+        join(pluginRoot, "safe", "target.ts"),
+        [
+          "const raw = await Bun.stdin.text();",
+          "const payload = JSON.parse(raw);",
+          "console.log(JSON.stringify({",
+          "  length: payload.tool_input.command.length,",
+          "  envCommand: process.env.TOOL_INPUT_command === undefined,",
+          "  envToolInput: process.env.TOOL_INPUT === undefined,",
+          "  envPrompt: process.env.PROMPT === undefined,",
+          "  small: process.env.TOOL_INPUT_description,",
+          "}));",
+        ].join("\n"),
+      );
+      const command = "x".repeat(1_100_000);
+      const result = await runAdapter(
+        pluginRoot,
+        "safe/target.ts",
+        JSON.stringify({
+          prompt: command,
+          tool_input: { command, description: "small value" },
+        }),
+      );
+      expect(result.stderr).toBe("");
+      expect(result.exitCode).toBe(0);
+      expect(JSON.parse(result.stdout)).toEqual({
+        length: command.length,
+        envCommand: true,
+        envToolInput: true,
+        envPrompt: true,
+        small: "small value",
+      });
+    } finally {
+      await rm(pluginRoot, { recursive: true, force: true });
+    }
+  }, 30_000);
+
+  test("it starts the target with its own Bun when Bun is not on PATH", async () => {
+    const pluginRoot = await mkdtemp(join(tmpdir(), "cc-codex-hook-nopath-"));
+    try {
+      await mkdir(join(pluginRoot, "safe"), { recursive: true });
+      await writeFile(join(pluginRoot, "safe", "target.ts"), 'console.log("ran");\n');
+      const result = await runAdapter(pluginRoot, "safe/target.ts", "{}", { PATH: "" });
+      expect(result.stderr).toBe("");
+      expect(result.stdout.trim()).toBe("ran");
+      expect(result.exitCode).toBe(0);
+    } finally {
+      await rm(pluginRoot, { recursive: true, force: true });
+    }
+  });
 });
