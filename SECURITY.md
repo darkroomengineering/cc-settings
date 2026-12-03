@@ -819,16 +819,25 @@ rules it holds for; one that names none holds for the push rule:
   `case`. Elsewhere a keyword is an argument: `git -C in (push|x) --force
   origin main` blocks. The line is read with line continuations joined
   (`git \` and a newline, then `(push|x) ...`), with comments and heredoc
-  bodies skipped, so a quote in them hides nothing (`# don't` or a heredoc
+  text skipped, so a quote in them hides nothing (`# don't` or a heredoc
   line `it's`, then `git pu(s)h --force origin main`), and with a quote that
-  never closes read as a character. A `<<` that may be a shift is read both
+  never closes read as a character. A comment inside backticks ends at the
+  closing backtick. In a heredoc whose end marker is unquoted, each `$(...)`
+  and backtick is read as a command, as the shell runs it; a quoted marker
+  (`<<'EOF'`) leaves the body as text. `((` counts as arithmetic only when
+  it closes with `))`; otherwise it is read as nested subshells, as zsh
+  does (`((true) ; git (push|x) --force origin main)` blocks). A `<<` that may be a shift is read both
   ways. A group may sit in a brace list (`git {(push|x),} --force origin
   main`). Quotes and backslashes inside a group are removed before it is
   read, as zsh does, so `git pu('s')h`, `git ('push'|x)` and
   `git (pu\sh|x)` with `--force origin main` block, while a quoted `(` or
-  `|` stays text (`git pu('(s)')h` names a file `pu(s)h`). A group holding a
-  `$` or a backtick asks, and its other alternatives are still read:
-  `git (push|$X) --force origin main` blocks.
+  `|` stays text (`git pu('(s)')h` names a file `pu(s)h`). A `$NAME` inside
+  a group is read like any other variable, and the group's other
+  alternatives are still read: `git (push|$X) --force origin main` blocks.
+  A group that ends its word and holds a `$` or a backtick asks, since it
+  may be a glob qualifier that runs code (`(e:...:)`). Inside `[[ ]]` a
+  group is a pattern, not a filename glob, so it never asks as a qualifier;
+  substitutions inside it are still read.
 - **Git subcommands that are not literal text.** When the word after `git`
   and its options holds a variable or a substitution, the push rule and the
   git hook rule read the command more than once. A variable the hook trusts
