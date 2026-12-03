@@ -266,6 +266,17 @@ export interface ShellSegment {
   scope: number;
   /** Operator following this segment; null at a scope boundary or end of input. */
   joiner: "&&" | "||" | ";" | "&" | "\n" | "|" | null;
+  /** The `( )` or `{ }` group piped into this command, or into the group it
+   *  runs in (`(a; b) | c`, `(a) | { b; c; }`), also past a stage between: the
+   *  segments from index `from` up to, not including, `to` of the same
+   *  ShellScan.segments, substitution bodies included. Unset in the combined
+   *  segments of a scan with `readings`; read each reading. */
+  feed?: SegmentRange;
+}
+
+export interface SegmentRange {
+  from: number;
+  to: number;
 }
 
 export interface ShellScan {
@@ -383,6 +394,10 @@ function read(text: string, shifts: boolean): Shared {
   return shared;
 }
 
+// A `{` or `}` that starts a command is a group's reserved word.
+const BLOCK_OPEN = /^(?:\{(?:\s+|$))+/;
+const BLOCK_CLOSE = /^\}(?:\s|$)/;
+
 function toScan({ segments, scopeParents, unterminated, text }: Shared): ShellScan {
   return { segments, scopeParents, unterminated, text };
 }
@@ -398,7 +413,7 @@ export function scanShell(cmd: string): ShellScan {
   const scope = heredoc.scopeParents.length;
   const extra = shifted.segments
     .filter((s) => !known.has(s.clean))
-    .map((s): ShellSegment => ({ ...s, scope, joiner: "\n" }));
+    .map(({ feed: _feed, ...s }): ShellSegment => ({ ...s, scope, joiner: "\n" }));
   return {
     unterminated: heredoc.unterminated,
     text: heredoc.text,
@@ -714,16 +729,41 @@ function run(text: string, shared: Shared, startScope: number): string {
         subs.push(inner);
       }
     };
+    // Where the segments of the command in progress start; each open `(` and
+    // `{` group, with the group piped into it; the group `)` just closed; and
+    // the group piped into the command being read.
+    let from = shared.segments.length;
+    const groups: Array<{ from: number; feed: SegmentRange | null }> = [];
+    let closed: SegmentRange | null = null;
+    let pending: SegmentRange | null = null;
+    const feedHere = (): SegmentRange | null => pending ?? groups.at(-1)?.feed ?? null;
     const flush = (joiner: ShellSegment["joiner"] = null): void => {
       const clean = cur.trim();
+      let piped: SegmentRange | null = null;
       if (clean) {
+        const feed = feedHere();
         const seg: ShellSegment = { clean, subs, heredocs: [], scope: curScope, joiner };
+        if (feed) seg.feed = feed;
         shared.segments.push(seg);
         for (const h of heredocs) h.owner ??= seg;
+        const open = BLOCK_OPEN.exec(clean)?.[0];
+        if (open) {
+          for (const brace of open) if (brace === "{") groups.push({ from, feed });
+        } else if (BLOCK_CLOSE.test(clean)) {
+          const top = groups.pop();
+          if (top) piped = { from: top.from, to: shared.segments.length };
+        }
+        piped ??= closed ?? feed;
       } else if (joiner !== null) {
         const previous = shared.segments.at(-1);
         if (previous && previous.joiner === null) previous.joiner = joiner;
+        piped = closed;
       }
+      if (clean || joiner !== null) {
+        pending = joiner === "|" ? piped : null;
+        closed = null;
+      }
+      from = shared.segments.length;
       cur = "";
       subs = [];
       if (joiner !== null) expr = 0;
@@ -874,14 +914,18 @@ function run(text: string, shared: Shared, startScope: number): string {
         i++;
       } else if (ch === "(") {
         if ((cmd[next] === "(" || prev === "=") && arith === null) arith = depth;
+        const feed = feedHere();
         flush();
         depth++;
+        groups.push({ from: shared.segments.length, feed });
+        pending = null;
         enterScope();
         i++;
       } else if (ch === ")") {
         flush();
         if (depth > 0) {
           depth--;
+          closed = { from: groups.pop()?.from ?? 0, to: shared.segments.length };
           leaveScope();
           if (arith !== null && depth <= arith) arith = null;
         } else if (nested) {
