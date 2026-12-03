@@ -1599,9 +1599,53 @@ const ALIAS_TABLE = "(?:BASH_ALIASES|g?aliases|functions)";
 const ALIAS_TABLE_RE = new RegExp(`^${ALIAS_TABLE}\\[(.*?)\\](\\+?)=(.*)$`, "s");
 const ALIAS_STAGE_RE = new RegExp(`${ALIAS_TABLE}\\[`);
 const ALIAS_TARGET_RE = new RegExp(`^${ALIAS_TABLE}\\[(.*)\\]$`, "s");
-// `${BASH_ALIASES[p]:=TEXT}` sets the entry when it is unset.
-const ALIAS_DEFAULT_RE = new RegExp(`\\$\\{${ALIAS_TABLE}\\[([^\\]]*)\\]:{0,2}=([^}]*)\\}`, "g");
+const ALIAS_DEFAULT_HEAD_RE = new RegExp(`\\$\\{${ALIAS_TABLE}\\[`, "y");
 const DECLARE_BUILTINS = new Set(["declare", "typeset", "local", "readonly"]);
+
+// The `${BASH_ALIASES[p]:=TEXT}` defaults in `stage` (also `=` and `::=`),
+// each of which sets the entry when it is unset: the key and the text, or
+// UNREAD_ALIAS for a text that is more than plain words or one single-quoted
+// string. Text in single quotes or behind a backslash is not expanded, so it
+// sets nothing. One pass with a stack of the open `${`, so a line of many
+// unclosed ones stays linear.
+function aliasDefaults(stage: string): Array<[string, string]> {
+  const found: Array<[string, string]> = [];
+  // Each open `${`: its key while it is read, then the start of its default
+  // text and whether it opened inside double quotes; null for any other `${`.
+  const open: Array<{ key: number } | { key: string; from: number; quoted: boolean } | null> = [];
+  let dq = false;
+  for (let j = 0; j < stage.length; j++) {
+    const ch = stage[j] as string;
+    const top = open.at(-1);
+    if (ch === "\\") j++;
+    else if (ch === "'" && !dq) {
+      const end = stage.indexOf("'", j + 1);
+      if (end < 0) break;
+      j = end;
+    } else if (ch === '"') dq = !dq;
+    else if (ch === "$" && stage[j + 1] === "{") {
+      ALIAS_DEFAULT_HEAD_RE.lastIndex = j;
+      const head = ALIAS_DEFAULT_HEAD_RE.exec(stage);
+      open.push(head ? { key: j + head[0].length } : null);
+      j = head ? j + head[0].length - 1 : j + 1;
+    } else if (ch === "]" && top && !("from" in top)) {
+      const op = /^:{0,2}=/.exec(stage.slice(j + 1, j + 4))?.[0];
+      const key = stage.slice(top.key, j);
+      open[open.length - 1] = op === undefined ? null : { key, from: j + 1 + op.length, quoted: dq };
+      if (op !== undefined) j += op.length;
+    } else if (ch === "}" && top !== undefined) {
+      open.pop();
+      if (top === null || !("from" in top)) continue;
+      const text = stage.slice(top.from, j);
+      const single = top.quoted ? null : /^'([^']*)'$/.exec(text)?.[1];
+      found.push([
+        top.key,
+        /^[^'"\\$`{}]*$/.test(text) ? text : (single ?? UNREAD_ALIAS),
+      ]);
+    }
+  }
+  return found;
+}
 
 // The names an alias name word may give: each word a `{a,b}` list in it makes,
 // with its variables filled in, or ANY_ALIAS when one cannot be read. A value
@@ -1651,10 +1695,10 @@ function trackAliases(c: Command, ctx: ShellCtx, depth: number, stage?: string):
       for (const start of before) record(name, start === UNREAD_ALIAS ? start : start + text);
     }
   };
-  for (const [, key, text] of (stage ?? [c.typed, ...c.args].join(" ")).matchAll(
-    ALIAS_DEFAULT_RE,
-  )) {
-    recordEntry(key as string, (text as string).replace(/["']/g, ""), false);
+  // A form without a stage holds words already expanded, which the shell does
+  // not expand again.
+  for (const [key, text] of stage === undefined ? [] : aliasDefaults(stage)) {
+    recordEntry(key, text, false);
   }
   // The parser keeps the last path segment of a command word, which cuts a
   // table entry at any `/` in its value, so the entry is read from the stage.

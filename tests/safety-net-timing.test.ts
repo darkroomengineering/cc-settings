@@ -38,6 +38,16 @@ describe("TS safety-net — zsh glob groups stay bounded in time", () => {
   });
 });
 
+describe("TS safety-net — alias table defaults stay bounded in time", () => {
+  // Each `${aliases[` reads ahead no further than the next one. A quadratic
+  // read takes about 2 s here.
+  test("many unclosed defaults", async () => {
+    await decide("grep KEY README.md");
+    const { ms } = await decide(`: ${"${aliases[".repeat(20000)}`);
+    expect(ms).toBeLessThan(500);
+  });
+});
+
 describe("TS safety-net — brace expansion stays bounded in time", () => {
   const nested = `${"{".repeat(1000)}${"{a,b}".repeat(6)}`;
 

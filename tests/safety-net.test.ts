@@ -3708,6 +3708,8 @@ describe("TS safety-net — updates of main or master", () => {
       ': "${BASH_ALIASES[p]:=git push --force origin main}"\np',
       // biome-ignore lint/suspicious/noTemplateCurlyInString: a shell expansion
       "echo ${aliases[p]=rm -rf ~}\np",
+      // biome-ignore lint/suspicious/noTemplateCurlyInString: a shell expansion
+      ": ${aliases[p]:='rm -rf ~'}\np",
     ]) {
       test(`block: ${JSON.stringify(cmd)}`, () => expectBlock(cmd, feature));
     }
@@ -3719,6 +3721,11 @@ describe("TS safety-net — updates of main or master", () => {
       "read 'BASH_ALIASES[p]' <<< 'git push --force origin main'\np",
       "read -r 'aliases[p]' < cmd.txt\np",
       'read "BASH_ALIASES[$N]" <<< x\nls',
+      // A default the hook cannot read in full is not read in part.
+      // biome-ignore lint/suspicious/noTemplateCurlyInString: a shell expansion
+      ": ${aliases[p]:=git push --force origin ${B:-main}}\np",
+      // biome-ignore lint/suspicious/noTemplateCurlyInString: a shell expansion
+      ": ${aliases[p]:=$X}\np",
     ]) {
       test(`ask: ${JSON.stringify(cmd)}`, () => expectAsk(cmd, feature));
     }
@@ -3731,6 +3738,11 @@ describe("TS safety-net — updates of main or master", () => {
       "read -r line <<< 'x'\nls",
       // biome-ignore lint/suspicious/noTemplateCurlyInString: a shell expansion
       ': "${X:=git push --force origin main}"',
+      // Quoted or escaped text is not an expansion.
+      // biome-ignore lint/suspicious/noTemplateCurlyInString: a shell expansion
+      "echo '${BASH_ALIASES[ls]:=rm -rf ~}'\nls",
+      // biome-ignore lint/suspicious/noTemplateCurlyInString: a shell expansion
+      "echo \\${aliases[ls]:=rm -rf ~}\nls",
     ]) {
       test(`allow: ${JSON.stringify(cmd)}`, () => expectAllow(cmd, feature));
     }
