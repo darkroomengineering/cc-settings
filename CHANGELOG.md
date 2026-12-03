@@ -6,6 +6,7 @@ All notable changes to cc-settings are documented here.
 
 ## [Unreleased]
 
+- The safety net blocks a command hidden in a `$((` that never closes with `))`, such as `echo $((x) ; git stash clear)`. The hook read every `$((` as arithmetic and skipped it, but bash and zsh run that line as a command substitution holding a subshell, so `git stash clear`, `git checkout -- .` and `git reset --merge` ran unchecked. Real arithmetic such as `$(( (1+2) * 3 ))` still passes (OSS-308).
 - Two statuslines can no longer both start a PR refresh when they find the same stale claim. A takeover moved the old claim aside and put it back if it had grabbed a fresh one, and a third process could create a claim in that gap, so two refreshers ran; it failed the Windows test run after the last merge. A claim is now one exclusive create of the next numbered file (`<key>.claim`, `<key>.claim.1`, ...), so exactly one process wins every interleaving, and the refresher backdates its claim instead of deleting it so a number is never reused. A refresher killed mid-run still blocks that directory for 30 seconds (OSS-312).
 
 ## [16.9.0] — 2026-12-03
