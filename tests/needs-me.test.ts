@@ -292,9 +292,9 @@ describe("PR count cache", () => {
       home,
       `const won = await Promise.all(Array.from({ length: 10 }, () => m.claimPrRefresh("/repo/x")));
        const again = await m.claimPrRefresh("/repo/x");
-       await m.releasePrRefresh("/repo/x");
+       await m.releasePrRefresh("/repo/x", won.find((g) => g !== null));
        const afterRelease = await m.claimPrRefresh("/repo/x");
-       console.log(JSON.stringify({ won: won.filter(Boolean).length, again, afterRelease }));`,
+       console.log(JSON.stringify({ won: won.filter((g) => g !== null).length, again: again !== null, afterRelease: afterRelease !== null }));`,
     );
     expect(JSON.parse(out)).toEqual({ won: 1, again: false, afterRelease: true });
   });
@@ -311,9 +311,22 @@ describe("PR count cache", () => {
        const old = new Date(Date.now() - m.PR_CLAIM_STALE_MS - 1000);
        await utimes(claim, old, old);
        const won = await Promise.all(Array.from({ length: 10 }, () => m.claimPrRefresh("/repo/y")));
-       console.log(won.filter(Boolean).length);`,
+       console.log(won.filter((g) => g !== null).length);`,
     );
     expect(out).toBe("1");
+  });
+
+  test("a refresher that outlived its claim leaves the successor's claim held", async () => {
+    const home = await tempDir("needs-me-late-release");
+    const out = await inHome(
+      home,
+      `const late = await m.claimPrRefresh("/repo/z");
+       const successor = await m.claimPrRefresh("/repo/z", Date.now() + m.PR_CLAIM_STALE_MS + 1000);
+       await m.releasePrRefresh("/repo/z", late);
+       const third = await m.claimPrRefresh("/repo/z");
+       console.log(JSON.stringify({ late, successor, third }));`,
+    );
+    expect(JSON.parse(out)).toEqual({ late: 0, successor: 1, third: null });
   });
 
   // Every interleaving of two more claimants with one claimant's filesystem
@@ -356,7 +369,7 @@ describe("PR count cache", () => {
         const old = new Date(Date.now() - m.PR_CLAIM_STALE_MS - 1000);
         await real.utimes(claim, old, old);
         const results = [];
-        const intrude = () => m.claimPrRefresh(cwd).then((won) => results.push(won));
+        const intrude = () => m.claimPrRefresh(cwd).then((won) => results.push(won !== null));
         schedule = { [a]: [...(schedule[a] ?? []), intrude] };
         schedule[b] = [...(schedule[b] ?? []), intrude];
         for (const run of schedule[0] ?? []) await run();
@@ -365,7 +378,7 @@ describe("PR count cache", () => {
         const won = await m.claimPrRefresh(cwd);
         watching = false;
         schedule = {};
-        results.push(won, await m.claimPrRefresh(cwd));
+        results.push(won !== null, (await m.claimPrRefresh(cwd)) !== null);
         return results;
       }
 
@@ -662,8 +675,8 @@ describe.skipIf(process.platform === "win32")("needs-me CLI", () => {
       home,
       `console.log(await m.claimPrRefresh(${JSON.stringify(cwd)}));`,
     );
-    expect(claimed).toBe("true");
-    const { exit } = await spawnCapture(["bun", SCRIPT, "--refresh-prs", cwd], {
+    expect(claimed).toBe("0");
+    const { exit } = await spawnCapture(["bun", SCRIPT, "--refresh-prs", cwd, claimed], {
       cwd,
       env: {
         HOME: home,
@@ -680,7 +693,7 @@ describe.skipIf(process.platform === "win32")("needs-me CLI", () => {
     expect(entry).toMatchObject({ cwd, open: 2 });
     const reclaimed = await inHome(
       home,
-      `console.log(await m.claimPrRefresh(${JSON.stringify(cwd)}));`,
+      `console.log((await m.claimPrRefresh(${JSON.stringify(cwd)})) !== null);`,
     );
     expect(reclaimed).toBe("true");
   });

@@ -323,7 +323,7 @@ export async function writePrCount(cwd: string, open: number | null, now = Date.
 /** Generations of this key's claim files in `dir`, ascending. */
 async function claimGenerations(dir: string, key: string): Promise<number[]> {
   const prefix = `${key}.claim`;
-  const names = await readdir(dir).catch(() => [] as string[]);
+  const names = await readdir(dir);
   const gens: number[] = [];
   for (const name of names) {
     const suffix = name.startsWith(prefix) ? name.slice(prefix.length) : null;
@@ -338,40 +338,47 @@ async function claimGenerations(dir: string, key: string): Promise<number[]> {
  *  the same claim stale, or none exists, only the first create succeeds and
  *  the rest see EEXIST. A generation's name is never reused (release keeps the
  *  newest file, backdated), so a caller that judged an older claim stale
- *  cannot create over a newer one. */
-export async function claimPrRefresh(cwd: string, now = Date.now()): Promise<boolean> {
+ *  cannot create over a newer one. Returns the generation won, or null. */
+export async function claimPrRefresh(cwd: string, now = Date.now()): Promise<number | null> {
   const dir = prClaimDir();
   const key = prCacheKey(cwd);
-  await mkdir(dir, { recursive: true });
   try {
+    await mkdir(dir, { recursive: true });
     const newest = (await claimGenerations(dir, key)).at(-1);
     if (newest !== undefined) {
       const held = await stat(prClaimPath(dir, key, newest));
-      if (now - held.mtimeMs <= PR_CLAIM_STALE_MS) return false;
+      if (now - held.mtimeMs <= PR_CLAIM_STALE_MS) return null;
     }
-    await (await open(prClaimPath(dir, key, (newest ?? -1) + 1), "wx")).close();
-    return true;
+    const generation = (newest ?? -1) + 1;
+    await (await open(prClaimPath(dir, key, generation), "wx")).close();
+    return generation;
   } catch {
-    return false;
+    return null;
   }
 }
 
-/** Backdate the newest claim so the next claimant takes the following
- *  generation, and delete the older ones. The newest file stays until the
- *  weekly prune: deleting it would let its name be created again. */
-export async function releasePrRefresh(cwd: string): Promise<void> {
+/** Backdate the claim this refresher won and delete the generations before
+ *  it. Only its own generation: a refresher that outlived its claim must not
+ *  expire a successor's. The backdated file stays until the weekly prune:
+ *  deleting it would let its name be created again. */
+export async function releasePrRefresh(cwd: string, generation: number): Promise<void> {
   const dir = prClaimDir();
   const key = prCacheKey(cwd);
-  const gens = await claimGenerations(dir, key);
-  const newest = gens.pop();
-  if (newest === undefined) return;
   const stale = new Date(Date.now() - PR_CLAIM_STALE_MS - 1);
-  await utimes(prClaimPath(dir, key, newest), stale, stale).catch(() => {});
-  await Promise.all(gens.map((gen) => unlink(prClaimPath(dir, key, gen)).catch(() => {})));
+  await utimes(prClaimPath(dir, key, generation), stale, stale).catch(() => {});
+  const older = (await claimGenerations(dir, key).catch(() => [])).filter(
+    (gen) => gen < generation,
+  );
+  await Promise.all(older.map((gen) => unlink(prClaimPath(dir, key, gen)).catch(() => {})));
 }
 
 /** Delete entries and claims nobody has touched in a week. Runs in the
- *  background refresher, never on the statusline's path. */
+ *  background refresher, never on the statusline's path.
+ *  SHORTCUT: pruning a key's newest claim lets generation 0 be created again,
+ *  so a claimant that read that claim just before the prune and one that reads
+ *  the emptied directory can both win. ceiling: needs a directory idle for a
+ *  week and two claims racing the prune; costs one extra `gh` call. upgrade:
+ *  keep each key's newest claim if duplicate refreshes ever show up. */
 export async function prunePrCache(now = Date.now()): Promise<void> {
   const dir = join(claudePath("tmp"), PR_CACHE_DIR);
   const names = await readdir(dir).catch(() => [] as string[]);
@@ -386,15 +393,16 @@ export async function prunePrCache(now = Date.now()): Promise<void> {
 
 const NEEDS_ME_SCRIPT = join(import.meta.dir, "..", "scripts", "needs-me.ts");
 
-function startRefresher(cwd: string): void {
+function startRefresher(cwd: string, generation: number): void {
   const [bin = "bun", ...args] = hookBunArgv();
-  const child = spawn(bin, [...args, NEEDS_ME_SCRIPT, "--refresh-prs", cwd], {
+  const argv = [...args, NEEDS_ME_SCRIPT, "--refresh-prs", cwd, String(generation)];
+  const child = spawn(bin, argv, {
     cwd,
     detached: true,
     stdio: "ignore",
     windowsHide: true,
   });
-  child.on("error", () => void releasePrRefresh(cwd));
+  child.on("error", () => void releasePrRefresh(cwd, generation));
   child.unref();
 }
 
@@ -405,11 +413,12 @@ export async function cachedPrCount(cwd: string, now = Date.now()): Promise<numb
   const entry = await readPrCacheEntry(cwd);
   if (!entry || now - entry.at > PR_CACHE_TTL_MS) {
     try {
-      if (await claimPrRefresh(cwd, now)) {
+      const generation = await claimPrRefresh(cwd, now);
+      if (generation !== null) {
         try {
-          startRefresher(cwd);
+          startRefresher(cwd, generation);
         } catch {
-          await releasePrRefresh(cwd);
+          await releasePrRefresh(cwd, generation);
         }
       }
     } catch {
