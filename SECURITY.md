@@ -544,8 +544,10 @@ safety-net uses. The permission prompt and the deny-list remain the boundary.
 - Interpreter one-liners that read secrets (`python3 -c`, `node -e`,
   `bun -e`), `grep -r` over a directory that holds a secret file, and paths
   built at runtime, including globs in the command word (`dotenv? get K`).
-- Brace expansion and a variable passed as an argument that build a home
-  secret path (`cat ~/.{ssh,x}/id_rsa`, `f=~/.ssh/id_rsa; cat "$f"`), and a
+- Brace expansion, `xargs` input the hook does not read as words, and a
+  variable passed as an argument that build a home secret path
+  (`cat ~/.{ssh,x}/id_rsa`, `printf '%s' ~/.ssh/id_rsa | xargs cat`,
+  `echo ~/.ssh/id_rsa | xargs -I{} cat {}`, `f=~/.ssh/id_rsa; cat "$f"`), and a
   `.env` name that a `{a..b}` sequence spells (`cat .e{n..n}v`). A `.env` word
   next to a reader blocks when it is typed, held in a variable, piped to
   `xargs`, or made by a `{a,b}` list (`cat {.en,}v`, `grep .{KEY,/.env}`,
@@ -909,10 +911,12 @@ a nameref or sources a file (either can set `IFS`), a command word
   text holds a quote, a backslash escape or a `printf` format, when `xargs`
   is told to split or place its input another way (`-0`, `-d`, `-I`, `-J`,
   `-a`, `-E` and their long forms), or when the input is a file or another
-  command's output. Unknown words make a push ask, and every rule asks when
-  they follow `rm`, a `git` without its subcommand, or a git subcommand some
-  rule reads (`cat f | xargs git` and `find . | xargs rm` ask;
-  `cat f | xargs git add` passes).
+  command's output. Unknown words, or a variable or substitution the `echo`
+  prints, make a push ask, and every rule asks when they follow `rm`, a `git`
+  without its subcommand, or a git subcommand some rule reads
+  (`cat f | xargs git`, `echo $FILES | xargs rm` and `find . | xargs rm` ask;
+  `cat f | xargs git add` passes). Words piped to a bare `xargs` or to
+  `xargs echo` or `xargs printf` are printed, not run.
 - **find.** Every rule reads the command each `-exec`, `-execdir`, `-ok` and
   `-okdir` runs, up to its `;` or `{} +`, as a command of its own
   (`find . -exec git "stash" clear \;` blocks). The `dir` forms run in the
