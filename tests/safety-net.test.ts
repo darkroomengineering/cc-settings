@@ -803,6 +803,22 @@ describe("TS safety-net — commands a wrapper, find or xargs runs", () => {
     "echo 'stash clear' | xargs git",
     "echo -rf ~ | xargs rm",
     "echo --no-verify -m x | xargs git commit",
+    // xargs reads a here-string or heredoc on it, not the pipe.
+    "echo stash list | xargs git <<< 'stash clear'",
+    "echo stash list | xargs git <<'EOF'\nstash clear\nEOF",
+    // Each batch `-n` or `-L` makes is a command of its own.
+    "echo list stash clear | xargs -n 1 git stash",
+    "echo log x stash clear | xargs -n 2 git",
+    "printf 'log\\nstash clear' | xargs -L 1 git",
+    "echo list clear | xargs --max-args=1 git stash",
+    "echo list clear | xargs --max-args 1 git stash",
+    "echo list clear | xargs -tn1 git stash",
+    // A word equal to an action may be a test's value (`-name -exec`).
+    'find . -name -exec -exec git "stash" clear \\;',
+    "find . -name -exec -exec git commit --no-verify -m x \\;",
+    // A value-taking short option ends a group of them.
+    "watch -bn 2 git commit --no-verify -m x",
+    "watch -dn 1 cat ~/.ssh/id_rsa",
     "echo ~/.ssh/id_rsa | xargs cat",
   ]) {
     test(`block: ${cmd}`, () => expectBlock(cmd));
@@ -820,6 +836,8 @@ describe("TS safety-net — commands a wrapper, find or xargs runs", () => {
     "echo $X | xargs git",
     "echo $(cat f) | xargs git",
     "echo $FILES | xargs rm",
+    "echo stash list | xargs git < f",
+    "echo list clear | xargs -n $N git stash",
   ]) {
     test(`ask: ${cmd}`, () => expectAsk(cmd));
   }
@@ -848,6 +866,11 @@ describe("TS safety-net — commands a wrapper, find or xargs runs", () => {
     'echo "git stash clear" | xargs',
     'echo "rm -rf ~" | xargs echo',
     "printf 'stash clear' | xargs printf",
+    "echo x | xargs git <<< 'stash list'",
+    "echo stash clear | xargs -n 1 git",
+    "watch -bn 2 git status",
+    "find . -exec printf 'a|pkill' {} +",
+    "find . -exec printf 'a|pkill|x' {} +",
   ]) {
     test(`allow: ${cmd}`, () => expectAllow(cmd));
   }
@@ -2500,6 +2523,28 @@ describe("TS safety-net — updates of main or master", () => {
       `gh api -X DELETE ${API}/git/refs/heads/main`,
     ]) {
       test(`allow: ${cmd}`, () => expectAllow(cmd));
+    }
+  });
+
+  // A command a wrapper, find or xargs runs, run where `env -C` or `sudo -D` moves it.
+  describe("a command run by another, in the directory a wrapper moves to", () => {
+    const feature = repo("fix/x");
+    const onMain = repo("main");
+    for (const cmd of [
+      `env -C ${onMain} git push`,
+      `env -C ${onMain} watch git push`,
+      `sudo -D ${onMain} watch git push`,
+      `env -C ${onMain} sh -c 'git push'`,
+      `env -C ${onMain} script -c 'git push'`,
+      `env -C ${onMain} flock /tmp/l -c 'git push'`,
+      `env -C ${onMain} find . -maxdepth 0 -exec git push \\;`,
+      `echo push | env -C ${onMain} xargs git`,
+      "env -C $D watch git push",
+    ]) {
+      test(`ask: ${cmd}`, () => expectAsk(cmd, feature));
+    }
+    for (const cmd of [`env -C ${feature} watch git push`, "watch git push"]) {
+      test(`allow: ${cmd}`, () => expectAllow(cmd, feature));
     }
   });
 
