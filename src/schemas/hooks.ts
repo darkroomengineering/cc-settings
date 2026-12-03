@@ -24,6 +24,7 @@ export const HookEvent = z.enum([
   "Notification",
   "Stop",
   "StopFailure",
+  "Interrupt", // 2.1.335 — fires when a turn is interrupted; says whether a person, another session or the system stopped it
   "SessionEnd",
   // Subagent + task
   "SubagentStart",
