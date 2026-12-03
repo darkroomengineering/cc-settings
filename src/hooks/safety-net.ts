@@ -3935,12 +3935,25 @@ function heredocDownloads(c: Command, seg: ShellSegment): boolean {
   });
 }
 
+// Whether a segment of a scan runs `curl` or `wget` as a command of its own. A
+// segment that opens a `{ }` group starts with the `{` words.
+function downloadSegment(s: ShellSegment): boolean {
+  return splitPipes(s.clean.replace(/^(?:\{\s+)+/, "")).some((stage) =>
+    DOWNLOADERS.has(parseCommand(stage).word),
+  );
+}
+
 // A shell, `source`, `.` or `eval` that runs what `curl` or `wget` fetched, with
 // no chance to read it first: the download is piped to a shell's stdin, or is
 // the script operand, a `-c` string or `eval`'s text (`bash <(curl ...)`,
 // `sh -c "$(curl ...)"`). A substitution placeholder carries no index, so any
 // download in the segment's substitutions counts for a word that holds one.
-function checkDownloadedScripts(c: Command, earlier: Command[], seg: ShellSegment): void {
+function checkDownloadedScripts(
+  c: Command,
+  earlier: Command[],
+  seg: ShellSegment,
+  fed: boolean,
+): void {
   const fromDownload = (text: string): boolean =>
     text.includes(SUBSTITUTION) && seg.subs.some(downloadsIn);
   const processDownload = (text: string | undefined): boolean => {
@@ -3963,6 +3976,7 @@ function checkDownloadedScripts(c: Command, earlier: Command[], seg: ShellSegmen
         (operands.stdin &&
           (c.hereStrings.some(fromDownload) ||
             heredocDownloads(c, seg) ||
+            fed ||
             earlier.some((stage) => DOWNLOADERS.has(stage.word) || stage.args.some(fromDownload))));
     }
   }
@@ -4163,6 +4177,7 @@ function analyzeSegment(
   depth: number,
   chained: boolean,
   plainCdPrefix: boolean,
+  fed: boolean,
 ): void {
   const text = seg.clean;
   const stages = splitPipes(text).map(parseCommand);
@@ -4218,7 +4233,7 @@ function analyzeSegment(
           chained && c.chdirs.length > 0 ? [null] : rmDirs,
         );
       if (c.word === "git") checkGitWords(c, ctx, text, seg.clean);
-      checkDownloadedScripts(c, stages.slice(0, i), seg);
+      checkDownloadedScripts(c, stages.slice(0, i), seg, fed);
       for (const at of dirs) {
         checkSecretReaders(c, at, text);
         checkGhWrites(c, at, text);
@@ -4288,7 +4303,21 @@ function analyzeReading(cmd: string, scan: ShellScan, depth: number, inherited: 
   const pipelines = new Map<number, ShellSegment>();
   const chained = scan.segments.length > 1;
   let plainCdPrefix = !base.unterminated;
-  for (const scanned of scan.segments) {
+  // The scopes whose pipeline reads the output of a group that runs a
+  // download (`(curl ...) | bash`). `downloads[k]` counts the download
+  // segments before segment `k`, so a group's range costs two reads.
+  const fed = new Set<number>();
+  let downloads: number[] | null = null;
+  const groupDownloads = ({ from, to }: { from: number; to: number }): boolean => {
+    if (downloads === null) {
+      downloads = [0];
+      for (const s of scan.segments) downloads.push((downloads.at(-1) ?? 0) + +downloadSegment(s));
+    }
+    return (downloads[to] ?? 0) > (downloads[from] ?? 0);
+  };
+  for (const [at, scanned] of scan.segments.entries()) {
+    const next = scan.segments[at + 1];
+    if (scanned.group && next && groupDownloads(scanned.group)) fed.add(next.scope);
     const first = pipelines.get(scanned.scope);
     const seg = first
       ? {
@@ -4308,7 +4337,8 @@ function analyzeReading(cmd: string, scan: ShellScan, depth: number, inherited: 
     }
     pipelines.delete(seg.scope);
     const ctx = ctxOf(seg.scope);
-    analyzeSegment(seg, ctx, depth, chained, plainCdPrefix);
+    analyzeSegment(seg, ctx, depth, chained, plainCdPrefix, fed.has(seg.scope));
+    fed.delete(seg.scope);
     // The parser strips wrappers and quotes, which can hide a non-cd command.
     plainCdPrefix &&=
       seg.joiner !== "&" &&
@@ -4320,7 +4350,7 @@ function analyzeReading(cmd: string, scan: ShellScan, depth: number, inherited: 
   }
   for (const seg of pipelines.values()) {
     const ctx = ctxOf(seg.scope);
-    analyzeSegment(seg, ctx, depth, chained, false);
+    analyzeSegment(seg, ctx, depth, chained, false, fed.has(seg.scope));
     endCommand(ctx, null);
     invalidateCheckoutBranches(ctx);
   }
