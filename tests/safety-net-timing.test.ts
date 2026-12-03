@@ -52,9 +52,10 @@ const TEST_TIMEOUT_MS = 30_000;
 type Sizes = readonly [small: number, large: number];
 
 interface Scaling {
-  decision: Decision;
+  decisions: readonly [small: Decision, large: Decision];
   small: number;
   large: number;
+  slowest: number;
   ratio: number;
 }
 
@@ -63,18 +64,20 @@ async function scaling(build: (n: number) => string, sizes: Sizes): Promise<Scal
   await decide("grep KEY README.md");
   let small = Number.POSITIVE_INFINITY;
   let large = Number.POSITIVE_INFINITY;
+  let slowest = 0;
   let spent = 0;
-  let decision: Decision = "allow";
+  let decisions: Scaling["decisions"] = ["allow", "allow"];
   for (let run = 0; run < MAX_RUNS && (run < MIN_RUNS || spent < SAMPLE_BUDGET_MS); run++) {
     const first = await decide(smallCmd);
     const second = await decide(largeCmd);
     small = Math.min(small, first.ms);
     large = Math.min(large, second.ms);
     spent += first.ms + second.ms;
-    decision = second.decision;
-    if (second.ms > HANG_MS) break;
+    slowest = Math.max(slowest, first.ms, second.ms);
+    decisions = [first.decision, second.decision];
+    if (slowest > HANG_MS) break;
   }
-  return { decision, small, large, ratio: large / Math.max(small, FLOOR_MS) };
+  return { decisions, small, large, slowest, ratio: large / Math.max(small, FLOOR_MS) };
 }
 
 // Linear work grows with the size factor and quadratic work with its square. The
@@ -84,7 +87,9 @@ async function scaling(build: (n: number) => string, sizes: Sizes): Promise<Scal
 function expectNearLinear(result: Scaling, sizes: Sizes, limit = (sizes[1] / sizes[0]) ** 1.5) {
   const reading = `${result.small.toFixed(2)} ms -> ${result.large.toFixed(2)} ms, ${result.ratio.toFixed(1)}x, limit ${limit.toFixed(1)}x`;
   expect(result.ratio, reading).toBeLessThan(limit);
-  expect(result.large, reading).toBeLessThan(HANG_MS);
+  // The slowest single run, not the fastest: one hung run is a failure even when
+  // the others were quick.
+  expect(result.slowest, reading).toBeLessThan(HANG_MS);
 }
 
 describe("TS safety-net — zsh glob groups stay bounded in time", () => {
@@ -115,19 +120,15 @@ describe("TS safety-net — alias table defaults stay bounded in time", () => {
 });
 
 describe("TS safety-net — brace expansion stays bounded in time", () => {
-  // braceExpand gives up on a word with more than 64 `{` instead of reading
-  // ahead from each. Sizes sit above that count and below the 2000-character
-  // word limit, so the scan under test is the one that runs.
   const nested = (n: number) => `${"{".repeat(n)}${"{a,b}".repeat(6)}`;
-  const braces: Sizes = [250, 1000];
 
+  // braceExpand serves the push rule and the command word. It gives up on a word
+  // longer than 2000 characters or with more than 64 `{` instead of reading ahead
+  // from each `{`, which is quadratic, and the hook then asks. The `ask` below
+  // shows the timed run reached that give-up. Sizes are far past both limits: a
+  // word that long takes seconds without them.
+  const expanded: Sizes = [4000, 16000];
   for (const [name, build] of [
-    ["one word of unclosed braces", (n: number) => `grep KEY ${nested(n)}`],
-    [
-      "twenty words of unclosed braces",
-      (n: number) => `grep KEY ${Array(20).fill(nested(n)).join(" ")}`,
-    ],
-    // braceExpand serves the push rule and the command word.
     ["unclosed braces in a push", (n: number) => `git push origin ${nested(n)}`],
     ["unclosed braces behind a nested git push", (n: number) => `ls git push origin ${nested(n)}`],
     ["unclosed braces in the command word", (n: number) => `${nested(n)} x`],
@@ -135,23 +136,46 @@ describe("TS safety-net — brace expansion stays bounded in time", () => {
     test(
       name,
       async () => {
-        const result = await scaling(build, braces);
-        expect(["block", "ask"]).toContain(result.decision);
-        expectNearLinear(result, braces);
+        const result = await scaling(build, expanded);
+        expectNearLinear(result, expanded);
+        expect(result.decisions).toEqual(["ask", "ask"]);
       },
       TEST_TIMEOUT_MS,
     );
   }
 
-  // A list that makes too many words stops at 64 words. Uncapped, each extra
+  // The scan's own brace reader blocks a word with more than 128 bare `{`, before
+  // anything else reads it. Sizes stay under that count, so the `allow` below
+  // shows the timed run read every brace.
+  const scanned: Array<[string, (n: number) => string, Sizes]> = [
+    ["one word of unclosed braces", (n) => `grep KEY ${nested(n)}`, [30, 120]],
+    [
+      "twenty words of unclosed braces",
+      (n) => `grep KEY ${Array(20).fill(nested(n)).join(" ")}`,
+      [20, 80],
+    ],
+  ];
+  for (const [name, build, sizes] of scanned) {
+    test(
+      name,
+      async () => {
+        const result = await scaling(build, sizes);
+        expectNearLinear(result, sizes);
+        expect(result.decisions).toEqual(["allow", "allow"]);
+      },
+      TEST_TIMEOUT_MS,
+    );
+  }
+
+  // The scan stops a list that makes more than 1024 words. Uncapped, each extra
   // `{a,b}` doubles the work: 16 of them cost 16 times as much as 12.
   test(
     "a list that makes too many words",
     async () => {
       const groups: Sizes = [12, 16];
       const result = await scaling((n) => `cat ${"{a,b}".repeat(n)}`, groups);
-      expect(["block", "ask"]).toContain(result.decision);
       expectNearLinear(result, groups, 8);
+      expect(result.decisions).toEqual(["block", "block"]);
     },
     TEST_TIMEOUT_MS,
   );
@@ -166,8 +190,8 @@ describe("TS safety-net — line continuations stay bounded in time", () => {
     async () => {
       const sizes: Sizes = [32000, 128000];
       const result = await scaling((n) => `${"a \\\n".repeat(n)}x\ngit stash clear`, sizes);
-      expect(result.decision).toBe("block");
       expectNearLinear(result, sizes);
+      expect(result.decisions).toEqual(["block", "block"]);
     },
     TEST_TIMEOUT_MS,
   );
@@ -183,8 +207,8 @@ describe("TS safety-net — operators inside ${...} stay bounded in time", () =>
     async () => {
       const sizes: Sizes = [43000, 172000];
       const result = await scaling((n) => `echo \${x:-${"a;|".repeat(n)}}`, sizes);
-      expect(result.decision).toBe("allow");
       expectNearLinear(result, sizes);
+      expect(result.decisions).toEqual(["allow", "allow"]);
     },
     TEST_TIMEOUT_MS,
   );
