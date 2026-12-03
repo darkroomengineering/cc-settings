@@ -188,8 +188,8 @@ At install, `permissions.dropAsk` and `permissions.dropDeny` remove only exact
 shipped rule strings after the union with personal rules. Personal-only rules
 are preserved. Setup reports the number dropped, and the installed permission
 checker reads the resulting rules directly. Non-droppable rules cover
-home/root removal and curl-to-shell deny rules, plus any rule mentioning a
-settings or secret path, regardless of tool. Requests
+home/root removal rules, plus any rule mentioning a settings or secret path,
+regardless of tool. Requests
 to drop these rules produce a warning and leave them in place.
 
 The Edit ask rules (Edit also governs Write) for
@@ -536,6 +536,16 @@ them would need a full shell interpreter rather than the best-effort scan
 safety-net uses. The permission prompt and the deny-list remain the boundary.
 
 - gh aliases, and the destination of `gh issue transfer`.
+- Downloads run without a read. safety-net blocks `curl` or `wget` output
+  piped into a shell (`curl ... | bash`, `| sudo bash -s --`, `| sh -`) and a
+  shell, `source`, `.` or `eval` that runs a `curl` or `wget` substitution
+  (`bash <(curl ...)`, `sh -c "$(curl ...)"`, `eval "$(curl ...)"`). A deny
+  rule cannot do this: Claude Code splits a pipeline before it matches rules,
+  so a rule holding `|` never fires. Left open: a download held in a variable
+  (`u=$(curl ...); bash -c "$u"`), one run by an interpreter (`curl ... |
+  python3`), a download saved to a file and run in a later command, and a
+  download in a group or subshell that feeds the pipe (`{ curl ...; } | bash`,
+  `(curl ...) | bash`), because the scan reads each group as its own pipeline.
 - `git rebase`, `git am` and `git pull` with `--no-verify`.
 - `declare -x HUSKY=0`, and a command word held in a variable that is not set
   on the command line (`$TOOL pr create ...`).
