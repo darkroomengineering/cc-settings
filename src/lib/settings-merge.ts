@@ -58,14 +58,12 @@ export interface MergeOptions {
    *  in contexts with no source tree to check against (e.g. a strategy called
    *  directly in a unit test), which fails open and skips that prune. */
   sourceDir?: string;
-  /** The PREVIOUS install's team contribution (`team_settings` in
-   *  ~/.claude/.cc-settings-baseline.json), never the merged snapshot. Enables
-   *  three-way decisions: a live value that still equals what that install
-   *  team supplied matches cc-settings' own old default, so a retired
-   *  env key is pruned and a changed default is updated instead of the
-   *  user-wins rule freezing it forever. A value the user changed since
-   *  always wins, exactly as before. Undefined (pre-baseline install, or a
-   *  unit test) fails open: registry-only prune, plain user-wins. */
+  /** Compare the live settings and incoming defaults against the last install's
+   *  team contribution (`team_settings`). A two-way comparison cannot tell a
+   *  stale default from a personal edit. The merged restoration snapshot includes
+   *  personal values, so using it here could overwrite or delete them. Missing
+   *  provenance is normal for legacy installs and restored backups, so explicit
+   *  migrations and the user-wins conflict policy must work without it. */
   baselineSettings?: Record<string, unknown>;
 }
 
@@ -326,11 +324,8 @@ export async function unionPermissionArray(
   return { merged, added: userExtras.length, declined, pruned };
 }
 
-// Prompt for a scalar conflict: user has X, team has Y, values differ.
-/** Navigate a dotted path ("attribution.sessionUrl") into the previous team's
- *  contribution. Returns undefined when there is no provenance or the path is
- *  absent — callers treat that as "no three-way evidence" and fall back to
- *  plain user-wins. */
+/** An absent path supplies no ownership evidence. Callers keep the
+ *  user-wins conflict policy for that path. */
 export function baselineValueAt(opts: MergeOptions, path: string): unknown {
   let cursor: unknown = opts.baselineSettings;
   for (const segment of path.split(".")) {
@@ -340,14 +335,16 @@ export function baselineValueAt(opts: MergeOptions, path: string): unknown {
   return cursor;
 }
 
-/** True when the user's live value is byte-for-byte what the previous install
- *  team supplied at this path — cc-settings' own old default, safe to update to
- *  the new team value without overriding a user choice. */
+/** A live value equal to the recorded team default can take an incoming default
+ *  without a prompt. A personal value identical to that default is
+ *  indistinguishable from it. */
 export function userMatchesBaseline(opts: MergeOptions, path: string, userVal: unknown): boolean {
   const baseline = baselineValueAt(opts, path);
   return baseline !== undefined && Bun.deepEquals(userVal, baseline, true);
 }
 
+// Call after strategy-specific default updates. Keep the live value by default
+// and let the user opt in to the incoming value in interactive mode.
 export async function resolveScalarConflict(
   key: string,
   teamVal: unknown,
@@ -479,8 +476,8 @@ function retiredDenyRules(opts: MergeOptions): ReadonlySet<string> {
   return new Set(shipped.filter((rule) => RETIRED_PERMISSION_RULES.has(rule)));
 }
 
-// permissions: deep object with array unions (allow/deny/ask/additionalDirectories)
-// + scalar fields (defaultMode/autoMode). Deny unions never prompt; personal drops follow.
+// Include shipped deny rules even if the live file omits them. Personal drops
+// apply after the union and can remove only eligible rules.
 export const permissionsStrategy: Strategy = async (_key, team, user, ctx) => {
   if (team === undefined && user === undefined) return { keep: false };
   const t = asRecord(team);
@@ -726,10 +723,9 @@ export function pruneStaleManagedHooks(
   return { ...g, hooks: kept };
 }
 
-// hooks: per-event union of hook groups. Team-only groups can be declined in
-// interactive mode; user-only groups survive UNLESS their command references
-// a script in DEPRECATED_COMMAND_PATTERNS (see v10.3.2). Mixed groups keep
-// their non-deprecated hooks.
+// Merge whole groups within each event, then prune obsolete commands inside
+// user-only groups. A group can mix personal and managed hooks, so matching a
+// managed command alone is insufficient evidence to discard the whole group.
 export const hooksStrategy: Strategy = async (_key, team, user, ctx) => {
   if (team === undefined && user === undefined) return { keep: false };
   const t = asRecord(team);
@@ -835,12 +831,9 @@ export const envStrategy: Strategy = async (_key, team, user, ctx) => {
     }
   }
 
-  // Three-way prune (the registry's data-driven successor): the previous
-  // team's contribution supplied this key, the incoming config no longer
-  // sets it, and the live value still equals that team default — so
-  // removing the key removes only what cc-settings itself put there. A value
-  // the user changed since is a user edit and stays, which is exactly the
-  // discrimination the hand-maintained registry above cannot make.
+  // For provenance-based retirement, require both the team's removal of the
+  // key and a live value equal to the recorded default. This preserves edits
+  // to a key the team drops.
   const baselineEnvRaw = baselineValueAt(ctx.opts, "env");
   const baselineEnv = isPlainObject(baselineEnvRaw) ? baselineEnvRaw : undefined;
   if (baselineEnv) {
@@ -905,9 +898,8 @@ export const statusLineStrategy: Strategy = async (_key, team, user, ctx) => {
     ctx.accounting.defaultsUpdated++;
     return { keep: true, value: { ...u, command: teamCommand } };
   }
-  // Three-way: the user's block still exactly matches the previous team's
-  // contribution, so it follows the team block, including
-  // new sub-keys user-wins-whole would otherwise silently drop.
+  // Treat statusLine as a unit so a custom command keeps its companion fields.
+  // A block that matches the recorded default can take the incoming block.
   if (
     team !== undefined &&
     user !== undefined &&
@@ -922,18 +914,11 @@ export const statusLineStrategy: Strategy = async (_key, team, user, ctx) => {
   return { keep: true, value: team };
 };
 
-// Recursive deep-merge for the default strategy, user winning on every conflict.
-//
-// The both-objects case recurses so that team-only sub-keys (new config defaults
-// added by a sync — e.g. `attribution.sessionUrl` in v11.27.0) land *inside* a
-// block the user already has, instead of the user's whole block shadowing them.
-// Before this, `{ ...teamRaw, ...userRaw }` semantics meant a user's existing
-// `attribution: { commit, pr }` replaced the team's `{ commit, pr, sessionUrl }`
-// wholesale and the new default silently never reached the install.
-//
-// Arrays and object↔scalar shape mismatches keep user-wins-whole: an array or a
-// retyped field is a deliberate user replacement, not a partial override, so we
-// don't try to merge into it. Scalar conflicts use the shared interactive prompt.
+// Recurse into objects so a personal block can receive new defaults for keys
+// it omits. An absent incoming key has no retirement policy in this strategy.
+// Keep arrays whole because arbitrary elements lack a stable identity.
+// A shape change also keeps the user's whole value. Scalar conflicts use
+// the shared interactive prompt.
 async function deepMergeUserWins(
   key: string,
   team: unknown,

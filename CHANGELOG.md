@@ -2953,7 +2953,7 @@ This major release changes the installed instruction surface and Claude managed-
   argument-hint/allowed-tools cells out of sync with their `SKILL.md` frontmatter; two docs
   (`docs/settings-reference.md`, `docs/agent-models.md`) and the upstream manifest still
   described a `CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH` pin removed in v13.2.1;
-  `docs/settings-merge-three-way-design.md` read as an open proposal when part of it shipped
+  the settings merge design read as an open proposal when part of it shipped
   (v13.1.0) and the rest was explicitly declined — now marked historical; `docs/security-reference.md`
   had a duplicated OWASP category number (two sections both claimed A07:2021, A04:2021 Insecure
   Design was missing); `agents/maestro.md`'s delegation matrix was missing `deslopper`,
@@ -3466,7 +3466,7 @@ Each install now records what it wrote to `settings.json`, in `~/.claude/.cc-set
 
 `settings-merge.ts` has no record of what cc-settings installed last time, so it reconstructs that from hand-maintained regex registries: twelve patterns that answer "is this rule in the user's file a leftover of ours, or something they typed?" Recording the real answer costs one write per install and means the data will already have history behind it if the merge is ever taught to use it.
 
-The full three-way merge was designed and declined — see `docs/settings-merge-three-way-design.md`. The design's own conclusion is why: the registries cannot actually be deleted. The baseline is written by the new code, so the first run on every existing machine has none and must reproduce today's behavior exactly, which requires today's logic to still be there. Restored backups, rollbacks, and hand-deleted baselines land a current machine back in that same case permanently. So the change would have added a parallel merge path to the file that protects hand-edited user settings, kept all twelve patterns anyway, and bought a marginal reduction in future one-line regex additions — of which there have been four in two and a half months.
+The full three-way merge was declined because it would still need the migration registries. The baseline is written by the new code, so the first run on every existing machine has none and must reproduce today's behavior exactly, which requires today's logic to still be there. Restored backups, rollbacks, and hand-deleted baselines land a current machine back in that same case permanently. So the change would have added a parallel merge path to the file that protects hand-edited user settings, kept all twelve patterns anyway, and bought a marginal reduction in future one-line regex additions — of which there have been four in two and a half months.
 
 The baseline lives in its own file rather than the version sentinel: it is ~15KB, and the sentinel is parsed by a hook on every session start.
 

@@ -586,539 +586,98 @@ safety-net uses. The permission prompt and the deny-list remain the boundary.
 
 ### What the main-push rule reads, and its known limits
 
-The rule covers `git push`, `git subtree push` (with its options on either side
-of `push`), `git send-pack` and `gh api` branch writes. It asks for an update of
-main or master and blocks a forced one.
-It asks, rather than passing, when it cannot tell where a push goes:
+The rule asks before recognized updates to `main` or `master` through
+`git push`, `git subtree push`, `git send-pack`, and relevant `gh api` writes.
+It blocks recognized forced updates, including to local remotes, with one
+exception: a `--mirror` push to a confirmed local remote passes without a block
+or prompt, even though it can overwrite either branch. A confirmed local remote
+can also bypass a push prompt when the hook can rule out URL rewrites and
+relevant routing overrides. The hook also asks when it cannot resolve a
+push destination. See [the hook](./src/hooks/safety-net.ts) for the decision
+logic and [the tests](./tests/safety-net.test.ts) for ask, block, and allow
+cases, including refspecs, Git config, wrappers, expansions, and REST writes.
 
-- a destination or remote that holds a variable whose value the hook does not
-  trust (see below), a command substitution other than the current-branch
-  lookups (`$(git branch --show-current)` and its equivalents), a `{a..b}`
-  brace sequence, a `?` or `[` that the shell matches against file names, or
-  `xargs` input it cannot read;
-- a push that relies on the current branch (a bare push, `HEAD`, `@`) after an
-  earlier `git checkout`/`git switch` it cannot read, a `git worktree` or
-  `git clone`, or in a directory that does not exist yet or that a `cd`,
-  `git -C` or `env -C` it cannot read moved into; `git --git-dir`,
-  `--work-tree`, `GIT_DIR` and `GIT_WORK_TREE` on the line count as an
-  unknown repository, whose branch is unknown and whose remotes are never
-  treated as local;
-- any push while `-c`, `--config-env`, `GIT_CONFIG_KEY_n`,
-  `GIT_CONFIG_PARAMETERS`, `GIT_CONFIG_GLOBAL` or `GIT_CONFIG_SYSTEM` sets
-  push routing (`push.default`, `remote.*.push`, `remote.*.mirror`,
-  `branch.*.merge`, `branch.*.remote`, `branch.*.pushRemote`).
+The scanner considers multiple readings of ambiguous shell text. A reading can
+only make the decision stricter. That tradeoff favors a prompt or block on text
+that resembles a guarded command over silently missing one. It can report
+literal heredoc text when a shift could open a heredoc, or quoted arguments
+when a wrapper's split string is joined for a text scan. Case-insensitive
+matching of external command names keeps behavior consistent across macOS and
+Windows. On case-sensitive filesystems it can flag a spelling the shell cannot
+run. Shell builtins still follow the shell's case rules. A backslash before a
+CRLF is treated as a continuation even where Bash splits the line.
 
-A push to a remote on the local disk (a path or `file://` URL) is not checked,
-unless git config could not be read or the command line or environment sets a
-URL rewrite (`url.*.insteadOf`, `url.*.pushInsteadOf`, `remote.*.url`,
-`remote.*.pushurl`). The current branch is read from HEAD on disk (a small
-regular file, never a symlink), and git is asked only when that file cannot
-answer; a failing git means "unknown", which asks, not "detached".
+**Known limits**
 
-How safety-net reads the command line. One rule governs it: where a command
-can be read in more than one way, the hook checks every reading and the
-strictest decision stands. A reading can add an ask or a block and never
-removes one. Shifts, wrappers, line continuations and the letter case of
-wrapper names come from the scanner and parser that safety-net shares with
-config-guard, linear-gate, test-protect and visual-proof, so those points hold
-for all five hooks. The first two points hold for every safety-net rule.
-Each later point names the rules it holds for; one that names none holds for
-the push rule:
+- **Git routing.** Abbreviated long options and config changes through `HOME`,
+  `XDG_CONFIG_HOME`, `include.path`, and `GIT_COMMON_DIR` can escape routing
+  analysis. Git config read failures disable the local-remote exemption, and
+  implicit refspecs can fall back to the current branch. Upstream routing for a
+  branch created on the same line can be unavailable. The mirror check normally
+  asks for a push to a nonlocal remote. The same command can migrate a repository
+  to an empty remote or overwrite an existing branch, and the hook cannot
+  distinguish those cases.
+  A forced push without a refspec in `git submodule foreach` asks because the
+  hook cannot resolve each submodule's branch, remotes, or config.
+- **GitHub API.** The main-branch check omits merge-upstream and rulesets
+  endpoints. It cannot inspect file-backed request bodies for a force field.
+  Flag clusters can hide the method from both the owner and repository-delete
+  checks, and quoting the command name can hide it from the repository-delete
+  check. The Git process used to infer remote owners has no timeout.
+- **Runtime text.** The hook does not run substitutions to discover commands
+  or interpret text generated by file reads, other programs, or nonliteral
+  `printf` formats. Substitution markers do not retain a link to their
+  individual bodies, so guesses can fill multiple markers with the same text.
+  A slash after a command-word variable can also hide the variable from the
+  parser. Variable tracking recognizes a fixed set of setters and can retain
+  a stale value after an unrecognized builtin.
+- **Directories and wrappers.** The hook can assume a directory change inside a
+  conditional, loop, or function ran. It can also follow a failed directory
+  change or miss the end of an `&&` chain that ends in a subshell. For unknown
+  wrappers, the push rule looks for a literal Git command among the arguments
+  and uses the shell's directory. The hook-skip, GitHub, and secret-reader
+  rules avoid that heuristic because the argument may only mention a command.
+  The raw-text destructive Git checks can miss quoted subcommands there.
+- **Shell grammar.** A command with both a real shift and a real heredoc in
+  ambiguous positions can leave later lines unread because neither scanner
+  reading handles the combination. The scanner omits ksh-style glob groups and
+  zsh's `EXTENDED_GLOB` operators, which are off by default in a non-interactive
+  shell. Globs in command position are matched only against Git and rm. A
+  matching Git subcommand glob may expand to other arguments the hook never
+  sees. Globs and brace lists in Git commands behind unknown wrappers, and
+  subcommand globs behind unreadable command words, can also escape analysis.
+- **Subcommand guesses.** The push and hook-skip rules can guess an unreadable
+  Git subcommand when they recognize the Git command word. Other destructive
+  Git checks need a known subcommand.
+  The hook reads parameter default text in command position only, so a
+  default in an argument can hide a destructive flag or subcommand. The
+  AI-attribution check reads raw commit text and can miss expanded subcommands
+  or commands that use Git global options.
+- **Aliases.** zsh global aliases are treated as ordinary command aliases.
+  Suffix aliases, startup-file aliases, whole-table assignments, and
+  definitions in unreadable or sourced text are outside the analysis. Some
+  indirect table writers and names assembled entirely from a variable also
+  escape it.
+- **Analysis bounds.** Many expansion caps produce an ask, so a forced push
+  beyond a cap may only prompt. Other caps block when analysis stops. Nested
+  shells and multiple possible directories can exhaust the hook timeout, which
+  blocks the command.
 
-- **Shifts.** A `<<` inside `(( ))`, `$[ ]`, `${ }`, an array literal
-  (`a=([1<<2]=x)`) or after `name[` may shift
-  bits or open a heredoc (`cat x[ <<EOF` is a heredoc). The scanner reads such
-  a command both ways: with every such `<<` as a heredoc, and with every one
-  as a shift, where the lines after it are commands. safety-net and
-  visual-proof follow state from one command to the next (a `cd`, a
-  variable), so they walk each reading on its own. config-guard, linear-gate
-  and test-protect judge one command at a time and get the commands of both
-  readings in one list. The cost: the body of a heredoc that follows such a
-  `<<` is also read as commands, so text in it that names a guarded command
-  is reported.
-- **Wrappers.** The parser reads the command behind `sudo`, `env`, `time`,
-  `caffeinate`, `command`, `exec`, `builtin`, `nohup`, `nice`, `ionice`,
-  `stdbuf`, `timeout`, `gtimeout`, `unbuffer`, `setsid`, `sandbox-exec`,
-  `script`, `flock`, `watch`, `xargs`, `xcrun`, `arch` and the `coproc`
-  keyword. `script -c CMD`, `flock -c CMD` and `watch` (without `-x`) run
-  their command through `sh -c`, so the parser reads them as `sh -c CMD`,
-  with `script`'s and `flock`'s options read on both sides of their file
-  (`flock FILE -c CMD`, `script -qc CMD /dev/null`). Their short options
-  may share a word, ended by the first one that takes a value
-  (`watch -bn 2 CMD`). A script or command one of them runs, like a
-  `sh -c` script, runs in the directory `env -C` or `sudo -D` in front moves
-  to, or in an unknown one when that path cannot be read. That
-  includes env's flag clusters (`env -vS 'git push origin main'`,
-  `env -iC DIR`, `env -vu NAME`), `env -P`, `env --unset`, `timeout --signal`
-  and `--kill-after`, and `sudo --chdir DIR` or `--chdir=DIR`. Wrapper names
-  match in any letter case (`SUDO git ...`). safety-net's rules that read
-  the command as text (`rm -rf`, destructive git, process kills) also read
-  the words `env -S` splits out of its string, joined by spaces:
-  `env -S 'git push --force origin fix/x'` and `env -S 'rm -rf ~'` block.
-  The join drops the quoting inside the string, so an argument there that
-  names a guarded command is reported.
-- **Line continuations.** The scanner splits the line into commands with each
-  backslash-newline removed where bash removes it: between and inside words
-  (`g\` and a newline, then `it stash clear`, is `git stash clear`), inside
-  double quotes, and in the body of a heredoc whose end marker is unquoted. It
-  keeps the pair as text inside single quotes, in a comment, which ends at the
-  newline, and in the body of a heredoc whose end marker is quoted
-  (`<<'EOF'`), where a line ending in a backslash does not join the end
-  marker. A backslash that is itself escaped (`\\` before the newline) joins
-  nothing. A heredoc opens only where the scanner reads a `<<` outside quotes,
-  comments and arithmetic, so a `<<'X'` in a comment or a quote cannot pair
-  with a later line `X`. Inside `${...}`, `;`, `&` and `|` are part of the
-  word (`echo ${x:-a;b}` is one command); in bash 5.3's `${ cmd; }` and
-  `${|cmd;}` they separate commands. The split of a command into pipeline
-  stages reads `|` the same way. Inside a backtick, the scanner first decodes
-  the text as bash does: it removes each line continuation, inside inner
-  single quotes too, and reads `\\`, `` \` `` and `\$` as the plain character.
-  A `$((` whose `))` is split by a line continuation is read both as
-  arithmetic and as a command substitution. A backslash before a CRLF is
-  removed like a line continuation, though bash keeps it and splits the line
-  there, so a command after it is read as part of the line before. This holds
-  for every rule that judges one command at a time. Within a command, the
-  parser and the rules that read the line as text still remove every
-  backslash-newline, single quotes included.
-- **Letter case.** safety-net matches command words in any letter case, on
-  every platform: `GIT`, `Rm` and `/USR/BIN/GIT` are read as git and rm.
-  macOS and Windows resolve those spellings to the same program. On a
-  case-sensitive filesystem the spelling names a program that normally does
-  not exist, so matching it everywhere costs only a block or an ask on a
-  command that would have failed, and keeps one behavior across platforms.
-  Shell builtins are the exception, because the shell matches them exactly:
-  `CD` and `EXPORT` do not change the directory or the environment the hook
-  tracks.
-- **Directories.** The hook follows `cd`, `pushd` and `popd`, and the rules
-  that depend on the directory use it: the push rule, the owner a `gh` write
-  falls back to, and relative secret paths. A `cd` behind `||` may not have
-  run, and one behind `&&` ran only if the rest of its `&&` chain does. Past
-  that point the command is read once for each directory the shell may be
-  in: `false && cd /feature; git push origin HEAD` asks from a checkout of
-  main, while `true && cd /feature && git push origin HEAD` is read in
-  `/feature` only. Up to eight such directories are followed; with more, the
-  directory is unknown. A `git checkout` read under more than one directory
-  leaves the branches it set unknown.
-- **Command words that are not literal text.** A command word that holds a
-  variable or a substitution is always read two ways. The push rule and the
-  git hook rule read it as git (`$GIT push origin main`,
-  `$G commit --no-verify`); no other rule does. Every rule reads it
-  as nothing, which leaves the next word as the command
-  (`$UNSET git push origin main`). Four more readings are added to those.
-  The word with the line's plain assignments filled in and split into words
-  (`G="git push"; $G origin main`). The word with each variable filled in
-  with the last value or guess the line holds for it, trusted or not, so a
-  command split across them is read joined
-  (`read H <<< in; G='git push origin +HEAD:ma'; $G$H` blocks); a reference
-  with a modifier (`${H:-}`, `${=G}`) is filled in the same way. The word
-  with each `${X:-word}`, `${X-word}`, `${X:=word}`, `${X=word}`,
-  `${X:+word}` and `${X+word}` replaced by its text, innermost first, since
-  the shell may put that text there: `${X:-eval} "git push origin
-  +HEAD:main"`, `${X:-bash} -c '...'`, `${R:-rm} -rf ~`, `${X:-git push}
-  --force origin main` and `${X:-$(echo rm)} -rf ~` block. A reference
-  still left after that, which is anything but a plain `${NAME}`, asks:
-  a positional, array or nameless reference (`${1:-rm}`, `${A[0]:-rm}`,
-  `${:-rm}`), another modifier (`${X#y}`), or defaults nested more than 16
-  deep. The word
-  with the text that a
-  substitution's `echo`, `printf` or `cat` of a heredoc prints pasted in
-  (`$(echo git push origin main)`); that text is a guess, since escapes,
-  formats and globs can change it. And, when the word still cannot be read
-  (`${=G}`, `${!N}`, a variable set by `read`), every value assigned on the
-  line and every here-string given to `read`. Words split on whitespace and
-  on each character `IFS` is set to on the line. A script run by `eval` or
-  `sh -c` is read as typed, and again with each printed text pasted in. Up to
-  16 added readings are followed for one command word or script; when there
-  are more, the command asks. After such a command word the hook trusts no
-  directory, branch or variable for the rest of the command, because the
-  word may have run `cd`, `git checkout` or `export`.
-- **Globs, brace lists and aliases in a command word.** A command word that
-  holds `?`, `*` or a closed `[...]` is also read as `git` and as `rm` when
-  the glob matches that name, in any letter case. The glob keeps its own
-  case: a letter matches in either case, and a bracket matches when it holds
-  the letter in either case, so `[!S]` and `[!A-Z]` match `s`. Which
-  letters a range between letters of different case holds depends on the
-  locale's collation (macOS bash orders aAbB..zZ), so `[a-Z]`, `[Z-t]` and
-  `[!A-z]` match any letter. `/usr/bin/g?t push origin +HEAD:main`,
-  `/usr/bin/g[!A-Z]t push origin +HEAD:main`, `/usr/bin/g[a-Z]t push origin
-  +HEAD:main`, `/bin/r[m] -rf ~` and `/bin/r[Z-n] -rf ~` block, while
-  a character class, an equivalence class or a collating symbol in the
-  brackets (`[[:alpha:]]`, `[[=g=]]`, `[[.g.]]`) matches any character, and
-  `/bin/l? -la` and the test command `[` match neither. A glob with no
-  arguments is not read this way, because it is a `case` pattern or an array
-  element far more often than a command. A `{a,b}` list in
-  the command word is also read expanded, an outer list before the lists
-  inside it: `{git,push} origin main` asks, and `{rm,-rf} ~`,
-  `{{git,push},origin,+HEAD:main}` and `{git,push,--force,origin,fix/x}`
-  block. A command word that starts with `=` is also read without it,
-  because zsh runs `=git` as the full path of git: `=git push origin
-  +HEAD:main` and `=rm -rf ~` block. `alias NAME=TEXT` is recorded wherever
-  it sits on the line, and a later command word `NAME` also runs TEXT
-  followed by its arguments, read as a script: `alias p='git push origin
-  +HEAD:main'` followed by `p` blocks, and so does `alias r=rm` followed by
-  `r -rf ~`. The first word is looked up before a wrapper in it is removed,
-  so `alias sudo='rm -rf ~;'` followed by `sudo ls` blocks. An alias an
-  `eval` script defines is recorded the same way,
-  since `eval` runs in the same shell (`eval "alias p='...'"`), and so is
-  one that another form of the command word defines (`{alias,p='...'}`,
-  `=alias p='...'`) and each `NAME=TEXT` argument of a command word the
-  hook cannot read, which may be `alias` (`A=alias; $A p='...'`). An entry
-  set in bash's `BASH_ALIASES` table or zsh's `aliases`, `galiases` or
-  `functions` table is an alias too (`BASH_ALIASES[p]='...'`,
-  `functions[p]='rm -rf ~'`), whether it is assigned, declared
-  (`declare`, `typeset`, `local` or `readonly 'BASH_ALIASES[p]=...'`) or set
-  as a default (`: "${BASH_ALIASES[p]:=...}"`), and `+=` on an entry
-  appends to each text it has. An entry that `read` or `printf -v` writes
-  holds a text the hook does not read, so running its name asks. A name is
-  read as the shell builds it: each
-  word a brace list makes (`alias {p,q}='...'`) with its variables filled
-  in (`N=p; alias $N='...'`). A list that opens before the first `=` is
-  expanded across it, so `alias {p=x,q='...'}` defines q. A name the hook
-  cannot read (`alias $UNKNOWN='...'`), or one whose value holds whitespace
-  that bash splits into more words (`N='p q'; alias $N='...'` defines q),
-  may be any later command word, so every later
-  command word also runs its text. A new
-  text is added to the ones a name already has and never replaces them,
-  because the hook does not know which definition ran last:
-  `alias p='git push origin +HEAD:main'` followed by `$X p=true` and `p`
-  still blocks. A name keeps at most 16 texts; a command word whose name has
-  more blocks, because any text left unread may be the one that runs. Every
-  rule reads these added commands. Each added command keeps the environment,
-  directory and xargs state of the command word it comes from. After a
-  command word with a matching glob, a brace list, a `=`
-  or an alias, the hook trusts no directory, branch or variable for the
-  rest of the command, so a later push that relies on the current branch
-  asks.
-- **Globs and brace lists in a git subcommand.** The shell matches a glob
-  against file names, so `git pu?h` runs push beside a file named `push`.
-  When the word after `git` and its options holds `?`, `*`, a closed `[...]`
-  or a `{a,b}` list, or a git option before it holds a list, the rules that
-  read the command, and the rules that read its text, also read it once for
-  each subcommand a rule checks (`checkout`, `commit`, `config`, `merge`,
-  `push`, `reset`, `restore`, `send-pack`, `stash`, `submodule`, `subtree`)
-  that the glob matches, with the same letter-case rules as a command word.
-  Lists are expanded from the left, one word at a time, up to and including
-  the subcommand. Every word a list makes goes into the command, with the
-  empty words bash drops left out, and the subcommand is found again after
-  each expansion, since a list can put git options in front of it, sit in an
-  option word that hides it, or lead to another list:
-  `git pu?h origin +HEAD:main`, `git st[!A]sh clear`,
-  `git co{mmit,} --no-verify -m x`, `git {,push} origin +HEAD:main`,
-  `git {-p,stash} clear`, `git {-c,core.hooksPath=/dev/null} commit -m x`,
-  `git -P{,} stash clear`, `git -{P,c} core.hooksPath=/dev/null commit -m x`
-  and `git {-p,-P} {stash,clear}` block, and `git s*` asks because it may be
-  `send-pack`. A list the hook does not expand is read as each of them in
-  the subcommand position, and asks in an option word. Past 16 expansions
-  the rest is not read and the command asks. A glob in the subcommand word
-  as typed is matched after variables and substitutions are filled in, as
-  bash does (`S=st; git ${S}a?h clear` blocks), and so is one a list moves
-  into the subcommand position, with a variable the hook trusts filled in
-  (`X=st; git {-P,-p} ${X}a?h clear` blocks). The same holds when git
-  comes from a variable the hook trusts, with that variable's environment
-  and directory (`G='env HUSKY=0 git'; $G co?mit -m x` blocks). A word with
-  whitespace, a quote or a backslash stays one word in the text the rules
-  read (`git -C "/tmp/x stash" {-P,-p} {stash,clear}`,
-  `git --exec-path="/x y" -P{,} stash clear` and `/bin/r? -rf "x'" ~`
-  block). A glob or a list in `git remote set-url`, `add` or `rename`
-  counts as a remote change, so a later push to a remote that was on the
-  local disk asks, as it does after the literal command. A variable the hook
-  trusts in the subcommand is filled in and split into words
-  (`R=remote; git $R set-url ...`, `R="remote set-url"; git $R origin ...`).
-  A subcommand it still cannot read may be `remote` or `config`, so every
-  later push on the line asks (`git $X status; git push origin fix/x`). An
-  action word after `git remote` that holds a variable or a substitution
-  counts as `set-url` (`V=set-url; git remote $V origin ...`,
-  `git remote ${V:-set-url} origin ...`). A remote or config change in a
-  directory the hook cannot read (`git -C $D remote set-url ...`) may be
-  any repository's, so no remote counts as local for the rest of the line.
-- **Quoted git subcommands.** The rules for `git checkout`, `restore`,
-  `reset`, `push`, `send-pack` and `stash` read the words of each git command
-  as the shell passes them, with quotes removed, `$'...'` decoded and
-  `$"..."` read as its text: `git "stash" clear`, `git st''ash clear`,
-  `git $'st\x61sh' clear`, `git $"stash" clear`, `git "reset" --merge`,
-  `git "checkout" -- .` and `git "push" --force origin feature` block. A
-  variable the hook trusts in the subcommand is filled in
-  (`S=stash; git $S clear` blocks), and a quote or backslash right after its
-  name ends the name, as in the shell (`S=st; git "$S"ash clear`,
-  `S=st; git $S'ash' clear` and `E=; git st"$E"ash clear` block). A word
-  after `--` is a path, so `git restore --staged -- --worktree` only
-  unstages. The same
-  rules also read the text after every `git` word on the line, which reaches
-  git behind a command the parser does not unwrap; that reading sees the
-  quotes.
-- **zsh glob groups.** zsh reads a `(` inside or after an argument word as a
-  glob group, where bash sees a syntax error and the scanner a subshell. The
-  line is read once more for each text the groups may match, one
-  combination at a time: `(a|b)` as `a` and as `b`, a group that ends its
-  word also as nothing (it may be a glob qualifier such as `(N)`), and any
-  other group as its text. Each of these readings starts from the state the
-  line started with. `git (push|x) --force origin main`,
-  `git (x|push) --force origin main`, `git pu(s)h --force origin main`,
-  `git pu?h(N) --force origin main` and `/bin/r(m) -rf ~` block. Past 16
-  texts for one group, or 16 combinations on a line, the rest are not read
-  and the command asks, and so does a group longer than 256 characters. A
-  group holding whitespace or an operator is not a glob, and neither are
-  `$(`, `<(`, `=(`, `$((`, `()` or a `(` after a keyword in command
-  position (`if (true)`, `for ((`) or after the `in` of `for`, `select` or
-  `case`. Elsewhere a keyword is an argument: `git -C in (push|x) --force
-  origin main` blocks. The line is read with each line continuation joined
-  where the scanner joins it (`git \` and a newline, then `(push|x) ...`),
-  with comments and heredoc text skipped, so a quote in them hides nothing (`# don't` or a heredoc
-  line `it's`, then `git pu(s)h --force origin main`), and with a quote that
-  never closes read as a character. A comment inside backticks ends at the
-  closing backtick. In a heredoc whose end marker is unquoted, each `$(...)`
-  and backtick is read as a command, as the shell runs it; a quoted marker
-  (`<<'EOF'`) leaves the body as text. `((` counts as arithmetic only when
-  it closes with `))`; otherwise it is read as nested subshells, as zsh
-  does (`((true) ; git (push|x) --force origin main)` blocks). A `<<` that may be a shift is read both
-  ways. A group may sit in a brace list (`git {(push|x),} --force origin
-  main`). Quotes and backslashes inside a group are removed before it is
-  read, as zsh does, so `git pu('s')h`, `git ('push'|x)` and
-  `git (pu\sh|x)` with `--force origin main` block, while a quoted `(` or
-  `|` stays text (`git pu('(s)')h` names a file `pu(s)h`). A `$NAME` inside
-  a group is read like any other variable, and the group's other
-  alternatives are still read: `git (push|$X) --force origin main` blocks.
-  A group that ends its word and holds a `$` or a backtick asks, since it
-  may be a glob qualifier that runs code (`(e:...:)`). Inside `[[ ]]` a
-  group is a pattern, not a filename glob, so it never asks as a qualifier;
-  substitutions inside it are still read.
-- **Git subcommands that are not literal text.** When the word after `git`
-  and its options holds a variable or a substitution, the push rule and the
-  git hook rule read the command more than once. A variable the hook trusts
-  is filled in (`P=push; git $P origin main`). Any other word is read as
-  nothing, which leaves the next word as the subcommand
-  (`git $UNSET push origin main`); as `push`
-  (`git $(cat verb.txt) origin +HEAD:main` blocks); and as each guess the
-  line holds, a substitution's printed text included
-  (`git $(echo commit) -n -m x` blocks). Read as `push`, a command without a
-  refspec is a push of the current branch, so `git $SUB` and
-  `git $(echo status)` ask from a checkout of main. `--no-verify`,
-  `-c core.hooksPath` and a hook-skip variable block under the `push`
-  reading; commit's `-n` blocks only when the word reads as `commit`.
-- **Git behind another command.** A `git` word among the arguments of a
-  command outside the wrapper list is read as a push that runs where the
-  outer command runs: `chronic git push origin main` asks.
-  `echo` and `printf` are exempt. The first eight such words are read; a
-  command with more asks, and one that names git more than 256 times blocks,
-  because it is not read to the end. The command
-  `git submodule foreach` runs is also read as a script of its own, by every
-  rule, whether it is typed as words or as one quoted string
-  (`git submodule foreach 'git push origin +HEAD:main'` blocks). That script
-  runs in each submodule, whose branch the hook does not read, so a push in
-  it that relies on the current branch asks:
-  `git submodule foreach git push --force-with-lease` asks from a
-  superproject on a feature branch.
-- **Variables.** A value is used only when a plain assignment or `export` set
-  it and nothing else on the line can change it. The hook stops trusting a
-  name, anywhere on the line, once `+=`, an array assignment, `read`,
-  `printf -v`, `print -v`, `declare`, `local`, `typeset`, `readonly`, `unset`,
-  `mapfile`, `getopts`, `let`, `${NAME:=...}` or `${NAME::=...}` names it,
-  once it is assigned in front of a command (`B=main :`), or once it is
-  assigned inside an `if`, `for`, `while`, `until`, `case` or `select` block,
-  which may not run. It stops trusting every variable when the line holds
-  `eval`, `source`, a function definition, a `{ }` group after `&&` or `||`,
-  a nameref (`declare -n`), or anything that sets `IFS` (an assignment,
-  `export`, `declare`, `read`, `printf -v`), because it does not follow
-  what those do; quoted text that looks like a function definition counts as
-  one. When `IFS` is set to something the hook cannot read, or the line holds
-a nameref or sources a file (either can set `IFS`), a command word
-  that is not literal text asks. A value assigned after `&&` holds until that
-  `&&` chain ends; a value assigned after `||` or in a background command is
-  not used.
-  A variable assigned from a substitution is never read:
-  `B=$(echo fix/x); git push origin $B` asks. The text the substitution
-  prints is kept as a guess that can only raise the decision
-  (`B=$(echo +HEAD:main); git push origin $B` blocks). A push that needs an
-  untrusted variable asks.
-- **Push arguments.** The arguments of a push are read three ways: as typed;
-  with `{a,b}` lists expanded (`git push origin {main,fix/x}`); and with
-  variables and guesses filled in and split into words
-  (`B='feature +HEAD:main'; git push origin $B` blocks). The parser has
-  removed the quotes by then, so quoted braces and quoted variables are
-  expanded too. That can add an ask and removes none, because the arguments
-  as typed are checked as well. A word longer than 2000 characters that holds
-  a `{`, a word with more than 64 `{`, a list that makes more than 64 words,
-  and a `{a..b}` sequence are not expanded: the push asks.
-- **Caps.** Each cap above (16 added readings, eight `git` words behind
-  another command, 2000 characters or 64 words of a brace list) ends in an
-  ask. A forced push to main that sits past a cap therefore asks; it does not
-  block.
-- **xargs.** The words on `xargs`'s stdin are added to the command it runs,
-  which every rule reads, when they come from a here-string, a heredoc, or
-  the literal text an `echo` or `printf` pipes in
-  (`echo stash clear | xargs git` blocks). With `-n`, `-L`, `-l` or their
-  long forms each batch is read as a command of its own
-  (`echo list clear | xargs -n 1 git stash` blocks). The words are unknown
-  when that text holds a quote, a backslash escape or a `printf` format, when
-  `xargs` is told to split or place its input another way (`-0`, `-d`, `-I`,
-  `-J`, `-a`, `-E` and their long forms), when the batch size cannot be read,
-  or when the input is a file (`< f`), more than one redirection or another
-  command's output. Unknown words, or a variable or substitution the `echo`
-  prints, make a push ask, and every rule asks when they follow `rm`, a `git`
-  without its subcommand, or a git subcommand some rule reads
-  (`cat f | xargs git`, `echo $FILES | xargs rm` and `find . | xargs rm` ask;
-  `cat f | xargs git add` passes). Words piped to a bare `xargs` or to
-  `xargs echo` or `xargs printf` are printed, not run.
-- **find.** Every rule reads the command each `-exec`, `-execdir`, `-ok` and
-  `-okdir` runs, up to its `;` or `{} +`, as a command of its own
-  (`find . -exec git "stash" clear \;` blocks). Each such word starts a
-  reading, even one that may be a test's value or an argument
-  (`find . -name -exec -exec ...`). The `dir` forms run in the directory of
-  each file found, which the hook does not read.
-- **Git config.** A `+` on a `remote.<name>.push` line counts as forced, so a
-  bare push through it onto main blocks. With `push.default=upstream`, git
-  sends a branch pushed without a destination to its upstream
-  (`branch.<name>.merge`), and the rule checks that destination as well as
-  the name as typed. A name with a `+` is not redirected: `git push origin
-  +main` updates main.
-- **`gh api` endpoints.** Percent-escapes are decoded (`heads%2Fmain`,
-  `m%61in`) and the scheme and host of a full URL are removed, including a
-  GitHub Enterprise `/api/v3` prefix, before the path is read. This applies
-  to the main-branch check, the owner check and the repository-delete block,
-  which also matches a path-prefixed `gh`. A write to an endpoint with an
-  escape that cannot be decoded blocks, because its owner is unknown.
+**Related secret-reading limits**
 
-Known limits, open for a follow-up:
-
-- Abbreviated long options such as `--mi`, `--al` and `--force-w`.
-- `gh api` flag clusters such as `-iX DELETE`, which reads as GET and skips
-  owner checks. The repo-delete check misses a quoted `gh` command.
-- Config sources selected by `HOME`, `XDG_CONFIG_HOME`, `include.path` and
-  `GIT_COMMON_DIR`.
-- `--mirror` and `remote.<name>.mirror` ask instead of blocking, although a
-  mirror push force-updates every ref. Mirroring into a new, empty remote is
-  the standard way to migrate a repository, and the hook cannot tell that
-  case from overwriting an existing main, so the user decides.
-- A `gh api` body read from a file (`--input`) asks and cannot block: the
-  hook does not read the file, so it does not see `force`.
-- Upstream mode with a branch created on the same line.
-- The scanner's `chdirs` field is used only by the push rule.
-- `merge-upstream` and rulesets endpoints.
-- `remoteOwners` spawns git with no timeout.
-- A command that exists only at run time: a substitution that reads a file or
-  runs a program in command position (`$(cat cmd.txt) origin main`), and text
-  built with a `printf` format or escape (`$(printf 'git pu%sh ...' s)`).
-  Following these would mean running the command.
-- A variable that holds a command and continues with `/` in the same word
-  (`D='git push origin main x'; $D/y`). The parser keeps only the last path
-  segment of a command word, so the variable is gone before the hook reads it.
-- A wrapper outside the parser's list is followed by the push rule only
-  (`chronic gh pr create ...` is not read by the gh rule). The
-  git hook, gh and secret-reader rules do not see the command behind it,
-  because finding a command among another command's arguments would turn
-  their blocks into false positives on text that only mentions it. If such a
-  wrapper also changes the directory git runs in, the push is read with the
-  shell's directory, since each wrapper has its own option grammar.
-- A `cd` inside an `if`, loop or `case` block, or inside a function body, is
-  tracked as if it ran. After `if false; then cd /other; fi; git push`, the
-  hook reads the branch of `/other`, while git pushes from the directory the
-  shell is still in. A `cd` that fails, because its directory does not exist,
-  is tracked as if it succeeded. A `&&` chain that ends in a `( )` group is
-  not seen to end: after `false && cd /other && (true); git push`, the hook
-  reads `/other` only.
-- Variable tracking is a list of known setters, not an interpreter. A name
-  set by a builtin outside that list (`wait -p NAME`, zsh's `integer` and
-  `vared`) keeps its earlier value.
-- The scanner replaces each `$(...)` with one fixed marker and does not
-  record which body belongs to which marker. In a refspec, a marker is filled
-  in only when every substitution on the command is a current-branch lookup.
-  In command position and in an `eval` script, each printed text is pasted
-  into every marker, as an added reading.
-- A command that holds both a real shift and a real heredoc in the places
-  named under "Shifts" (`declare a[1<<2]=x` on one line, `cat x[ <<EOF` with
-  a quote in its body on the next) is read correctly by neither of the two
-  readings, so lines after it can stay unread.
-- A forced push without a refspec inside `git submodule foreach` asks and
-  cannot block, even when a submodule is on main: the hook does not read each
-  submodule's branch, remotes or git config.
-- A git subcommand the hook cannot read is guessed by the push rule and the
-  git hook rule only, and passes the checkout, restore, reset, force-push
-  and stash rules. That covers a variable no plain assignment on the line
-  sets (`git $P --force origin fix/x`, `git $S clear`), a variable set any
-  other way (`declare S=stash; git $S clear`), and a reference with a
-  modifier, even to a variable the hook trusts (`S=stash; git ${S#x} clear`,
-  `git ${S:0:5} clear`, `git ${S:-x} clear`), as well as a substitution.
-  It is not guessed when the command
-  word is not literal either (`$G $P origin +HEAD:main`). `git $C -n -m x`
-  passes when nothing on the line says `$C` is `commit`.
-- A glob in a command word is matched against `git` and `rm` only:
-  `g? pr create ...`, `c?t ~/.ssh/id_rsa` and `b?sh -c '...'` are not read
-  as gh, cat or a shell. A glob or a brace list is not read in a `git` word
-  behind a wrapper outside the parser's list
-  (`chronic g?t push ...`), and neither is a glob in the git
-  subcommand or a `=` in front of git there
-  (`chronic =git pu?h ...`).
-- A glob in a git subcommand is read as the subcommand alone. When it
-  matches several files, the shell passes the other file names as more
-  arguments, which the hook does not see. It is not read behind a command
-  word the hook cannot read (`$G pu?h origin +HEAD:main`), since reading
-  every such word as git would ask or block on `$MV r* old/`. The
-  AI-attribution check matches `git commit` in the raw text only, so a
-  commit spelled `git c?mmit` or `git -C . commit` passes it.
-- A quoted git subcommand behind a command outside the parser's list passes
-  the checkout, restore, reset, force-push and stash rules, which read that
-  text with its quotes: `chronic git "stash" clear` passes.
-- ksh-style glob groups (`@(push|x)`, `!(x)`, under bash's `extglob` or
-  zsh's `KSH_GLOB`) and zsh's `EXTENDED_GLOB` operators (`#`, `~`, `^`) are
-  not read: `git @(push|x) --force origin main` passes. Both are off by
-  default in a non-interactive shell.
-- The default text of a `${X:-word}` reference is read in a command word
-  only. In a git subcommand the word is one the hook cannot read, which the
-  push rule reads as `push` (`git ${P:-push} origin +HEAD:main` blocks),
-  but `git ${S:-stash} clear` and `git ${C:-commit} -n -m x` pass. In other
-  arguments it is not read either: `rm ${F:--rf} ~` passes, and
-  `git push ${F:---force} origin main` asks instead of blocking.
-- A zsh global alias (`alias -g`, `galiases[p]=...`), which expands outside
-  command position, is read as an ordinary alias: `rm F` after
-  `galiases[F]='-rf ~'` passes. zsh's suffix aliases are not read:
-  `saliases[sh]='rm -rf ~;'` followed by `x.sh` passes. An alias defined in
-  a shell startup file is not seen, nor is one defined by text the hook
-  cannot read: an `eval` of a substitution or a variable
-  (`eval "$(cat aliases.sh)"`), or a sourced file. A whole-table assignment
-  (`BASH_ALIASES=([p]='...')`, `BASH_ALIASES+=([p]='...')`) is not recorded,
-  because the scanner reads the list as a subshell. Nor is an entry written
-  by a builtin other than an assignment, `declare`, `typeset`, `local`,
-  `readonly`, `read` or `printf -v` (zsh's `print -v`, `read -A`), or an
-  `alias` argument whose `=` comes from a variable (`N='q=rm'; alias $N`).
-- A line that nests shells and holds several possible directories is read
-  once per reading at each level, so a crafted line can run past the hook's
-  timeout. A timeout blocks the command.
-
-Related limits sit in the permission rules rather than safety-net:
-
-- The Read tool is denied `.env`, `.env.local`, `.env.*.local`,
-  `.env.development`, `.env.production`, `.env.staging`, `.env.test`,
-  `.env.keys` and `.envrc`. A deny cannot be overridden by an allow, so a broad
-  `.env.*` deny would also block `.env.example`, and any other `.env.<suffix>`
-  name stays readable.
-- `dotenvx run -- env` prints every decrypted value, because the child process
-  holds them, and safety-net does not block it.
-- Safety-net checks dotenvx with a flat word scan, not by
-  following wrappers. It turns the command string into one list of words and
-  ignores command position. Quoted strings are split again, ANSI-C and
-  `$"..."` quoting and backslash-newline are decoded, every `\_` becomes a
-  space, and operators, parentheses, backticks, `=` and `,` break words.
-  After any word naming dotenvx (the bin, a path to it, or the package with a
-  version, `#ref` or `github:` spelling), a `get`, `decrypt`, `dec` or
-  `keypair` word blocks, up to the `--` that follows `run`. The word right
-  after that `--` is checked too, because `-l run -- get` has `run` as a flag
-  value. A later dotenvx word starts its own scan. The cost is false
-  positives, which the user can bypass with `!`: `dotenvx set get value`,
-  `dotenvx encrypt -k get`, and a commit message that contains `dotenvx get`.
-- Safety-net keeps a flat word scan for `.env` readers: a secret `.env` word
-  blocks when any word is a known reader, including inside wrappers, variables,
-  and command strings. The inline pattern or program operand of literal `grep`,
-  `egrep`, `fgrep`, `rg`, `ag`, `ack`, and `jq` commands (and their
-  `g`-prefixed names) is exempt when the secret-shaped text is only a fragment
-  within a longer operand. `sed` and `awk` programs are not exempt, because
-  they can read a file (`r`, `e`, `getline`, `system()`). Whole secret paths stay in the scan, including
-  `grep .env README.md`, `grep -e .env README.md`, and
-  `grep -r foo . --exclude=.env`.
-  The jq filter and `--arg` string values are exempt even when they are whole
-  secret paths. File options, including jq `-f`, `--rawfile`, and `--slurpfile`,
-  remain protected. Input redirects are reads; output redirect targets are not.
-  The flat scan accepts false positives such as `git commit -m "cat .env"`
-  and `echo "do not cat .env"`, which the user can bypass with `!`.
+- The [permission deny list](./config/30-permissions.json) names specific
+  `.env` suffixes. A broader
+  `.env.*` deny would also cover `.env.example` because an allow cannot
+  override a deny. Other suffixes stay readable through the Read tool.
+- `dotenvx run -- env` can print decrypted values from the child process.
+  Safety-net's flat scan for dotenvx and secret readers can also flag text
+  that mentions a command without running it, including commit messages.
+  The user can run a command directly with `!` after checking it.
+- The flat scan exempts certain inline search patterns and jq values. It
+  still checks actual file operands, including inputs passed by option or
+  redirection. It scans sed and awk programs because those can read files
+  themselves. See [the hook](./src/hooks/safety-net.ts) and
+  [the reader tests](./tests/safety-net.test.ts) for the operand rules.
 
 ## Project settings `env` reaches hooks
 

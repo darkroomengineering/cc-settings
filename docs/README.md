@@ -48,7 +48,6 @@ Start with [the repository README](../README.md) to install and learn the daily 
 | [CLAUDE-FULL.md](../CLAUDE-FULL.md) | Claude Code contributors | Canonical | Claude-specific session behavior |
 | [Security](../SECURITY.md) | Users and security reviewers | Canonical | Threat model, hook integrity, recovery, and reporting |
 | [Settings reference](./settings-reference.md) | Maintainers | Canonical | Every managed Claude setting and merge rule |
-| [Settings merge design](./settings-merge-three-way-design.md) | Maintainers | Design record | Three-way ownership and conflict behavior |
 | [Hooks reference](./hooks-reference.md) | Maintainers | Canonical | Hook events, matchers, scripts, and debugging |
 | [Security reference](./security-reference.md) | Security reviewers | Reference | Application-security checklist and examples |
 | [Frontmatter reference](./frontmatter-reference.md) | Agent and skill authors | Canonical | Supported metadata fields |

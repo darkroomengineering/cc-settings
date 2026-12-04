@@ -193,6 +193,8 @@ const FILES_REMOVED_IN_V46 = [
 // Version 51 renamed ship to land; every earlier full version owns the old path.
 const FILES_REMOVED_IN_V51 = ["skills/ship/SKILL.md"];
 
+const FILES_REMOVED_IN_V62 = ["docs/settings-merge-three-way-design.md"];
+
 async function seedRemovedFiles(
   claudeDir: string,
   managedFiles?: Record<string, string>,
@@ -205,6 +207,7 @@ async function seedRemovedFiles(
     ...FILES_REMOVED_IN_V25,
     ...FILES_REMOVED_IN_V46,
     ...FILES_REMOVED_IN_V51,
+    ...FILES_REMOVED_IN_V62,
   ]) {
     await mkdir(dirname(join(claudeDir, path)), { recursive: true });
     await writeFile(join(claudeDir, path), bytes);
@@ -638,7 +641,11 @@ exit $rc
       expect(existsSync(readmePath)).toBe(false);
       expect(existsSync(join(claudeDir, "skills", "verify"))).toBe(false);
       expect(existsSync(join(claudeDir, "skills", "poke-holes", "SKILL.md"))).toBe(true);
-      for (const path of [...FILES_REMOVED_IN_V25, ...FILES_REMOVED_IN_V46])
+      for (const path of [
+        ...FILES_REMOVED_IN_V25,
+        ...FILES_REMOVED_IN_V46,
+        ...FILES_REMOVED_IN_V62,
+      ])
         expect(existsSync(join(claudeDir, path))).toBe(false);
       expect(existsSync(join(claudeDir, "skills", "review"))).toBe(false);
       expect(existsSync(join(claudeDir, "skills", "dr-review", "SKILL.md"))).toBe(true);
@@ -711,7 +718,7 @@ exit $rc
       expect(existsSync(join(claudeDir, "skills", "dr-review", "SKILL.md"))).toBe(true);
       expect(existsSync(join(claudeDir, "skills", "ship"))).toBe(false);
       expect(existsSync(join(claudeDir, "skills", "land", "SKILL.md"))).toBe(true);
-      for (const path of FILES_REMOVED_IN_V46)
+      for (const path of [...FILES_REMOVED_IN_V46, ...FILES_REMOVED_IN_V62])
         expect(existsSync(join(claudeDir, path))).toBe(false);
       expect(existsSync(join(claudeDir, "skills", "oracle"))).toBe(false);
       const upgraded = JSON.parse(await readFile(sentinelPath, "utf8")) as {

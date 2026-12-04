@@ -92,6 +92,11 @@ export const CLAUDE_MANIFEST_RECORDS: readonly ClaudeManifestRecord[] = [
     full: { added: ["skills/proof-of-work/references/browsee.md"], removed: [] },
     light: { added: [], removed: [] },
   },
+  {
+    version: 62,
+    full: { added: [], removed: ["docs/settings-merge-three-way-design.md"] },
+    light: { added: [], removed: [] },
+  },
 ];
 
 export const CODEX_RUNTIME_MANIFEST_RECORDS: readonly RuntimeManifestRecord[] = [
