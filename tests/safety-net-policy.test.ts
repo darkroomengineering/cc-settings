@@ -1,7 +1,10 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+
+// Each case spawns git several times; Windows runners need well over the 5 s default.
+setDefaultTimeout(30_000);
 
 const hook = join(import.meta.dir, "../src/hooks/safety-net.ts");
 const fixtures: string[] = [];
