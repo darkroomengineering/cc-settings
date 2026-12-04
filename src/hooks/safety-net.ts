@@ -4023,7 +4023,7 @@ const MAX_SCAN_BRACES = 128; // bare `{` in one word
 const MAX_SCAN_BRACE_WORDS = 1024; // words from one word
 const MAX_SCAN_BRACE_CHARS = 256 * 1024; // characters expanded across the command
 
-// The leftmost `{a,b}` list of a raw word, the one bash expands first, in one pass.
+// The leftmost brace list or enabled sequence bash expands in a raw word.
 // Quoted text and escaped characters are literal, and `${...}` is a parameter.
 function rawBraceList(word: string, sequences: boolean): BraceList | null {
   const open: { at: number; commas: number[]; param: boolean }[] = [];
@@ -4047,11 +4047,12 @@ function rawBraceList(word: string, sequences: boolean): BraceList | null {
       const list = open.pop();
       if (list && !list.param && (!found || list.at < found.at)) {
         const cuts = [list.at, ...list.commas, i];
+        const body = word.slice(list.at + 1, i);
         const parts =
           list.commas.length > 0
             ? cuts.slice(1).map((cut, k) => word.slice((cuts[k] as number) + 1, cut))
-            : sequences
-              ? braceSequence(word.slice(list.at + 1, i))
+            : sequences && body.includes("..") && !/[{}]/.test(body)
+              ? braceSequence(body)
               : null;
         if (parts !== null) found = { at: list.at, end: i + 1, parts };
       }
@@ -4060,19 +4061,20 @@ function rawBraceList(word: string, sequences: boolean): BraceList | null {
   return found;
 }
 
-// Null for literal text, or an empty list for a sequence beyond the cap.
-function braceSequence(text: string): string[] | null {
-  const letters = /^([a-zA-Z])\.\.([a-zA-Z])(?:\.\.(-?\d+))?$/.exec(text);
-  const numbers = /^(-?\d+)\.\.(-?\d+)(?:\.\.(-?\d+))?$/.exec(text);
+// An empty list marks a sequence the hook cannot resolve.
+function braceSequence(text: string): string[] {
+  const letters = /^([a-zA-Z])\.\.([a-zA-Z])(?:\.\.([+-]?\d+))?$/.exec(text);
+  const numbers = /^([+-]?\d+)\.\.([+-]?\d+)(?:\.\.([+-]?\d+))?$/.exec(text);
   const match = letters ?? numbers;
-  if (!match) return null;
+  if (!match) return [];
   const [, first = "", last = "", stride] = match;
   const start = letters ? first.charCodeAt(0) : Number(first);
   const end = letters ? last.charCodeAt(0) : Number(last);
   const step = Math.abs(Number(stride)) || 1;
-  if (![start, end, step].every(Number.isSafeInteger)) return [];
+  const distance = Math.abs(end - start);
+  if (![start, end, step, distance].every(Number.isSafeInteger)) return [];
   if (letters && /[a-z]/.test(first) !== /[a-z]/.test(last)) return [];
-  const count = Math.floor(Math.abs(end - start) / step) + 1;
+  const count = Math.floor(distance / step) + 1;
   if (count > MAX_BRACE_WORDS) return [];
   const padded = numbers && (/^-?0\d/.test(first) || /^-?0\d/.test(last));
   const width = Math.max(first.length, last.length);
@@ -5081,18 +5083,31 @@ function lookupTexts(table: LookupTable, name: string): string[] {
 }
 
 function expandGlobalAliases(
-  stage: string,
-  words: StageWord[],
+  seg: ShellSegment,
+  stages: string[],
+  stageTokens: StageWord[][],
   ctx: ShellCtx,
   depth: number,
-  writesLookups: boolean,
-): boolean {
+): Set<number> {
   const table = ctx.lookups.global;
   const active = ctx.activeGlobalAliases;
   const unknown = !active?.size && table.has(ANY_ALIAS);
-  const names = new Map<string, StageWord[]>();
+  const affected = new Set<number>();
+  const words: Array<StageWord & { stage: number }> = [];
+  let offset = 0;
+  for (const [i, stage] of stages.entries()) {
+    const start = seg.clean.indexOf(stage, offset);
+    offset = start + stage.length;
+    for (const word of stageTokens[i] ?? []) {
+      if (!word.quoted)
+        words.push({ ...word, start: start + word.start, end: start + word.end, stage: i });
+    }
+    if (unknown) affected.add(i);
+  }
+  const names = new Map<string, typeof words>();
   for (const word of words) {
-    if (word.quoted || active?.has(word.value) || !table.has(word.value)) continue;
+    if (active?.has(word.value) || !table.has(word.value)) continue;
+    affected.add(word.stage);
     const same = names.get(word.value);
     if (same) same.push(word);
     else names.set(word.value, [word]);
@@ -5101,7 +5116,7 @@ function expandGlobalAliases(
     pendingAsks.push(UNREAD_COMMAND_ASK);
     // An unknown key with literal text can still match a specific word.
     for (const word of words) {
-      if (!word.quoted && !word.value.startsWith(OP) && !names.has(word.value)) {
+      if (!word.value.startsWith(OP) && !names.has(word.value)) {
         names.set(word.value, [word]);
       }
       if (names.size >= MAX_ADDED_READINGS) break;
@@ -5120,18 +5135,30 @@ function expandGlobalAliases(
       let from = 0;
       let script = "";
       for (const { start, end } of locations) {
-        script += stage.slice(from, start) + text;
+        script += seg.clean.slice(from, start) + text;
         from = end;
       }
-      analyzeCommand(
-        script + stage.slice(from),
+      // An alias can introduce a separator that changes which pipeline is in the foreground.
+      const trailingOperator = seg.joiner === "&" || seg.joiner === "|" ? ` ${seg.joiner}` : "";
+      const scan = analyzeCommand(
+        script + seg.clean.slice(from) + trailingOperator,
         depth + 1,
         inner,
-        writesLookups ? ctx.lookups : undefined,
+        ctx.lookups,
       );
+      // Ask when an alias in a non-final stage rewrites the pipeline boundaries.
+      if (
+        (seg.joiner === "|" || locations.some(({ stage }) => stage < stages.length - 1)) &&
+        scan.segments.some(
+          ({ scope, joiner }) =>
+            scope === 0 &&
+            (joiner === ";" || joiner === "&&" || joiner === "||" || joiner === "\n"),
+        )
+      )
+        pendingAsks.push(UNREAD_COMMAND_ASK);
     }
   }
-  return names.size > 0 || unknown;
+  return affected;
 }
 
 const POSITIONAL =
@@ -5428,22 +5455,19 @@ function analyzeSegment(
     seg,
     chained && stages.some((stage) => stage.chdirs.length > 0) ? [null] : rmDirs,
   );
+  const globalWords = ctx.lookups.global.size > 0 ? rawStages.map(stageWords) : undefined;
+  const globallyAliased =
+    globalWords && expandGlobalAliases(seg, rawStages, globalWords, ctx, depth);
   stages.forEach((typed, i) => {
     if (i > 0) invalidateCheckoutBranches(ctx);
     const forms = stageForms(typed, ctx, seg);
     const stage = rawStages[i] as string;
-    const writesLookups =
-      i === stages.length - 1 &&
-      seg.joiner !== "&" &&
-      seg.joiner !== "|" &&
-      !/^coproc\s/.test(stage);
-    const { alias, global, function: functions, suffix, command } = ctx.lookups;
+    const { alias, function: functions, suffix, command } = ctx.lookups;
     const words =
-      alias.size || global.size || functions.size || suffix.size || command.size
-        ? stageWords(stage)
-        : [];
-    const globallyAliased =
-      global.size > 0 && expandGlobalAliases(stage, words, ctx, depth, writesLookups);
+      globalWords?.[i] ??
+      (alias.size || functions.size || suffix.size || command.size ? stageWords(stage) : []);
+    const pipelineContinues = i < stages.length - 1 || seg.joiner === "|";
+    const writesLookups = !pipelineContinues && seg.joiner !== "&" && !/^coproc\s/.test(stage);
     const functionCalled =
       words.length > 0 &&
       checkShellLookup(stage, commandWords(words), ctx, depth, typed, forms, writesLookups);
@@ -5525,7 +5549,7 @@ function analyzeSegment(
     const aliased =
       (!typed.commandQuoted &&
         (alias.has(typed.typed) || (typed.typed !== "" && alias.has(ANY_ALIAS)))) ||
-      globallyAliased ||
+      globallyAliased?.has(i) ||
       functionCalled;
     if (forms.length > 1 || aliased) {
       ctx.dir = null;
@@ -5711,12 +5735,13 @@ function analyzeCommand(
   depth: number,
   ctx: ShellCtx = rootCtx(),
   lookupWrites?: ShellCtx["lookups"],
-): void {
+): ShellScan {
   const scan = checkedShellScan(cmd);
   checkFindXargs(cmd);
   unwrapAndAnalyze(cmd, depth);
   checkInterpreterOneliners(cmd, depth);
   analyzeShell(cmd, depth, ctx, scan, lookupWrites);
+  return scan;
 }
 
 // Keywords in command position that a command follows (`if (true)`).
