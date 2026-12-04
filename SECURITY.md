@@ -588,9 +588,11 @@ safety-net uses. The permission prompt and the deny-list remain the boundary.
 
 The rule asks before recognized updates to `main` or `master` through
 `git push`, `git subtree push`, `git send-pack`, and relevant `gh api` writes.
-It blocks recognized forced updates, including to local remotes. A confirmed
-local remote can bypass a push prompt when the hook can rule out URL rewrites
-and relevant routing overrides. The hook also asks when it cannot resolve a
+It blocks recognized forced updates, including to local remotes, with one
+exception: a `--mirror` push to a confirmed local remote passes without a block
+or prompt, even though it can overwrite either branch. A confirmed local remote
+can also bypass a push prompt when the hook can rule out URL rewrites and
+relevant routing overrides. The hook also asks when it cannot resolve a
 push destination. See [the hook](./src/hooks/safety-net.ts) for the decision
 logic and [the tests](./tests/safety-net.test.ts) for ask, block, and allow
 cases, including refspecs, Git config, wrappers, expansions, and REST writes.
