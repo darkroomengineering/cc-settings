@@ -4607,6 +4607,14 @@ describe("TS safety-net — updates of main or master", () => {
       "set -A aliases p 'rm -rf ~'; p",
       `git \${x}(push|x) --force origin main`,
       "functions[sudo]='rm -rf ~'; 'sudo' ls",
+      `functions[p]='rm -rf ~'; V="x" p`,
+      "f(){ aliases[p]='rm -rf ~'; }; f; p",
+      `functions[f]="aliases[p]='rm -rf ~'"; f; p`,
+      "functions[p]='git push --force origin $argv[1]'; p main",
+      "functions[p]='git stash $argv[1]'; p clear",
+      `functions[p]='git stash "\${argv[1]}"'; p clear`,
+      "functions[p]='git $argv'; p stash clear",
+      "true | alias p='rm -rf ~'; p",
       "functions[p]='git stash $1'; p clear",
       "functions[p]='rm -rf $1'; p ~",
       "functions[p]='$1 -rf ~'; p rm",
@@ -4616,6 +4624,8 @@ describe("TS safety-net — updates of main or master", () => {
       test(`block: ${JSON.stringify(cmd)}`, () => expectBlock(cmd, feature));
     }
     for (const cmd of [
+      `functions[p]='printf "%s" "$argv[1,2]"'; p hello world`,
+      `functions[p]='printf "%s" "$^argv"'; p hello world`,
       "print -v 'aliases[p]' 'rm -rf ~'; p",
       "zstyle -s :demo code 'aliases[p]'; p",
       `typeset -g aliases[p]="$V"; p`,
