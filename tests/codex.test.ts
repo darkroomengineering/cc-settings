@@ -26,21 +26,35 @@ import { gitBashPath, prependTestPath } from "./support/portable-process.ts";
 // exit code with its stderr instead of on the test timeout.
 const SPAWNING_TEST_TIMEOUT_MS = 30_000;
 
+function waitForRelease(dir: string): string {
+  const shellDir = gitBashPath(dir);
+  return `attempts=0
+while [ ! -f '${shellDir}/release' ]; do
+  [ -d '${shellDir}' ] && [ "$attempts" -lt 3000 ] || exit 1
+  attempts=$((attempts + 1))
+  sleep 0.01
+done
+`;
+}
+
 async function verdictScenario(
   scenario: string,
   codexExec = (dir: string) =>
-    `touch '${gitBashPath(join(dir, "started"))}'\nwhile [ ! -f '${gitBashPath(join(dir, "release"))}' ]; do sleep 0.01; done\necho ok\n`,
+    `touch '${gitBashPath(join(dir, "started"))}'\n${waitForRelease(dir)}echo ok\n`,
+  { expectTimeout = false } = {},
 ): Promise<unknown> {
   const dir = await mkdtemp(join(tmpdir(), "cc-codex-verdict-"));
   try {
     const fake = join(dir, "codex");
+    const release = join(dir, "release");
     await writeFile(fake, `#!/bin/sh\nif [ "$1" = "login" ]; then exit 0; fi\n${codexExec(dir)}`);
     await chmod(fake, 0o755);
     const script = `
       import { readCodexVerdict, reconcile, runCodexExec } from ${JSON.stringify(resolve(import.meta.dir, "../src/lib/codex.ts"))};
       import { writeState } from ${JSON.stringify(resolve(import.meta.dir, "../src/lib/hook-runtime.ts"))};
       const started = ${JSON.stringify(join(dir, "started"))};
-      const release = ${JSON.stringify(join(dir, "release"))};
+      const release = ${JSON.stringify(release)};
+      const fake = ${JSON.stringify(fake)};
       ${scenario}
     `;
     const env: NodeJS.ProcessEnv = {
@@ -55,14 +69,23 @@ async function verdictScenario(
       env,
       stdout: "pipe",
       stderr: "pipe",
-      timeout: 10_000,
+      timeout: expectTimeout ? 2_000 : 10_000,
     });
     const [stdout, stderr, exit] = await Promise.all([
       new Response(child.stdout).text(),
       new Response(child.stderr).text(),
-      child.exited,
+      child.exited.then(async (code) => {
+        // Release the fixture before waiting for any pipes it still holds open.
+        await writeFile(release, "");
+        await Bun.sleep(50);
+        return code;
+      }),
     ]);
-    expect(exit, stderr).toBe(0);
+    if (expectTimeout) {
+      expect(child.killed, stderr).toBe(true);
+    } else {
+      expect(exit, stderr).toBe(0);
+    }
     return JSON.parse(stdout);
   } finally {
     await rm(dir, { recursive: true, force: true });
@@ -119,11 +142,50 @@ describe("persisted Codex verdict transitions", () => {
 
 describe("runCodexExec timeout", () => {
   test(
+    "the scenario timeout leaves no fake Codex process running",
+    async () => {
+      const result = await verdictScenario(
+        `
+          const shell = process.platform === "win32" ? Bun.which("bash") : "/bin/sh";
+          const fixture = Bun.spawn([shell, fake], { stdout: "ignore", stderr: "inherit" });
+          while (!(await Bun.file(started).exists())) await Bun.sleep(5);
+          console.log(JSON.stringify(fixture.pid));
+          await fixture.exited;
+        `,
+        undefined,
+        { expectTimeout: true },
+      );
+      const pid = z.int().positive().parse(result);
+
+      const deadline = performance.now() + 2_000;
+      do {
+        try {
+          process.kill(pid, 0);
+        } catch (error) {
+          if (error instanceof Error && "code" in error && error.code === "ESRCH") return;
+          throw error;
+        }
+        // On Linux an exited fixture stays visible as a zombie until its new parent reaps it.
+        if (
+          /^\d+ \(.*\) Z /.test(
+            await Bun.file(`/proc/${pid}/stat`)
+              .text()
+              .catch(() => ""),
+          )
+        )
+          return;
+        await Bun.sleep(10);
+      } while (performance.now() < deadline);
+      throw new Error(`Fake Codex (PID ${pid}) survived the scenario timeout`);
+    },
+    SPAWNING_TEST_TIMEOUT_MS,
+  );
+
+  test(
     "returns the partial output while a process Codex started still holds the pipes",
     async () => {
-      // The subshell exits at once, so the holder is no longer a descendant of
-      // the fake Codex and outlives the kill. It stops when the scenario
-      // directory, and with it the started marker, is removed.
+      // The subshell exits at once and reparents the holder, which outlives the
+      // fake Codex. The holder stops when cleanup removes its started marker.
       const result = await verdictScenario(
         `
         await writeState("codex-verdict.json", {
@@ -138,7 +200,7 @@ describe("runCodexExec timeout", () => {
         }));
       `,
         (dir) =>
-          `echo partial\n(sh -c 'touch "$0"; while [ -f "$0" ]; do sleep 0.01; done' '${gitBashPath(join(dir, "started"))}' &)\nwhile :; do sleep 0.01; done\n`,
+          `echo partial\n(sh -c 'touch "$0"; while [ -f "$0" ]; do sleep 0.01; done' '${gitBashPath(join(dir, "started"))}' &)\n${waitForRelease(dir)}`,
       );
       const { overshootMs, ...run } = z
         .object({
