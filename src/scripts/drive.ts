@@ -2,6 +2,7 @@
 import { createHash } from "node:crypto";
 import {
   existsSync,
+  lstatSync,
   mkdirSync,
   readdirSync,
   readFileSync,
@@ -12,7 +13,7 @@ import {
 } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import { parseArgs } from "node:util";
+import { isDeepStrictEqual, parseArgs } from "node:util";
 import { z } from "zod";
 
 const platformSchema = z.enum(["ios", "android"]);
@@ -26,29 +27,41 @@ const projectPath = z
 const iosFacts = z.object({
   scheme: z.string().min(1),
   bundleId: appId,
-  logSubsystem: z.string().min(1).optional(),
+});
+const iosProject = iosFacts.extend({ project: projectPath });
+const iosSpec = iosFacts.extend({ spec: projectPath });
+const logConfig = { logSubsystem: z.string().min(1).optional() };
+const androidConfig = z.object({
+  gradleDir: projectPath,
+  module: z
+    .string()
+    .regex(/^(?::[\w.-]+)*$/)
+    .refine((module) => !module.split(":").some((part) => part === "." || part === "..")),
+  applicationId: appId,
+  variant: z
+    .string()
+    .regex(/^(?:debug|[\w-]+Debug)$/)
+    .optional(),
 });
 const configSchema = z.object({
-  ios: z
-    .union([iosFacts.extend({ project: projectPath }), iosFacts.extend({ spec: projectPath })])
-    .optional(),
-  android: z
-    .object({
-      gradleDir: projectPath,
-      module: z.string().regex(/^(?::[\w.-]+)*$/),
-      applicationId: appId,
-    })
-    .optional(),
+  ios: z.union([iosProject.extend(logConfig), iosSpec.extend(logConfig)]).optional(),
+  android: androidConfig.optional(),
 });
 type Config = z.infer<typeof configSchema>;
 type IosConfig = NonNullable<Config["ios"]>;
-const stateSchema = z.partialRecord(
-  platformSchema,
-  z.object({
-    device: z.string().min(1),
-    product: z.string().min(1).optional(),
-  }),
-);
+const buildConfigSchema = z.union([iosProject, iosSpec, androidConfig]);
+type BuildConfig = z.infer<typeof buildConfigSchema>;
+const selectionSchema = z.object({
+  device: z.string().min(1),
+  artifact: z
+    .object({
+      product: z.string().min(1),
+      fingerprint: z.string(),
+      config: buildConfigSchema,
+    })
+    .optional(),
+});
+const stateSchema = z.partialRecord(platformSchema, selectionSchema);
 
 type Runner = (argv: string[], cwd: string) => string;
 interface Options {
@@ -59,11 +72,9 @@ interface Options {
 }
 
 const CONFIG = join(".claude", "drive.json");
+const IOS_OUTPUT = join(".claude", "drive-build", "ios");
 const ignored = new Set(["build", "DerivedData", "Pods", "node_modules", "vendor"]);
-const gradleFile = /^(?:build|settings)\.gradle(?:\.kts)?$/;
 const buildFile = /^build\.gradle(?:\.kts)?$/;
-const iosSource =
-  /\.(?:swift|m|mm|h|plist|xcconfig|metal|storyboard|xib)$|(?:^|\/)project\.ya?ml$|\.xcassets\//i;
 
 function runCommand(argv: string[], cwd: string): string {
   const result = Bun.spawnSync(argv, { cwd, stdout: "pipe", stderr: "pipe" });
@@ -350,7 +361,51 @@ function androidSerial(device: string, run: Runner, root: string, boot: boolean)
   );
 }
 
-function buildIos(root: string, config: IosConfig, device: string, run: Runner): string {
+function androidModuleDir(root: string, config: z.infer<typeof androidConfig>): string {
+  return join(root, config.gradleDir, ...config.module.split(":").filter(Boolean));
+}
+
+function inputDirectory(root: string, config: BuildConfig): string {
+  return "module" in config
+    ? androidModuleDir(root, config)
+    : dirname(join(root, "spec" in config ? config.spec : config.project));
+}
+
+function inputFingerprint(
+  root: string,
+  config: BuildConfig,
+  sourceRoot = inputDirectory(root, config),
+): string {
+  const android = "module" in config;
+  const configPath = join(root, CONFIG);
+  const driveOutput = join(root, ".claude", "drive-build");
+  const moduleOutput = join(sourceRoot, "build");
+  function* inputs(dir: string): Generator<string> {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const path = join(dir, entry.name);
+      if (
+        entry.name === ".git" ||
+        path === configPath ||
+        path === driveOutput ||
+        (entry.isDirectory() &&
+          (android
+            ? path === moduleOutput
+            : entry.name === "build" || entry.name === "DerivedData"))
+      )
+        continue;
+      if (entry.isDirectory()) yield* inputs(path);
+      else if (entry.isFile() || entry.isSymbolicLink()) yield relative(sourceRoot, path);
+    }
+  }
+  const hash = createHash("sha256");
+  for (const path of [...inputs(sourceRoot)].sort()) {
+    const { size, mtimeMs } = lstatSync(join(sourceRoot, path));
+    hash.update(JSON.stringify([path, size, mtimeMs]));
+  }
+  return hash.digest("hex");
+}
+
+function buildIos(root: string, config: IosConfig, device: string, run: Runner) {
   let project: string;
   if ("spec" in config) {
     const spec = join(root, config.spec);
@@ -372,8 +427,9 @@ function buildIos(root: string, config: IosConfig, device: string, run: Runner):
     "-destination",
     `platform=iOS Simulator,id=${device}`,
     "-derivedDataPath",
-    join(root, ".claude", "drive-build", "ios"),
+    join(root, IOS_OUTPUT),
   ];
+  const fingerprint = inputFingerprint(root, config);
   run(["xcodebuild", ...args, "-quiet", "build"], dirname(project));
   const apps = xcodeSettings(run, dirname(project), args);
   const settings = unique(
@@ -382,77 +438,46 @@ function buildIos(root: string, config: IosConfig, device: string, run: Runner):
   )?.buildSettings;
   if (!settings?.TARGET_BUILD_DIR || !settings.FULL_PRODUCT_NAME)
     throw new Error(`build did not report an app for ${config.bundleId}`);
-  return join(settings.TARGET_BUILD_DIR, settings.FULL_PRODUCT_NAME);
+  return { product: join(settings.TARGET_BUILD_DIR, settings.FULL_PRODUCT_NAME), fingerprint };
 }
 
-function buildAndroid(root: string, config: NonNullable<Config["android"]>, run: Runner): string {
+function buildAndroid(root: string, config: NonNullable<Config["android"]>, run: Runner) {
   const gradleDir = join(root, config.gradleDir);
   const wrapper = join(gradleDir, "gradlew");
+  const variant = config.variant ?? "debug";
+  const task = `assemble${variant.charAt(0).toUpperCase()}${variant.slice(1)}`;
+  const fingerprint = inputFingerprint(root, config);
   run(
-    [existsSync(wrapper) ? wrapper : "gradle", `${config.module}:assembleDebug`, "--console=plain"],
+    [existsSync(wrapper) ? wrapper : "gradle", `${config.module}:${task}`, "--console=plain"],
     gradleDir,
   );
   const apkDir = join(
-    gradleDir,
-    ...config.module.split(":").filter(Boolean),
+    androidModuleDir(root, config),
     "build",
     "outputs",
     "apk",
+    variant === "debug" ? "" : variant.slice(0, -"Debug".length),
+    "debug",
   );
   const metadataSchema = z.object({
     applicationId: z.string(),
     variantName: z.string(),
     elements: z.array(z.object({ outputFile: z.string(), filters: z.array(z.unknown()) })),
   });
-  const outputs = [];
-  if (existsSync(apkDir)) {
-    for (const path of files(apkDir)) {
-      if (basename(path) !== "output-metadata.json") continue;
-      const metadata = metadataSchema.parse(readJson(path));
-      if (
-        !metadata.variantName.toLowerCase().endsWith("debug") ||
-        metadata.applicationId !== config.applicationId
-      )
-        continue;
-      for (const output of metadata.elements) {
-        if (!output.filters.length) outputs.push(join(dirname(path), output.outputFile));
-      }
-    }
-  }
+  const path = join(apkDir, "output-metadata.json");
+  const metadata = existsSync(path) ? metadataSchema.parse(readJson(path)) : undefined;
+  const outputs =
+    metadata?.variantName === variant && metadata.applicationId === config.applicationId
+      ? metadata.elements
+          .filter(({ filters }) => !filters.length)
+          .map(({ outputFile }) => join(apkDir, outputFile))
+      : [];
   const product = unique(outputs, "matching debug APKs");
   if (!product)
     throw new Error(
       `build did not produce a universal debug APK for ${config.applicationId}; check android.applicationId in ${CONFIG}`,
     );
-  return product;
-}
-
-function checkFresh(root: string, config: Config, platform: Platform, product: string): void {
-  let built = statSync(product).mtimeMs;
-  if (platform === "ios") {
-    for (const file of files(product)) built = Math.max(built, statSync(file).mtimeMs);
-  }
-  let newest: string | undefined;
-  let newestTime = built;
-  const sourceRoot =
-    platform === "android" && config.android ? join(root, config.android.gradleDir) : root;
-  for (const path of files(sourceRoot)) {
-    const name = relative(sourceRoot, path).split(sep).join("/");
-    const relevant =
-      platform === "ios"
-        ? iosSource.test(name) ||
-          ((!config.ios || !("spec" in config.ios)) && name.endsWith(".xcodeproj/project.pbxproj"))
-        : name.split("/").slice(0, -1).includes("src") ||
-          gradleFile.test(basename(path)) ||
-          /(?:gradle\.properties|\.versions\.toml|gradle-wrapper\.properties)$/.test(path);
-    if (!relevant) continue;
-    const time = statSync(path).mtimeMs;
-    if (time > newestTime) {
-      newest = relative(root, path);
-      newestTime = time;
-    }
-  }
-  if (newest) throw new Error(`build is older than ${newest}; run drive build ${platform}`);
+  return { product, fingerprint };
 }
 
 function launch(
@@ -506,6 +531,7 @@ function logs(
   platform: Platform,
   device: string,
   since: string,
+  debug: boolean,
   run: Runner,
 ): string {
   const duration = since.match(/^(\d+)([smhd])$/);
@@ -524,6 +550,8 @@ function logs(
       device,
       "log",
       "show",
+      "--info",
+      ...(debug ? ["--debug"] : []),
       "--style",
       "compact",
       "--predicate",
@@ -590,6 +618,7 @@ export function drive(
       "dry-run": { type: "boolean" },
       since: { type: "string" },
       grep: { type: "string" },
+      debug: { type: "boolean" },
     },
   });
   const [command, platformArg, requestedDevice, extra] = positionals;
@@ -604,9 +633,12 @@ export function drive(
   }
   if (
     (command !== "init" && (values.force || values["dry-run"])) ||
-    (command !== "logs" && (values.since !== undefined || values.grep !== undefined))
+    (command !== "logs" &&
+      (values.since !== undefined || values.grep !== undefined || values.debug))
   ) {
-    throw new Error("--force and --dry-run apply to init; --since and --grep apply to logs");
+    throw new Error(
+      "--force and --dry-run apply to init; --since, --grep and --debug apply to logs",
+    );
   }
   if (
     extra !== undefined ||
@@ -646,7 +678,7 @@ export function drive(
   if (!config.ios && !config.android) throw new Error(`no platforms configured in ${path}`);
   const statePath = driveStatePath(root, home);
   const readState = () => (existsSync(statePath) ? stateSchema.parse(readJson(statePath)) : {});
-  const save = (p: Platform, selection: { device: string; product?: string }) => {
+  const save = (p: Platform, selection: z.infer<typeof selectionSchema>) => {
     mkdirSync(dirname(statePath), { recursive: true });
     const temp = `${statePath}.${crypto.randomUUID()}.tmp`;
     writeFileSync(temp, `${JSON.stringify({ ...readState(), [p]: selection }, null, 2)}\n`, {
@@ -667,26 +699,43 @@ export function drive(
       throw new Error(`invalid ${p} device identifier: ${requestedDevice}`);
     }
     const device = requestedDevice ?? saved?.device ?? defaultDevice(p, run, root, print);
-    if (device !== saved?.device) save(p, { device, product: saved?.product });
+    if (device !== saved?.device) save(p, { device, artifact: saved?.artifact });
     if (command === "device") {
       print(`${p}: ${device}`);
     } else if (command === "build") {
       save(p, { device });
-      const product =
+      const result =
         p === "ios" && config.ios
           ? buildIos(root, config.ios, device, run)
           : config.android && buildAndroid(root, config.android, run);
-      if (!product || !existsSync(product))
+      if (!result || !existsSync(result.product))
         throw new Error(`build product is missing; check ${CONFIG}`);
-      save(p, { device, product });
-      print(product);
+      save(p, { device, artifact: { ...result, config: buildConfigSchema.parse(config[p]) } });
+      print(result.product);
     } else if (command === "launch") {
-      if (!saved?.product || !existsSync(saved.product))
+      const artifact = saved?.artifact;
+      if (!artifact || !existsSync(artifact.product))
         throw new Error(`no build product; run drive build ${p}`);
-      checkFresh(root, config, p, saved.product);
-      print(launch(root, config, p, device, saved.product, run));
+      const target = buildConfigSchema.parse(config[p]);
+      if (!isDeepStrictEqual(target, artifact.config))
+        throw new Error(`build configuration changed; run drive build ${p}`);
+      const sourceRoot = inputDirectory(root, target);
+      if (
+        !existsSync(sourceRoot) ||
+        inputFingerprint(root, target, sourceRoot) !== artifact.fingerprint
+      )
+        throw new Error(`build is older than the current inputs; run drive build ${p}`);
+      print(launch(root, config, p, device, artifact.product, run));
     } else {
-      const output = logs(root, config, p, device, values.since ?? "5m", run);
+      const output = logs(
+        root,
+        config,
+        p,
+        device,
+        values.since ?? "5m",
+        values.debug ?? false,
+        run,
+      );
       print(
         output
           .split("\n")

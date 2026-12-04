@@ -6,6 +6,7 @@ import {
   mkdtempSync,
   readFileSync,
   realpathSync,
+  renameSync,
   rmSync,
   utimesSync,
   writeFileSync,
@@ -155,8 +156,9 @@ test("device saves its selection at the first 16 hex characters of the project r
   expect(cli(["device"])).toEqual([`ios: ${udid}`]);
 });
 
-test("launch refuses a stale iOS app before any simulator calls", () => {
-  const source = iosFixture();
+test("launch refuses an iOS app after a localized resource edit before any simulator calls", () => {
+  iosFixture();
+  const resource = file("ios/Camera/en.lproj/Localizable.strings", '"title" = "Record";');
   cli(["init"]);
   cli(["device", "ios", udid]);
   const products = join(cwd, ".claude/drive-build/ios/Build/Products/Debug-iphonesimulator");
@@ -182,13 +184,8 @@ test("launch refuses a stale iOS app before any simulator calls", () => {
       ]);
     }),
   ).toEqual([product]);
-  utimesSync(product, 1000, 1000);
-  utimesSync(source, 2000, 2000);
-  const spec = join(cwd, "ios/project.yml");
-  utimesSync(spec, 1000, 1000);
-  expect(() => cli(["launch", "ios"])).toThrow(
-    "build is older than ios/Camera/Record.swift; run drive build ios",
-  );
+  writeFileSync(resource, '"title" = "Start recording";');
+  expect(() => cli(["launch", "ios"])).toThrow(/build is older.*run drive build ios/);
 });
 
 test("Android uses the debug APK metadata and launcher activity, and refuses an APK after a source edit", () => {
@@ -234,9 +231,127 @@ test("Android uses the debug APK metadata and launcher activity, and refuses an 
   expect(calls[1]).toEqual(["-s", "emulator-5554", "install", "-r", apk]);
   expect(calls.at(-1)?.slice(-2)).toEqual(["-n", "dev.test.camera/.MainActivity"]);
   utimesSync(source, now + 20, now + 20);
-  expect(() => cli(["launch", "android"])).toThrow(
-    "build is older than android/mobile/camera/src/main/Record.kt; run drive build android",
+  expect(() => cli(["launch", "android"])).toThrow(/build is older.*run drive build android/);
+});
+
+test("launch detects renamed, deleted, and edited resources regardless of APK mtime", () => {
+  androidFixture();
+  const resource = file("android/mobile/camera/src/main/res/drawable/logo.png", "original");
+  const apkDir = "android/mobile/camera/build/outputs/apk/debug";
+  const apk = file(`${apkDir}/camera.apk`, "");
+  file(
+    `${apkDir}/output-metadata.json`,
+    JSON.stringify({
+      applicationId: "dev.test.camera",
+      variantName: "debug",
+      elements: [{ outputFile: "camera.apk", filters: [] }],
+    }),
   );
+  cli(["init"]);
+  cli(["device", "android", "emulator-5554"]);
+  const build = () => cli(["build", "android"], () => "");
+  const expectStale = () =>
+    expect(() => cli(["launch", "android"])).toThrow(/build is older.*run drive build android/);
+  const renamed = join(dirname(resource), "renamed.png");
+  utimesSync(resource, 1000, 1000);
+  const future = Date.now() / 1000 + 10;
+  utimesSync(apk, future, future);
+  build();
+  renameSync(resource, renamed);
+  expectStale();
+  build();
+  writeFileSync(renamed, "edited size");
+  utimesSync(renamed, 1000, 1000);
+  expectStale();
+  build();
+  rmSync(renamed);
+  expectStale();
+});
+
+test("Android builds and selects only the requested variant's APK", () => {
+  androidFixture();
+  const apkRoot = "android/mobile/camera/build/outputs/apk";
+  for (const [dir, variantName] of [
+    ["debug", "debug"],
+    ["demo/debug", "demoDebug"],
+    ["other/debug", "otherDebug"],
+  ]) {
+    file(
+      `${apkRoot}/${dir}/output-metadata.json`,
+      JSON.stringify({
+        applicationId: "dev.test.camera",
+        variantName,
+        elements: [{ outputFile: "camera.apk", filters: [] }],
+      }),
+    );
+    file(`${apkRoot}/${dir}/camera.apk`, "");
+  }
+  cli(["init"]);
+  cli(["device", "android", "emulator-5554"]);
+  for (const [dir, variant] of [
+    ["debug", undefined],
+    ["demo/debug", "demoDebug"],
+  ]) {
+    file(
+      ".claude/drive.json",
+      JSON.stringify({
+        android: {
+          gradleDir: "android",
+          module: ":mobile:camera",
+          applicationId: "dev.test.camera",
+          variant,
+        },
+      }),
+    );
+    if (variant)
+      expect(() => cli(["launch", "android"])).toThrow(
+        /build configuration changed.*run drive build android/,
+      );
+    expect(
+      cli(["build", "android"], (argv) => {
+        expect(argv[1]).toBe(`:mobile:camera:assemble${variant ? "DemoDebug" : "Debug"}`);
+        return "";
+      }),
+    ).toEqual([join(cwd, apkRoot, `${dir}/camera.apk`)]);
+  }
+});
+
+test("launch requires a rebuild after a build configuration change", () => {
+  file("Camera.xcodeproj/project.pbxproj", "");
+  const products = join(cwd, ".claude/drive-build/ios");
+  const config = { project: "Camera.xcodeproj", scheme: "Camera QA", bundleId: "dev.test.Camera" };
+  file(".claude/drive.json", JSON.stringify({ ios: config }));
+  cli(["device", "ios", udid]);
+  cli(["build", "ios"], (argv) => {
+    if (argv.includes("build")) {
+      file(".claude/drive-build/ios/Camera.app/Info.plist", "");
+      return "";
+    }
+    return JSON.stringify([
+      {
+        buildSettings: {
+          WRAPPER_EXTENSION: "app",
+          PRODUCT_BUNDLE_IDENTIFIER: config.bundleId,
+          TARGET_BUILD_DIR: products,
+          FULL_PRODUCT_NAME: "Camera.app",
+        },
+      },
+    ]);
+  });
+  file(".claude/drive.json", JSON.stringify({ ios: { ...config, logSubsystem: "dev.test.logs" } }));
+  cli(["launch", "ios"], (argv) =>
+    argv.includes("list")
+      ? JSON.stringify({
+          devices: {
+            "com.apple.CoreSimulator.SimRuntime.iOS-26-0": [
+              { udid, name: "iPhone", state: "Booted" },
+            ],
+          },
+        })
+      : "",
+  );
+  file(".claude/drive.json", JSON.stringify({ ios: { ...config, scheme: "Camera" } }));
+  expect(() => cli(["launch", "ios"])).toThrow(/build configuration changed.*run drive build ios/);
 });
 
 test("iOS logs filter by subsystem, time and literal text and return the last 300 matches", () => {
@@ -251,6 +366,7 @@ test("iOS logs filter by subsystem, time and literal text and return the last 30
       udid,
       "log",
       "show",
+      "--info",
       "--style",
       "compact",
       "--predicate",
@@ -263,6 +379,19 @@ test("iOS logs filter by subsystem, time and literal text and return the last 30
   expect(output?.split("\n")).toHaveLength(300);
   expect(output?.split("\n").at(0)).toBe("[capture] 10");
   expect(output?.split("\n").at(-1)).toBe("[capture] 309");
+});
+
+test("iOS logs include debug entries only when requested", () => {
+  iosFixture();
+  cli(["init"]);
+  cli(["device", "ios", udid]);
+  for (const flags of [[], ["--debug"]]) {
+    cli(["logs", "ios", ...flags], (argv) => {
+      expect(argv).toContain("--info");
+      expect(argv.includes("--debug")).toBe(flags.length > 0);
+      return "";
+    });
+  }
 });
 
 test("Android logs select only the app PID and apply the time window", () => {
