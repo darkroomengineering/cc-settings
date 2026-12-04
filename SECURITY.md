@@ -549,7 +549,7 @@ safety-net uses. The permission prompt and the deny-list remain the boundary.
 - `git rebase`, `git am` and `git pull` with `--no-verify`.
 - `declare -x HUSKY=0`, and a command word held in a variable that is not set
   on the command line (`$TOOL pr create ...`).
-- `GIT_DIR=... gh ...` and `git -c alias.c='commit --no-verify' c`.
+- `GIT_DIR=... gh ...`.
 - Commands inside `$(( ))` arithmetic.
 - Interpreter one-liners that read secrets (`python3 -c`, `node -e`,
   `bun -e`), `grep -r` over a directory that holds a secret file, and paths
@@ -579,9 +579,10 @@ safety-net uses. The permission prompt and the deny-list remain the boundary.
   count, and a reader anywhere in the command then blocks. The main-push rule
   is the exception: a push whose command word, destination, branch or
   repository it cannot read asks instead of passing (see below).
-- A push of main from inside a script file, a git alias or a git hook, and
-  the submodule pushes that `push.recurseSubmodules=on-demand` or
-  `submodule.recurse=true` in git config adds (only the
+- A push of main from inside a script file, a Git alias configured outside
+  the command line, or a git hook, and the submodule pushes that
+  `push.recurseSubmodules=on-demand` or `submodule.recurse=true` in git config
+  adds (only the
   `--recurse-submodules=on-demand` and `=only` flags ask).
 
 ### What the main-push rule reads, and its known limits
@@ -609,7 +610,7 @@ CRLF is treated as a continuation even where Bash splits the line.
 
 **Known limits**
 
-- **Git routing.** Abbreviated long options and config changes through `HOME`,
+- **Git routing.** Config changes through `HOME`,
   `XDG_CONFIG_HOME`, `include.path`, and `GIT_COMMON_DIR` can escape routing
   analysis. Git config read failures disable the local-remote exemption, and
   implicit refspecs can fall back to the current branch. Upstream routing for a
@@ -646,13 +647,8 @@ CRLF is treated as a continuation even where Bash splits the line.
   matching Git subcommand glob may expand to other arguments the hook never
   sees. Globs and brace lists in Git commands behind unknown wrappers, and
   subcommand globs behind unreadable command words, can also escape analysis.
-- **Subcommand guesses.** The push and hook-skip rules can guess an unreadable
-  Git subcommand when they recognize the Git command word. Other destructive
-  Git checks need a known subcommand.
-  The hook reads parameter default text in command position only, so a
-  default in an argument can hide a destructive flag or subcommand. The
-  AI-attribution check reads raw commit text and can miss expanded subcommands
-  or commands that use Git global options.
+- **Commit attribution.** The AI-attribution check reads raw commit text and
+  can miss expanded subcommands or commands that use Git global options.
 - **Aliases.** zsh global aliases are treated as ordinary command aliases.
   Suffix aliases, startup-file aliases, whole-table assignments, and
   definitions in unreadable or sourced text are outside the analysis. Some
