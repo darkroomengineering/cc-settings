@@ -54,9 +54,7 @@ test("README.md counts match the files and configured hooks", () => {
   const readme = read("README.md");
   const hooks = HooksBlock.parse(JSON.parse(read("config/40-hooks.json")).hooks);
   const events = Object.values(hooks).filter((groups) => groups.length > 0);
-  const commands = events
-    .flatMap((groups) => groups.flatMap((group) => group.hooks))
-    .filter((hook) => hook.type === "command");
+  const commands = events.flatMap((groups) => groups.flatMap((group) => group.hooks));
   const count = String.raw`\b(\d+|[a-z]+(?:-[a-z]+)?)`;
   const hookClaim = readme.match(new RegExp(`${count} hooks on ${count} lifecycle events`, "i"));
 
@@ -72,7 +70,7 @@ test("README.md counts match the files and configured hooks", () => {
     documentedCount(readme.match(new RegExp(`${count} stack profiles`, "i"))?.[1]),
     "stack profiles",
   ).toBe(filesIn("profiles").length);
-  expect(documentedCount(hookClaim?.[1]), "hook commands").toBe(commands.length);
+  expect(documentedCount(hookClaim?.[1]), "hooks").toBe(commands.length);
   expect(documentedCount(hookClaim?.[2]), "lifecycle events").toBe(events.length);
 });
 
@@ -118,6 +116,9 @@ test("Claude and Codex name the same agents for shared delegation routes", () =>
   const claude = agentRoutes(read("CLAUDE-FULL.md"));
   const codex = agentRoutes(read("codex/AGENTS.append.md"));
   expect(codex.size).toBeGreaterThan(0);
+  const security = "auth, payments, crypto, input validation";
+  expect(claude.get(security), security).toBe("security-reviewer");
+  expect(codex.get(security), security).toBe("security-reviewer");
   for (const [work, agent] of codex) {
     expect(claude.get(work), work).toBe(agent);
   }
