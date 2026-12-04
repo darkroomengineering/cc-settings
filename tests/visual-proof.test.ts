@@ -10,6 +10,7 @@ import {
   ghBodyCommands,
   main,
 } from "../src/hooks/visual-proof.ts";
+import { shellWords } from "../src/lib/hook-command.ts";
 import { captureIO, HookBlocked } from "../src/lib/hook-runtime.ts";
 
 let root: string;
@@ -242,10 +243,41 @@ describe("GitHub bodies", () => {
     "printf '%s' Draft | tee -a other.md b.md >/dev/null && gh pr create -F b.md",
     "cat > b.md <<'EOF'\nDraft\nEOF\ngh pr create --body-file b.md",
     "printf '%s' Draft > plain/b.md && cd plain && gh issue create -F ./b.md",
+    "cp draft.md b.md && gh issue create -F b.md",
+    "mv draft.md b.md && gh issue create -F b.md",
+    "sed -i 's/a/b/' b.md && gh issue create -F b.md",
+    "sed -i '' 's/a/b/' b.md && gh issue create -F b.md",
+    "sed -i '' -e 's/a/b/' other.md b.md && gh issue create -F b.md",
+    "install -m 600 draft.md b.md && gh issue create -F b.md",
+    "cp b.md plain && gh issue create -F plain/b.md",
+    "cp --target-directory=plain b.md && gh issue create -F plain/b.md",
+    "bash -c 'cp draft.md b.md' && gh issue create -F b.md",
+    "cp draft.md b.md && sh -c 'gh issue create -F b.md'",
   ])("requires a separate Bash call to write the submitted file: %s", async (command) => {
     expect(await run(command, root)).toContain(
       "Write the body file in a separate Bash call, then submit",
     );
+  });
+
+  test("allows a clean body when its file is written after the submission", async () => {
+    await bodyFile("write-after.md", "Uses the existing body.");
+    expect(
+      await run("gh issue create -F write-after.md && echo done >> write-after.md", root),
+    ).toBeNull();
+  });
+
+  test("uses the local cwd in subshells and the outer cwd after them", async () => {
+    await mkdir(join(notARepo, "docs"));
+    await writeFile(join(notARepo, "scoped.md"), "Clean.");
+    await writeFile(join(notARepo, "docs/scoped.md"), "Prose — with a dash.");
+    const gh = "gh issue create -F scoped.md";
+    expect(await run(`(cd docs && ${gh})`, notARepo)).toContain("em dash");
+    expect(await run(`cd docs && ${gh}`, notARepo)).toContain("em dash");
+    expect(await run(`cd docs && ( ${gh} )`, notARepo)).toContain("em dash");
+    expect(await run(`(cd docs && true); ${gh}`, notARepo)).toBeNull();
+    expect(await run(`cd docs | ${gh}`, notARepo)).toBeNull();
+    expect(await run(`echo x | cd docs && ${gh}`, notARepo)).toBeNull();
+    expect(await run(`(echo x) | (cd docs && ${gh})`, notARepo)).toContain("em dash");
   });
 
   test("allows reading an existing body and writing to a different path", async () => {
@@ -296,7 +328,7 @@ describe("GitHub bodies", () => {
     expect(await run(command, logicRepo)).toContain(fileInstruction);
   });
 
-  test.each(["~/b.md", '"$HOME/b.md"', `"\${HOME}/b.md"`])(
+  test.each(["~/b.md", "$HOME/b.md", `\${HOME}/b.md`, '"$HOME/b.md"', `"\${HOME}/b.md"`])(
     "checks wording in a home-relative body file at %s",
     async (path) => {
       await bodyFile("b.md", "Delve into the details.");
@@ -315,6 +347,18 @@ describe("GitHub bodies", () => {
       expect(JSON.parse(proc.stdout.toString()).reason).toContain(
         'filler phrase "Delve" on line 1',
       );
+    },
+  );
+
+  test.each(["$HOME", `\${HOME}`, "~"])(
+    "reads a single-quoted %s path literally",
+    async (prefix) => {
+      await mkdir(join(notARepo, prefix), { recursive: true });
+      const path = `${prefix}/literal.md`;
+      await writeFile(join(notARepo, path), "Clean.");
+      expect(await run(`gh issue create -F '${path}'`, notARepo)).toBeNull();
+      await writeFile(join(notARepo, path), "Prose — with a dash.");
+      expect(await run(`gh issue create --body-file='${path}'`, notARepo)).toContain("em dash");
     },
   );
 
@@ -389,9 +433,58 @@ describe("GitHub bodies", () => {
     "Call `Delve` and check ``a `quoted` name — Delve``.",
     "```text\nDelve — cutting-edge\n```",
     "~~~~text\nDelve — cutting-edge\n~~~\nDelve\n~~~~",
+    "Summary.\n\n    Delve — cutting-edge\n\tAnother — line",
+    "Summary.\r\n\r\n\tDelve — cutting-edge",
+    "> ````text\n> Delve — cutting-edge\n> ````",
+    "> > ~~~\n> > Delve — cutting-edge\n> > ~~~",
+    "```\n> Delve — cutting-edge\n```",
   ])("ignores wording in Markdown code: %s", async (body) => {
     const file = await bodyFile("code.md", body);
     expect(await run(`gh issue create -F "${file}"`, notARepo)).toBeNull();
+  });
+
+  test.each([
+    ["Summary.\n    Prose — continued.", 2],
+    ["Summary.\n\n    Code — here.\n\nProse — here.", 5],
+    ["> ```\n> Code — here.\n\nProse — here.", 4],
+  ])("checks prose around Markdown code: %s", async (body, line) => {
+    const file = await bodyFile("code-boundaries.md", body);
+    expect(await run(`gh issue create -F "${file}"`, notARepo)).toContain(
+      `em dash on line ${line}`,
+    );
+  });
+
+  test.each([String.raw`\xe2\x80\x94`, String.raw`\342\200\224`, String.raw`\xe2\200\x94`])(
+    "checks wording encoded as ANSI-C bytes: %s",
+    async (bytes) => {
+      expect(await run(`gh issue comment 12 -b $'a ${bytes} b'`, notARepo)).toContain("em dash");
+    },
+  );
+
+  test("preserves ANSI-C escapes outside valid UTF-8 byte sequences", () => {
+    expect(shellWords(String.raw`$'\xff\xe2\x80\x94\300\200\777\u00e2\n\\xe2'`)).toEqual([
+      "ÿ—À\u0080ÿâ\n\\xe2",
+    ]);
+  });
+
+  test.each(["bash -c 'gh pr create -b Draft'", "BASH -c 'gh pr create -b Draft'"])(
+    "checks a PR body submitted through %s",
+    async (command) => {
+      expect(await run(command, root)).toContain("Write the body to a file");
+    },
+  );
+
+  test.each([
+    "bash -c 'gh issue create -F wrapped.md'",
+    "sh -c 'gh issue create -F wrapped.md'",
+    "zsh -c 'gh issue create -F wrapped.md'",
+    "flock /tmp/lock -c 'gh issue create -F wrapped.md'",
+    "flock /tmp/lock gh issue create -F wrapped.md",
+    "script -c 'gh issue create -F wrapped.md' /dev/null",
+    "script -q /dev/null gh issue create -F wrapped.md",
+  ])("checks a body file submitted by %s", async (command) => {
+    await bodyFile("wrapped.md", "Prose — with a dash.");
+    expect(await run(command, root)).toContain("em dash");
   });
 
   test("reports the original prose line after a fenced block", async () => {
