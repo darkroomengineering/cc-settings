@@ -743,6 +743,71 @@ describe("TS safety-net — find/xargs → BLOCK", () => {
   test("xargs rm -rf", () => expectBlock("ls | xargs rm -rf"));
 });
 
+describe("TS safety-net — shell scanner regressions → BLOCK", () => {
+  for (const cmd of [
+    "cat <<EOF\r \nEOF\r\nrm -rf /\n",
+    "cat <<EOF\r \nEOF\r\ngit stash clear\n",
+    "cat <<EOF\r;echo\nEOF\r\ngit stash clear\n",
+    "cat <<'EOF\r'\nEOF\r\ngit stash clear\n",
+    "echo hi \\\r\ncat ~/.ssh/id_rsa",
+    "echo hi \\\r\npkill node",
+    "echo $(echo a \\\r\ncat ~/.ssh/id_rsa)",
+    "cat <<EOF\nx\\\r\nEOF\nrm -rf /\n",
+    "bash -c $'echo hi\\cJgit stash clear'",
+    "bash -c $'echo hi\\cJcat ~/.ssh/id_rsa'",
+    "bash -c $'echo hi\\cjgit push -uf'",
+    "find . -fprint x\r -delete",
+    "if true\nthen pkill node\nfi",
+  ]) {
+    test(JSON.stringify(cmd), () => expectBlock(cmd));
+  }
+});
+
+describe("TS safety-net — ANSI-C control escapes", () => {
+  for (const cmd of [
+    "bash -c $'echo hi\\c;git stash clear'",
+    "bash -c $'echo hi\\c;cat ~/.ssh/id_rsa'",
+    "bash -c $'echo hi\\c&git push -uf'",
+    "bash -c $'echo hi\\c|pkill node'",
+    "zsh -c $'echo hi\\c;git stash clear'",
+    "eval $'echo hi\\c;git stash clear'",
+    "sh -c $'echo hi\\c\\ngit stash clear'",
+    "bash -c $'echo \\c\\\\\\ngit stash clear'",
+  ]) {
+    test(JSON.stringify(cmd), () => expectBlock(cmd));
+  }
+  test("allow a tab escape", () => expectAllow("echo $'a\\tb'"));
+});
+
+describe("TS safety-net — carriage returns in heredoc delimiters", () => {
+  for (const cmd of [
+    "cat <<'EOF\r'\nEOF\ncat <<'ZZZ'\nEOF\r\ngit stash clear\n",
+    "cat <<'EOF\r'\nEOF\ncat <<'ZZZ'\nEOF\r\ncat ~/.ssh/id_rsa\n",
+    "cat <<'EOF\r'\nEOF\ncat <<'ZZZ'\nEOF\r\npkill node\n",
+    "cat <<'EOF\r'\nEOF\ncat <<'ZZZ'\nEOF\r\ngit push -uf\n",
+    "cat <<EOF\r \nEOF\ncat <<'ZZZ'\nEOF\r\ngit stash clear\n",
+    "cat <<EOF\r\nEOF\ncat <<'ZZZ'\nEOF\r\ngit stash clear\n",
+    "cat <<EOF\nEOF\r\ncat <<'ZZZ'\nEOF\ngit stash clear\n",
+    "cat <<EOF\nEOF\r\necho '\nEOF\ngit stash clear\n'\n",
+  ]) {
+    test(JSON.stringify(cmd), () => expectBlock(cmd));
+  }
+  test("allow an exact delimiter", () => expectAllow("cat <<EOF\nhi\nEOF\n"));
+});
+
+describe("TS safety-net — decoded shell words containing NUL", () => {
+  for (const cmd of [
+    "git stash $'clear\\x00'",
+    "git stash $'clear\\0'",
+    "bash -c $'git stash clear\\x00 --help'",
+    "git stash $'clear\\000'",
+    "git stash $'clear\\u0000'",
+  ]) {
+    test(JSON.stringify(cmd), () => expectBlock(cmd));
+  }
+  test("allow an ANSI-C quoted word without NUL", () => expectAllow("printf '%s' $'ab'"));
+});
+
 describe("TS safety-net — shell wrappers → BLOCK", () => {
   test("bash -c 'rm -rf /'", () => expectBlock("bash -c 'rm -rf /'"));
   test("sh -c 'git stash clear'", () => expectBlock("sh -c 'git stash clear'"));
@@ -2570,6 +2635,32 @@ describe("TS safety-net — updates of main or master", () => {
       expectBlock("cat <<EOF\n$(rm -rf ~)\nEOF"));
   });
 
+  describe("shell blanks before comments", () => {
+    test.each([
+      "X\u3000#;/bin/rm -rf /",
+      "X\u3000#;echo hello && rm -rf /",
+      "X\u3000#;git push -uf",
+      "X\u3000#;git checkout .",
+      "X\u3000#;ls; git stash clear",
+      "X\u3000#;export HUSKY; HUSKY=0; git commit -m x",
+      "X\u00a0#;git push -uf",
+      "X\u00a0#;ls; git stash clear",
+      "X\ufeff#;git push -uf",
+      "X\ufeff#;ls; git stash clear",
+      "bash -c $'X\u3000#;git stash clear'",
+      "bash -c $'X\\xa0#;git push -uf'",
+      "bash -c $'X\\xe3\\x80\\x80#;git push -uf'",
+      "bash -c $'X\\xe3\\x80\\x80#;ls; git stash clear'",
+    ])("block: %s", (command) => expectBlock(command));
+
+    test("allow: an ASCII blank starts a comment", () => expectAllow("echo hi # rm -rf /"));
+  });
+
+  describe("ANSI-C octal escapes wrap to one byte", () => {
+    test("block: octal escape for a root path", () => expectBlock("rm -rf $'\\457'*"));
+    test("block: octal escape for a secret path", () => expectBlock("cat ~/$'\\456'ssh/id_rsa"));
+  });
+
   describe("# inside ${...} is not a comment", () => {
     for (const cmd of [
       `echo \${x:-a #b}; rm -rf ~`,
@@ -2660,8 +2751,10 @@ describe("TS safety-net — updates of main or master", () => {
       expectBlock("cat <<E\\\nOF\nbody\nEOF\ngit stash clear"));
     test("block: g\\<newline>it stash clear is git stash clear", () =>
       expectBlock("g\\\nit stash clear"));
-    test("block: a backslash before CRLF joins words", () => expectBlock("git stash \\\r\nclear"));
-    test("block: a backslash before CRLF joins a word", () => expectBlock("g\\\r\nit stash clear"));
+    test("allow: a backslash before CRLF does not join words", () =>
+      expectAllow("git stash \\\r\nclear"));
+    test("allow: a backslash before CRLF does not join a word", () =>
+      expectAllow("g\\\r\nit stash clear"));
     test("block: a backslash-newline inside single quotes stays text", () =>
       expectBlock("echo 'x \\\n'; git stash clear"));
     test("allow: a backslash-newline inside double quotes joins the quoted text", () =>

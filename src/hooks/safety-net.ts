@@ -46,6 +46,7 @@ import {
   continuationAt,
   decodeBacktick,
   heredocLine,
+  isHeredocEnd,
   joinContinuations,
   opensExpansion,
   type ParsedShellCommand,
@@ -53,11 +54,13 @@ import {
   parseShellCommand,
   readHeredocWord,
   type SegmentRange,
+  SHELLS,
   type ShellScan,
   type ShellSegment,
   SUBSTITUTION,
   safetyNetAllow,
   scanShell,
+  shellCommandString,
   shellWords,
   splitPipes,
 } from "../lib/hook-command.ts";
@@ -142,10 +145,10 @@ function tokenizeArgs(args: string): string[] {
   let i = 0;
   const n = args.length;
   while (i < n) {
-    while (i < n && /\s/.test(args[i] as string)) i++;
+    while (i < n && /[ \t]/.test(args[i] as string)) i++;
     if (i >= n) break;
     let tok = "";
-    while (i < n && !/\s/.test(args[i] as string)) {
+    while (i < n && !/[ \t]/.test(args[i] as string)) {
       const c = args[i] as string;
       if (c === '"' || c === "'") {
         const quote = c;
@@ -228,9 +231,10 @@ function analyzeRmPortion(rmPortion: string, cmd: string, dirs?: readonly (strin
   // Need to detect recursive + force. The flags may be combined (-rf), split
   // (-r -f), or long (--recursive / --force).
   const hasRecursive =
-    /\s-[a-zA-Z]*[rR]/.test(` ${rmPortion}`) || /\s--recursive(\s|$)/.test(` ${rmPortion}`);
+    /[ \t]-[a-zA-Z]*[rR]/.test(` ${rmPortion}`) ||
+    /[ \t]--recursive([ \t]|$)/.test(` ${rmPortion}`);
   const hasForce =
-    /\s-[a-zA-Z]*[fF]/.test(` ${rmPortion}`) || /\s--force(\s|$)/.test(` ${rmPortion}`);
+    /[ \t]-[a-zA-Z]*[fF]/.test(` ${rmPortion}`) || /[ \t]--force([ \t]|$)/.test(` ${rmPortion}`);
 
   if (!hasRecursive || !hasForce) return;
 
@@ -500,7 +504,7 @@ function checkRmRf(cmd: string, qualifiersOnly = false, dirs?: readonly (string 
   // admitting quotes here would false-positive on quoted strings that merely
   // contain rm (echo "rm -rf /"). Robust coverage needs the shared
   // shell-aware tokenizer (DT1 follow-up), not a wider regex.
-  const re = /(^|[\s;&|])(?:[^\s;&|]*\/)?rm\s+([^;&|\n]+)/gi;
+  const re = /(^|[ \t\n;&|])(?:[^ \t\n;&|]*\/)?rm[ \t]+([^;&|\n]+)/gi;
   let m: RegExpExecArray | null;
   // biome-ignore lint/suspicious/noAssignInExpressions: regex exec loop idiom
   while ((m = re.exec(cmd))) {
@@ -509,7 +513,7 @@ function checkRmRf(cmd: string, qualifiersOnly = false, dirs?: readonly (string 
       const cwd = rmBaseDir();
       if (
         !plainRmInvocation &&
-        /[^\s]\(/.test(rmPortion) &&
+        /[^ \t]\(/.test(rmPortion) &&
         cwd !== null &&
         repoLocation(cwd) !== null
       ) {
@@ -526,8 +530,8 @@ function checkRmRf(cmd: string, qualifiersOnly = false, dirs?: readonly (string 
 // --- Rule: AI attribution --------------------------------------------------
 
 function checkAiAttribution(cmd: string): void {
-  const isCommit = /git\s+commit/i.test(cmd);
-  const isPr = /gh\s+pr\s+create/i.test(cmd);
+  const isCommit = /git[ \t]+commit/i.test(cmd);
+  const isPr = /gh[ \t]+pr[ \t]+create/i.test(cmd);
   if (!isCommit && !isPr) return;
 
   const coAuthored = /Co-Authored-By.*Claude|Co-Authored-By.*Anthropic|noreply@anthropic/i;
@@ -969,13 +973,13 @@ function checkGitCommitPolicy(c: Command, ctx: ShellCtx, cmd: string): void {
 // the next whitespace. `$'…'` is its own piece because `\'` inside it is an
 // escaped quote, not the close; read as `$` plus `'…'`, the quote would run on
 // and swallow the subcommand.
-const GIT_OPT_VALUE = String.raw`(?:(?:\$'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*"|'[^']*'|\\.|\$(?!')|[^\s"'\\$])+(?=\s|$)|\S+)`;
+const GIT_OPT_VALUE = String.raw`(?:(?:\$'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*"|'[^']*'|\\.|\$(?!')|[^ \t"'\\$])+(?=[ \t]|$)|[^ \t]+)`;
 const GIT_GLOBAL_OPT_PATTERNS = [
-  new RegExp(String.raw`^-[Cc]\s+(${GIT_OPT_VALUE})\s*`), // -C <path>
-  new RegExp(String.raw`^--(git-dir|work-tree)=(${GIT_OPT_VALUE})\s*`), // --git-dir=<path> / --work-tree=<path>
-  new RegExp(String.raw`^--(git-dir|work-tree)\s+(${GIT_OPT_VALUE})\s*`), // --git-dir <path> / --work-tree <path>
-  new RegExp(String.raw`^--(namespace|super-prefix|attr-source)\s+(${GIT_OPT_VALUE})\s*`), // options with a separate value
-  new RegExp(String.raw`^--?[A-Za-z][\w-]*(?:=${GIT_OPT_VALUE}?)?\s*`), // any other global option: --bare, -P, --no-optional-locks, ...
+  new RegExp(String.raw`^-[Cc][ \t]+(${GIT_OPT_VALUE})[ \t]*`), // -C <path>
+  new RegExp(String.raw`^--(git-dir|work-tree)=(${GIT_OPT_VALUE})[ \t]*`), // --git-dir=<path> / --work-tree=<path>
+  new RegExp(String.raw`^--(git-dir|work-tree)[ \t]+(${GIT_OPT_VALUE})[ \t]*`), // --git-dir <path> / --work-tree <path>
+  new RegExp(String.raw`^--(namespace|super-prefix|attr-source)[ \t]+(${GIT_OPT_VALUE})[ \t]*`), // options with a separate value
+  new RegExp(String.raw`^--?[A-Za-z][\w-]*(?:=${GIT_OPT_VALUE}?)?[ \t]*`), // any other global option: --bare, -P, --no-optional-locks, ...
 ];
 
 function stripGitGlobalOpts(rest: string): string {
@@ -1030,7 +1034,7 @@ function analyzeGitAfterVerb(afterVerb: string, cmd: string, segment: string): v
   const afterGlobal = stripGitGlobalOpts(afterVerb.trimStart());
   if (!afterGlobal) return;
 
-  const [sub = "", ...rest] = afterGlobal.split(/\s+/);
+  const [sub = "", ...rest] = afterGlobal.split(/[ \t]+/);
   const forceKey = (): string =>
     forceCheckKey(segment, parseCommand(splitPipes(`git ${afterVerb}`)[0] ?? "").args);
   checkGitSubcommand(sub, rest, cmd, forceKey);
@@ -1249,11 +1253,11 @@ function headFileBranch(dir: string): string | null {
 // DELETE on the repository root endpoint deletes the repo, which `gh repo
 // delete` guards in the permission layer.
 function checkGhApiRepoDelete(cmd: string): void {
-  const m = cmd.match(/(^|[\s;&|])(?:[^\s;&|]*\/)?gh\s+api\s+(.*)$/is);
+  const m = cmd.match(/(^|[ \t\n;&|])(?:[^ \t\n;&|]*\/)?gh[ \t]+api[ \t]+(.*)$/is);
   if (!m?.[2]) return;
   const rest = m[2];
-  if (!/(-X[\s=]*|--method[\s=]+)['"]?DELETE\b/i.test(rest)) return;
-  const tokens = rest.split(/\s+/).map((t) => t.replace(/^['"]|['"]$/g, ""));
+  if (!/(-X[ \t=]*|--method[ \t=]+)['"]?DELETE\b/i.test(rest)) return;
+  const tokens = rest.split(/[ \t]+/).map((t) => t.replace(/^['"]|['"]$/g, ""));
   if (tokens.some((t) => /^repos\/[^/\s]+\/[^/\s]+$/i.test(ghApiPath(t) ?? "")))
     block("gh api DELETE on a repository endpoint deletes the repository", cmd);
 }
@@ -1265,7 +1269,7 @@ function checkGitDestructive(cmd: string, segment: string): void {
   // `cmd.match(/git\s+(.*)/)` (no /g, and `.` doesn't cross newlines without
   // /s) only ever inspected the first invocation, letting a second
   // `git checkout -- .` later in the same string ride along unchecked.
-  const re = /(^|[\s;&|])(?:[^\s;&|]*\/)?git\s+/gi;
+  const re = /(^|[ \t\n;&|])(?:[^ \t\n;&|]*\/)?git[ \t]+/gi;
   let m: RegExpExecArray | null;
   let seen = 0;
   // biome-ignore lint/suspicious/noAssignInExpressions: regex exec loop idiom
@@ -1281,11 +1285,12 @@ function checkGitDestructive(cmd: string, segment: string): void {
 // --- Rule: find / xargs ---------------------------------------------------
 
 function checkFindXargs(cmd: string): void {
-  if (/find\s+.*-delete/i.test(cmd)) block("find -delete permanently removes files", cmd);
-  if (/find\s+.*-exec(dir)?\s+rm/i.test(cmd)) block("find -exec rm permanently removes files", cmd);
-  if (/xargs\s+(.*\s)?rm\s+.*-[a-zA-Z]*r/i.test(cmd))
+  if (/find[ \t]+[^\n]*-delete/i.test(cmd)) block("find -delete permanently removes files", cmd);
+  if (/find[ \t]+[^\n]*-exec(dir)?[ \t]+rm/i.test(cmd))
+    block("find -exec rm permanently removes files", cmd);
+  if (/xargs[ \t]+(.*[ \t])?rm[ \t]+.*-[a-zA-Z]*r/i.test(cmd))
     block("xargs rm -r is a bulk destructive operation", cmd);
-  if (/xargs\s+(.*\s)?(bash|sh)\s+-c/i.test(cmd))
+  if (/xargs[ \t]+(.*[ \t])?(bash|sh)[ \t]+-c/i.test(cmd))
     block("xargs with shell -c enables arbitrary command execution", cmd, "xargs-shell");
 }
 
@@ -1303,18 +1308,18 @@ function checkFindXargs(cmd: string): void {
 // (`for p in $(lsof -ti :3000); do kill $p; done`) is not linked up.
 
 const KILL_PREFIX_RE =
-  /^(?:(?:sudo|exec|nohup|command)\s+(?:-\S+\s+)*|env\s+(?:-\S+\s+|\S+=\S*\s+)*|timeout\s+(?:-\S+\s+)*\S+\s+)*/i;
-const LISTEN_ONLY_RE = /-s\s*TCP:LISTEN\b/i;
+  /^(?:(?:then|do|else|elif)[ \t]+|(?:sudo|exec|nohup|command)[ \t]+(?:-[^ \t]+[ \t]+)*|env[ \t]+(?:-[^ \t]+[ \t]+|[^ \t]+=[^ \t]*[ \t]+)*|timeout[ \t]+(?:-[^ \t]+[ \t]+)*[^ \t]+[ \t]+)*/i;
+const LISTEN_ONLY_RE = /-s[ \t]*TCP:LISTEN\b/i;
 
 function stageCommand(stage: string): { word: string; args: string } {
-  const rest = stage.trim().replace(KILL_PREFIX_RE, "");
-  const m = rest.match(/^(?:[^\s;&|]*\/)?([^\s/]+)\s*(.*)$/s);
+  const rest = stage.replace(KILL_PREFIX_RE, "");
+  const m = rest.match(/^(?:[^ \t;&|]*\/)?([^ \t/]+)[ \t]*(.*)$/s);
   return { word: (m?.[1] ?? "").toLowerCase(), args: m?.[2] ?? "" };
 }
 
 function isProcessSearch(text: string): boolean {
-  if (/(^|[\s|(`])(pgrep|pidof|ps|fuser)(\s|$)/i.test(text)) return true;
-  return /(^|[\s|(`])lsof(\s|$)/i.test(text) && !LISTEN_ONLY_RE.test(text);
+  if (/(^|[ \t\n|(`])(pgrep|pidof|ps|fuser)([ \t\n]|$)/i.test(text)) return true;
+  return /(^|[ \t\n|(`])lsof([ \t\n]|$)/i.test(text) && !LISTEN_ONLY_RE.test(text);
 }
 
 function checkProcessKill(segment: string, subs: string[]): void {
@@ -1332,10 +1337,10 @@ function checkProcessKill(segment: string, subs: string[]): void {
     if (word === "killall") {
       block(`${word} matches by name and can hit the browser; kill the PID you started`, segment);
     }
-    if (word === "fuser" && /(^|\s)-[a-zA-Z]*k/.test(` ${args}`)) {
+    if (word === "fuser" && /(^|[ \t])-[a-zA-Z]*k/.test(` ${args}`)) {
       block("fuser -k kills every process on the port, including connected browsers", segment);
     }
-    if (word === "xargs" && /(^|\s)kill(\s|$)/i.test(args)) {
+    if (word === "xargs" && /(^|[ \t])kill([ \t]|$)/i.test(args)) {
       if (isProcessSearch(stages.slice(0, i).join("|"))) {
         block(
           "kill fed by a process search can hit the browser; use lsof -sTCP:LISTEN or the PID you started",
@@ -1354,7 +1359,7 @@ function checkProcessKill(segment: string, subs: string[]): void {
           );
         }
       }
-      const targets = args.split(/\s+/).filter(Boolean);
+      const targets = args.split(/[ \t]+/).filter(Boolean);
       if (targets.length >= 2 && targets.at(-1) === "-1") {
         block("kill -1 signals every process you own", segment);
       }
@@ -1537,11 +1542,12 @@ function forkCtx(ctx: ShellCtx): ShellCtx {
 }
 
 const BLOCK_OPEN_RE =
-  /^(?:(?:then|do|else|elif|[{!])\s+)*(?:if|while|until|for|select|case)(?:\s|$)/;
-const BLOCK_CLOSE_RE = /^(?:fi|done|esac)(?:\s|$)/;
-const FUNCTION_DEF_RE = /(?<![\w-])[A-Za-z_][\w-]*\s*\(\s*\)\s*[{(]|(?:^|[\s;&|({])function\s/;
-const GROUP_AFTER_JOIN_RE = /(?:&&|\|\|)\s*\{/;
-const ARRAY_ASSIGN_RE = /(?:^|[\s;&|({])([A-Za-z_]\w*)\+?=\(/g;
+  /^(?:(?:then|do|else|elif|[{!])[ \t]+)*(?:if|while|until|for|select|case)(?:[ \t]|$)/;
+const BLOCK_CLOSE_RE = /^(?:fi|done|esac)(?:[ \t]|$)/;
+const FUNCTION_DEF_RE =
+  /(?<![\w-])[A-Za-z_][\w-]*[ \t\n]*\([ \t\n]*\)[ \t\n]*[{(]|(?:^|[ \t\n;&|({])function[ \t\n]/;
+const GROUP_AFTER_JOIN_RE = /(?:&&|\|\|)[ \t\n]*\{/;
+const ARRAY_ASSIGN_RE = /(?:^|[ \t\n;&|({])([A-Za-z_]\w*)\+?=\(/g;
 const DEFAULT_ASSIGN_RE = /\$\{([A-Za-z_]\w*):{0,2}=/g;
 const VAR_SETTERS = new Set([
   "read",
@@ -1635,7 +1641,7 @@ function expandVars(word: string, ctx: ShellCtx): string {
 // the line.
 function splitWords(text: string, ctx: ShellCtx): string[] {
   const extra = ctx.opaque.ifs.replace(/[\\\]^-]/g, "\\$&");
-  return text.split(new RegExp(`[\\s${extra}]+`)).filter(Boolean);
+  return text.split(new RegExp(`[ \t\n${extra}]+`)).filter(Boolean);
 }
 
 // A command word with its variables filled in; null when one of them is not
@@ -2147,7 +2153,7 @@ function printfTargets(args: string[]): string[] {
 function aliasNames(word: string, ctx: ShellCtx): string[] {
   return (braceExpand(word) ?? [ANY_ALIAS])
     .map((name) => (/[$`]/.test(name) ? (expandCommandWord(name, ctx) ?? ANY_ALIAS) : name))
-    .map((name) => (/[\s$`]/.test(name) ? ANY_ALIAS : name))
+    .map((name) => (/[ \t\n$`]/.test(name) ? ANY_ALIAS : name))
     .filter(Boolean);
 }
 
@@ -2162,7 +2168,7 @@ function aliasDefinitions(arg: string): Array<[string, string]> | null {
   const words = arg.slice(0, eq).includes("{") ? braceExpand(arg) : [arg];
   if (words === null) return null;
   return words.flatMap((word) => {
-    const m = word.match(/^([^=\s]+)=(.*)$/s);
+    const m = word.match(/^([^= \t\n]+)=(.*)$/s);
     return m ? [[m[1] as string, m[2] as string] as [string, string]] : [];
   });
 }
@@ -2874,7 +2880,7 @@ function isLocalRemote(remote: string | null, config: GitConfig | null): boolean
 
 // `$(git branch --show-current)` and its equivalents name the current branch.
 const CURRENT_BRANCH_SUB_RE =
-  /^\s*git\s+(?:branch\s+--show-current|rev-parse\s+--abbrev-ref\s+HEAD|symbolic-ref\s+--short\s+HEAD)\s*$/;
+  /^[ \t\n]*git[ \t]+(?:branch[ \t]+--show-current|rev-parse[ \t]+--abbrev-ref[ \t]+HEAD|symbolic-ref[ \t]+--short[ \t]+HEAD)[ \t\n]*$/;
 
 // A word with its `$NAME` / `${NAME}` expanded from assignments made earlier on
 // the line; null when an expansion is left that the hook cannot read. Bash
@@ -3451,15 +3457,19 @@ const DOTENVX_PRINTERS = new Set(["get", "decrypt", "dec", "keypair"]);
 const DOTENVX_TOKEN_RE =
   /(?:^|[\\/:])(?:@dotenvx[\\/])?dotenvx(?:[@#][^\\/]*)?(?:\.(?:[cm]?js|cmd|exe|ps1|git))?$/i;
 // Output redirections write the file named after them; they do not read it.
-const OUTPUT_REDIRECT_RE = /\d*>>?[|&]?\s*[^\s;|&()<>]+/g;
+const OUTPUT_REDIRECT_RE = /\d*>>?[|&]?[ \t]*[^ \t\n;|&()<>]+/g;
 
 function maskInlineReaderOperands(cmd: string): string {
   // Keep unfamiliar shell syntax in the conservative flat scan.
-  if (/<<|`|\$\(|\balias\s/.test(cmd) || FUNCTION_DEF_RE.test(cmd) || scanShell(cmd).unterminated)
+  if (
+    /<<|`|\$\(|\balias[ \t]/.test(cmd) ||
+    FUNCTION_DEF_RE.test(cmd) ||
+    scanShell(cmd).unterminated
+  )
     return cmd;
   const tokens = [
     ...cmd.matchAll(
-      /(?:\$'(?:\\[\s\S]|[^'\\])*'|\\[\s\S]|"(?:\\[\s\S]|[^"\\])*"|'[^']*'|[^\s;&|()<>"'\\])+|\d*(?:&>>?|>>?&|>\||[<>]+)|[;&|()\n]/g,
+      /(?:\$'(?:\\[\s\S]|[^'\\])*'|\\[\s\S]|"(?:\\[\s\S]|[^"\\])*"|'[^']*'|[^ \t\n;&|()<>"'\\])+|\d*(?:&>>?|>>?&|>\||[<>]+)|[;&|()\n]/g,
     ),
   ];
   const blank = new Set<number>();
@@ -3512,7 +3522,7 @@ function maskInlineReaderOperands(cmd: string): string {
 }
 
 const RAW_WORD_RE =
-  /(?:\$'(?:\\[\s\S]|[^'\\])*'|\\[\s\S]|"(?:\\[\s\S]|[^"\\])*"|'[^']*'|[^\s;&|()<>"'\\])+/g;
+  /(?:\$'(?:\\[\s\S]|[^'\\])*'|\\[\s\S]|"(?:\\[\s\S]|[^"\\])*"|'[^']*'|[^ \t\n;&|()<>"'\\])+/g;
 
 // The scan's own brace reader, separate from braceExpand: it reads raw words, where
 // quotes and backslashes decide what is structure. Every limit ends in a block.
@@ -4147,18 +4157,18 @@ function resolvePendingOwnerChecks(): void {
 const MAX_DEPTH = 3;
 
 function unwrapAndAnalyze(cmd: string, depth: number): void {
-  if (!/(bash|\/bash|sh|\/sh|zsh|\/zsh)\s+-c\s/i.test(cmd)) return;
+  if (!/(bash|\/bash|sh|\/sh|zsh|\/zsh)[ \t]+-c[ \t]/i.test(cmd)) return;
   if (depth >= MAX_DEPTH) block("shell nesting too deep to analyze", cmd);
 
   let inner: string | null = null;
-  const sq = cmd.match(/-c\s+'([^']+)'/);
+  const sq = cmd.match(/-c[ \t]+'([^']+)'/);
   if (sq) inner = sq[1] ?? null;
   if (!inner) {
-    const dq = cmd.match(/-c\s+"([^"]+)"/);
+    const dq = cmd.match(/-c[ \t]+"([^"]+)"/);
     if (dq) inner = dq[1] ?? null;
   }
   if (!inner) {
-    const unq = cmd.match(/-c\s+([^;&|"']+)/);
+    const unq = cmd.match(/-c[ \t]+([^;&|"']+)/);
     if (unq) inner = unq[1] ?? null;
   }
   if (inner) analyzeCommand(inner, depth + 1);
@@ -4167,17 +4177,17 @@ function unwrapAndAnalyze(cmd: string, depth: number): void {
 // --- Rule: interpreter -c/-e with dangerous calls -------------------------
 
 function extractDashCPayload(cmd: string): string | null {
-  const sq = cmd.match(/-[ec]\s+'([^']*)'/);
+  const sq = cmd.match(/-[ec][ \t]+'([^']*)'/);
   if (sq) return sq[1] ?? null;
-  const dq = cmd.match(/-[ec]\s+"([^"]*)"/);
+  const dq = cmd.match(/-[ec][ \t]+"([^"]*)"/);
   if (dq) return dq[1] ?? null;
-  const unq = cmd.match(/-[ec]\s+([^;&|\n]+)/);
+  const unq = cmd.match(/-[ec][ \t]+([^;&|\n]+)/);
   if (unq) return unq[1] ?? null;
   return null;
 }
 
 function checkInterpreterOneliners(cmd: string, depth: number): void {
-  if (!/(python3?|node|ruby|perl)\s+-[ec]\s/i.test(cmd)) return;
+  if (!/(python3?|node|ruby|perl)[ \t]+-[ec][ \t]/i.test(cmd)) return;
   const dangerous =
     /(os\.system\(|subprocess\.|child_process|execSync\(|system\(|exec\(|popen\(|spawn\()/;
   if (!dangerous.test(cmd)) return;
@@ -4227,8 +4237,6 @@ function analyzeFullString(cmd: string): void {
   unwrapAndAnalyze(cmd, 0);
   checkInterpreterOneliners(cmd, 0);
 }
-
-const SHELLS = new Set(["bash", "sh", "zsh", "dash", "ksh", "csh", "tcsh", "fish"]);
 
 // What a command writes to stdout when that is plain text we can read:
 // `echo '...'`, `printf '...'`, `cat <<'EOF'`, `cat <<< '...'`.
@@ -4344,7 +4352,7 @@ function downloadsIn(body: string): boolean {
 // in the body unless the delimiter is quoted (`<<'EOF'`, `<<"EOF"`, `<<\EOF`).
 function heredocDownloads(c: Command, seg: ShellSegment): boolean {
   const literal = new Map<string, boolean>();
-  for (const m of seg.clean.matchAll(/<<(?!<)-?\s*(\S+)/g)) {
+  for (const m of seg.clean.matchAll(/<<(?!<)-?[ \t]*([^ \t\n]+)/g)) {
     const raw = m[1] as string;
     const word = raw.replace(/['"\\]/g, "");
     literal.set(word, (literal.get(word) ?? true) && raw !== word);
@@ -4362,7 +4370,7 @@ function heredocDownloads(c: Command, seg: ShellSegment): boolean {
 // Whether a segment of a scan runs `curl` or `wget` as a command of its own. A
 // segment that opens a `{ }` group starts with the `{` words.
 function downloadSegment(s: ShellSegment): boolean {
-  return splitPipes(s.clean.replace(/^(?:\{\s+)+/, "")).some((stage) =>
+  return splitPipes(s.clean.replace(/^(?:\{[ \t]+)+/, "")).some((stage) =>
     DOWNLOADERS.has(parseCommand(stage).word),
   );
 }
@@ -4457,21 +4465,6 @@ function destructiveWithMoreWords(c: Command): boolean {
   return GUARDED_GIT_SUBCOMMANDS.includes(sub) && sub !== "push" && sub !== "send-pack";
 }
 
-// The script a shell's `-c` runs: the first operand after the options, as in
-// `bash -c -- '...'`, `bash -c -e '...'`, `bash -c -o pipefail '...'`.
-function shellCommandString(c: Command): string | undefined {
-  if (!SHELLS.has(c.word)) return undefined;
-  const at = c.args.findIndex((t) => /^-[a-zA-Z]*c[a-zA-Z]*$/.test(t));
-  if (at < 0) return undefined;
-  let j = at + 1;
-  while (j < c.args.length && /^[-+]/.test(c.args[j] as string)) {
-    const t = c.args[j] as string;
-    j += /^[-+][oO]$/.test(t) ? 2 : 1;
-    if (t === "--") break;
-  }
-  return c.args[j];
-}
-
 // `HUSKY=0 bash -c '...'`: the script runs with the assignments in front.
 function unwrapShellStage(
   c: Command,
@@ -4520,7 +4513,7 @@ function unwrapShellStage(
     // read text see the words unquoted first.
     // A word holding `|`, `;`, `&`, `<`, `>` or a parenthesis stays quoted.
     const text = words.map((w) =>
-      /[|;&<>()]/.test(w) && !/[\s'"\\]/.test(w) ? `"${w}"` : textWord(w),
+      /[|;&<>()]/.test(w) && !/[ \t\n'"\\]/.test(w) ? `"${w}"` : textWord(w),
     );
     checkSegmentText(text.join(" "), seg);
     scripts.push(words.map(shellQuote).join(" "));
@@ -4587,7 +4580,7 @@ function textWord(word: string): string {
   // stripper still sees a word that starts with a dash.
   const option = /^--?[A-Za-z][\w-]*=/.exec(word)?.[0];
   if (option) return option + textWord(word.slice(option.length));
-  if (!/[\s'"\\]/.test(word)) return word;
+  if (!/[ \t\n'"\\]/.test(word)) return word;
   if (!/["\\]/.test(word)) return `"${word}"`;
   return word
     .split("'")
@@ -4698,8 +4691,23 @@ function invalidateCheckoutBranches(ctx: ShellCtx): void {
   for (const top of ctx.repo.heads.keys()) ctx.repo.heads.set(top, null);
 }
 
-function analyzeShell(cmd: string, depth: number, inherited: ShellCtx): void {
+function checkedShellScan(cmd: string): ShellScan {
   const scan = scanShell(cmd);
+  if (scan.ambiguousForm) {
+    block(
+      "This command uses a shell form the hook cannot read the same way every shell does. Rewrite it without that form.",
+      cmd,
+    );
+  }
+  return scan;
+}
+
+function analyzeShell(
+  cmd: string,
+  depth: number,
+  inherited: ShellCtx,
+  scan = checkedShellScan(cmd),
+): void {
   const globbed = zshGroupReadings(scan);
   // `repo` and `opaque` are shared by every scope of a line, so each group
   // reading starts from a copy of them taken before the line was read.
@@ -4779,7 +4787,9 @@ function analyzeReading(cmd: string, scan: ShellScan, depth: number, inherited: 
       seg.joiner !== "&" &&
       seg.subs.length === 0 &&
       !/[<>]/.test(seg.clean) &&
-      /^\s*(?:[A-Za-z_]\w*=(?:[^\s"'\\$]|"[^"\\$]*"|'[^']*')*\s+)*cd(?:\s|$)/.test(seg.clean);
+      /^[ \t]*(?:[A-Za-z_]\w*=(?:[^ \t\n"'\\$]|"[^"\\$]*"|'[^']*')*[ \t]+)*cd(?:[ \t]|$)/.test(
+        seg.clean,
+      );
     endCommand(ctx, seg.joiner);
     if (seg.joiner !== "&&") invalidateCheckoutBranches(ctx);
   }
@@ -4805,9 +4815,10 @@ function analyzeReading(cmd: string, scan: ShellScan, depth: number, inherited: 
 }
 
 function splitCommands(cmd: string): void {
+  const scan = checkedShellScan(cmd);
   analyzeFullString(cmd);
   checkFlatWords(cmd);
-  analyzeShell(cmd, 0, rootCtx());
+  analyzeShell(cmd, 0, rootCtx(), scan);
 }
 
 // --- Recursion target -----------------------------------------------------
@@ -4818,10 +4829,11 @@ function splitCommands(cmd: string): void {
 // matched against the outer string, which contains the inner verbatim.
 
 function analyzeCommand(cmd: string, depth: number, ctx: ShellCtx = rootCtx()): void {
+  const scan = checkedShellScan(cmd);
   checkFindXargs(cmd);
   unwrapAndAnalyze(cmd, depth);
   checkInterpreterOneliners(cmd, depth);
-  analyzeShell(cmd, depth, ctx);
+  analyzeShell(cmd, depth, ctx, scan);
 }
 
 // Keywords in command position that a command follows (`if (true)`).
@@ -4841,7 +4853,7 @@ const COMMAND_KEYWORDS = new Set([
 // Keywords in command position that a name or a word follows (`for ((`,
 // `case x in (a|b)`).
 const NAME_KEYWORDS = new Set(["for", "select", "case", "function"]);
-const GROUP_BODY_RE = /[\s;&<>]/;
+const GROUP_BODY_RE = /[ \t\n;&<>]/;
 
 // zsh reads a `(` inside or after an argument word as a glob group:
 // `git (push|x)`, `git pu(s)h` and `git pu?h(N)` run push beside a file named
@@ -5037,7 +5049,7 @@ function groupReadingsOf(
       at.word += j < 0 || j >= cmd.length ? copy(i + 1) : copy(j + 1);
     } else if (ch === "#" && at.word === "" && !(braces > 0 && i <= lastBrace)) {
       let j = i;
-      while (j < cmd.length && cmd[j] !== "\n" && cmd[j] !== "\r") j++;
+      while (j < cmd.length && cmd[j] !== "\n" && !(cmd[j] === "\r" && cmd[j + 1] === "\n")) j++;
       copy(j);
     } else if (ch === "$" && cmd[i + 1] === "(") {
       const end = cmd[i + 2] === "(" ? arithmeticEnd(i + 1) : null;
@@ -5063,13 +5075,13 @@ function groupReadingsOf(
       const marker = readHeredocWord(cmd, j);
       if (marker) pending.push({ word: marker.word, strip, expand: !marker.quoted });
       copy(marker ? marker.end : i + 2);
-    } else if (ch === "\n" || ch === "\r") {
+    } else if (ch === "\n" || (ch === "\r" && cmd[i + 1] === "\n")) {
       endWord();
       // A `[[ ]]` test may go on across a line break.
       const { cond } = at;
       newCommand();
       at.cond = cond;
-      copy(i + (ch === "\r" && cmd[i + 1] === "\n" ? 2 : 1));
+      copy(i + (ch === "\r" ? 2 : 1));
       // Each heredoc's body starts on the line after its `<<WORD`, or after
       // the body before it. The shell finds where each ends before it runs
       // anything in it.
@@ -5081,7 +5093,7 @@ function groupReadingsOf(
           const { line, next } = heredocLine(cmd, p, doc.expand);
           end = p;
           p = next;
-          closed = (doc.strip ? line.replace(/^\t+/, "") : line) === doc.word;
+          closed = isHeredocEnd(line, doc.word, doc.strip);
         }
         unclosed ||= !closed;
         return { end: closed ? end : p, next: p, depth: open.length, expand: doc.expand };
@@ -5116,7 +5128,7 @@ function groupReadingsOf(
     } else {
       const group = argumentGroup() ? groupSpan(cmd, i) : null;
       const next = group === null ? "" : (cmd[group.end] ?? "");
-      const last = next === "" || /[\s;&|<>)]/.test(next);
+      const last = next === "" || /[ \t\n;&|<>)]/.test(next);
       const texts = group === null ? null : groupTexts(group.tokens, last);
       if (group !== null && texts !== null) {
         // A group that ends its word may be a glob qualifier, which can run
@@ -5271,15 +5283,15 @@ export async function main(io: HookIO = processIO, allow?: string): Promise<void
     if (process.env.CC_SAFETY_TEST_CRASH) throw new Error("induced crash");
     // Quotes and backslashes can split a name (`".e""nv"`, `.\env`), so the
     // fast path also looks at the text with them removed.
-    const plain = COMMAND.replace(/\\\r?\n/g, "").replace(/["'\\]/g, "");
-    plainRmInvocation = /^rm(?:\s|$)/.test(COMMAND.trim()) && !/[;&|\r\n$`()<>]/.test(COMMAND);
+    const plain = COMMAND.replace(/\\\n/g, "").replace(/["'\\]/g, "");
+    plainRmInvocation = /^[ \t]*rm(?:[ \t]|$)/.test(COMMAND) && !/[;&|\r\n$`()<>]/.test(COMMAND);
     const interesting = (text: string): boolean =>
       FAST_PATH_VERBS_RE.test(text) || SECRET_MARKER_RE.test(text);
     // A `$` or a backtick can build any of those words at run time (`$A$B`
     // for git), and so can a glob, a zsh glob group or a brace list (`r?`,
     // `r(m)`, `r{m,}`), so a command holding one is analyzed as well.
     if (
-      !/[$`?*[{(]/.test(COMMAND) &&
+      !/[$`?*[{(\r\0]/.test(COMMAND) &&
       !interesting(COMMAND) &&
       !interesting(plain) &&
       !interesting(shellWords(COMMAND).join(" "))

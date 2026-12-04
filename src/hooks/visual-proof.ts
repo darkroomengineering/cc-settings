@@ -1,14 +1,13 @@
 #!/usr/bin/env bun
+import { statSync } from "node:fs";
 import { readFile, stat } from "node:fs/promises";
 import { homedir } from "node:os";
-import { isAbsolute, resolve } from "node:path";
+import { basename, dirname, isAbsolute, resolve } from "node:path";
 import {
-  OP,
   parseShellCommand,
   SUBSTITUTION,
   scanShell,
-  shellWords,
-  splitPipes,
+  shellCommandString,
 } from "../lib/hook-command.ts";
 import { type HookIO, processIO, runHook } from "../lib/hook-runtime.ts";
 
@@ -96,6 +95,7 @@ interface GhBodyCommand {
   stdinBody: boolean;
   expandedArgs: boolean[];
   bodyFileWritten: boolean;
+  bodyFilePath?: string;
 }
 
 function findFlagValue(
@@ -152,84 +152,232 @@ function shortBooleanFlags(group: string | undefined, sub: string | undefined): 
   return /^-[ew]+/;
 }
 
-function literalPath(dir: string, path: string | undefined): string | undefined {
-  const expanded = path?.replace(/^(?:~|\$HOME|\$\{HOME\})\//, () => `${homedir()}/`);
-  return expanded && !unresolved(expanded) && (dir || isAbsolute(expanded))
-    ? resolve(dir, expanded)
-    : undefined;
+function literalPath(
+  dir: string,
+  path: string,
+  offsets: number[] = [],
+  start = 0,
+): string | undefined {
+  const live = offsets.filter((offset) => offset >= start);
+  const home = /^(?:~|\$HOME|\$\{HOME\})(?=\/|$)/.exec(path);
+  if (live.length > 0) {
+    if (live.length !== 1 || live[0] !== start || !home) return undefined;
+    path = homedir() + path.slice(home[0].length);
+  }
+  return path && (dir || isAbsolute(path)) ? resolve(dir, path) : undefined;
 }
+
+interface FileEffects {
+  written: Set<string>;
+  directories: Set<string>;
+}
+
+function commandWrites(
+  word: string,
+  args: string[],
+  pathAt: (index: number, value?: string) => string | undefined,
+  { written, directories }: FileEffects,
+): void {
+  const add = (path: string | undefined): void => {
+    if (path) written.add(path);
+  };
+  let options = true;
+  let inPlace = false;
+  let sedScript = false;
+  let targetDirectory: { index: number; value?: string } | undefined;
+  let noDirectory = false;
+  let parents = false;
+  const operands: number[] = [];
+  if (
+    word !== "tee" &&
+    word !== "sed" &&
+    word !== "cp" &&
+    word !== "mv" &&
+    word !== "install" &&
+    word !== "mkdir"
+  )
+    return;
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i] as string;
+    if (options && arg === "--") {
+      options = false;
+      continue;
+    }
+    if (!options || !arg.startsWith("-") || arg === "-") {
+      operands.push(i);
+    } else if (word === "sed") {
+      if (/^(?:-[Enrsluzb]*i|--in-place(?:=|$))/.test(arg)) {
+        inPlace = true;
+        if (/^-[Enrsluzb]*i$/.test(arg) && args[i + 1] === "") i++;
+      } else if (/^(?:-[Enrsluzb]*[ef]|--(?:expression|file)(?:=|$))/.test(arg)) {
+        sedScript = true;
+        if (/^(?:-[Enrsluzb]*[ef]|--expression|--file)$/.test(arg)) i++;
+      }
+    } else if (word === "mkdir") {
+      parents ||= arg === "--parents" || /^-[pv]*p/.test(arg);
+      if (arg === "--mode" || /^-[pv]*m$/.test(arg)) i++;
+    } else if (word !== "tee") {
+      if (word === "install" && /^(?:-d|--directory)$/.test(arg)) return;
+      if (arg === "-T" || arg === "--no-target-directory") noDirectory = true;
+      const attached = /^(?:-t(.+)|--target-directory=(.*))$/s.exec(arg);
+      if (arg === "-t" || arg === "--target-directory") targetDirectory = { index: ++i };
+      else if (attached) {
+        targetDirectory = { index: i, value: attached[1] ?? attached[2] };
+      } else if (/^(?:-[mogS]|--(?:mode|owner|group|suffix|strip-program))$/.test(arg)) i++;
+    }
+  }
+  if (word === "mkdir") {
+    for (const i of operands) {
+      let path = pathAt(i);
+      while (path && !directories.has(path)) {
+        directories.add(path);
+        const parent = dirname(path);
+        path = parents && parent !== path ? parent : undefined;
+      }
+    }
+  } else if (word === "tee" || (word === "sed" && inPlace)) {
+    const files = word === "sed" && !sedScript ? operands.slice(1) : operands;
+    for (const i of files) add(pathAt(i));
+  } else if (word !== "sed") {
+    const target = targetDirectory
+      ? pathAt(targetDirectory.index, targetDirectory.value)
+      : pathAt(operands.pop() ?? -1);
+    if (!target || operands.length === 0) return;
+    let directory = targetDirectory !== undefined;
+    if (!directory && !noDirectory) {
+      try {
+        directory =
+          directories.has(target) ||
+          (statSync(target, { throwIfNoEntry: false })?.isDirectory() ?? false);
+      } catch {
+        return;
+      }
+    }
+    if (directory) {
+      for (const i of operands) {
+        const source = pathAt(i);
+        if (source) add(resolve(target, basename(source)));
+      }
+    } else {
+      add(target);
+    }
+  }
+}
+
+const MAX_SHELL_DEPTH = 16;
+const BRACE_OPEN = /^(?:\{(?:[ \t]+|$))+/;
+const BRACE_CLOSE = /^\}(?:[ \t]|$)/;
 
 /** GitHub body writers and the working directory established by a literal `cd`. */
 export function ghBodyCommands(command: string, cwd: string): GhBodyCommand[] {
-  const scan = scanShell(command);
+  return collectGhBodyCommands(command, cwd, { written: new Set(), directories: new Set() }, 0);
+}
+
+function collectGhBodyCommands(
+  text: string,
+  cwd: string,
+  effects: FileEffects,
+  depth: number,
+): GhBodyCommand[] {
+  const scan = scanShell(text);
   const found: GhBodyCommand[] = [];
-  // Each reading of an ambiguous `<<` is walked on its own: a `cd` moves only
-  // the commands that follow it in the same reading.
+  const initialWrites = [...effects.written];
+  const initialDirectories = [...effects.directories];
+  // Each reading of an ambiguous `<<` is walked on its own.
   for (const reading of scan.readings ?? [scan]) {
     if (reading.unterminated) continue;
     const earlier = [...found];
     const commands: GhBodyCommand[] = [];
-    const written = new Set<string>();
-    let dir = cwd;
-    for (const seg of reading.segments) {
-      const stages = splitPipes(seg.clean);
-      for (const [index, stage] of stages.entries()) {
-        const { word, args, expandedArgs, writes, heredocWords, hereStrings } =
-          parseShellCommand(stage);
-        const nextStage = stages[index + 1];
-        // splitPipes leaves the clobber target at the start of the next stage.
-        if (stage.endsWith(">") && nextStage !== undefined) {
-          const [target] = shellWords(nextStage);
-          if (target && !target.startsWith(OP)) writes.push(target);
+    const written = new Set(initialWrites);
+    const directories = new Set(initialDirectories);
+    const currentEffects = { written, directories };
+    const groups = new Map<number, Array<{ cwd: string; pipedIn: boolean }>>();
+    const dirs = new Map([[0, cwd]]);
+    const dirOf = (scope: number): string => {
+      const known = dirs.get(scope);
+      if (known !== undefined) return known;
+      const dir = dirOf(reading.scopeParents[scope] as number);
+      dirs.set(scope, dir);
+      return dir;
+    };
+    for (const [index, seg] of reading.segments.entries()) {
+      const offsets: { args: number[][]; writes: number[][] } = { args: [], writes: [] };
+      const parsed = parseShellCommand(seg.clean, offsets);
+      const { word, args, expandedArgs, writes, heredocWords, hereStrings, chdirs } = parsed;
+      const shellDir = dirOf(seg.scope);
+      const previous = reading.segments[index - 1];
+      let leftScope =
+        previous?.joiner === "|" || seg.feed?.to === index ? (previous?.scope ?? -1) : -1;
+      while (leftScope > seg.scope) leftScope = reading.scopeParents[leftScope] ?? -1;
+      const pipedIn = leftScope === seg.scope;
+      const open = BRACE_OPEN.exec(seg.clean)?.[0];
+      if (open) {
+        const stack = groups.get(seg.scope) ?? [];
+        groups.set(seg.scope, stack);
+        for (let i = 0; i < open.length; i++) {
+          if (open[i] === "{") stack.push({ cwd: shellDir, pipedIn: pipedIn && i === 0 });
         }
-        if (word === "tee") {
-          let options = true;
-          for (const arg of args) {
-            if (options && arg === "--") options = false;
-            else if (!options || !arg.startsWith("-") || arg === "-") writes.push(arg);
-          }
-        }
-        for (const write of writes) {
-          const path = literalPath(dir, write);
-          if (path) written.add(path);
-        }
-        if (word === "cd" && seg.scope === 0 && args.length === 1) {
-          const target = args[0] as string;
-          dir =
-            target === "-" || target.startsWith("~") || unresolved(target)
-              ? ""
-              : dir || isAbsolute(target)
-                ? resolve(dir, target)
-                : "";
-        }
-        if (word !== "gh") continue;
-        const [group, sub] = ghPositionals(args);
-        if (group !== "pr" && group !== "issue") continue;
-        if (
-          sub !== "create" &&
-          sub !== "edit" &&
-          sub !== "comment" &&
-          !(group === "pr" && sub === "review")
-        )
-          continue;
-        commands.push({
-          args,
-          cwd: dir,
-          stdinBody: heredocWords.length > 0 || hereStrings.length > 0,
-          expandedArgs,
-          bodyFileWritten: false,
-        });
+      } else if (BRACE_CLOSE.test(seg.clean)) {
+        const group = groups.get(seg.scope)?.pop();
+        if (group && (group.pipedIn || seg.joiner === "|")) dirs.set(seg.scope, group.cwd);
       }
+      let dir = shellDir;
+      for (const path of chdirs) {
+        const expanded = path === "~" || path.startsWith("~/") ? homedir() + path.slice(1) : path;
+        dir = /[$`]/.test(path) ? "" : (literalPath(dir, expanded) ?? "");
+      }
+      const pathAt = (index: number, value = args[index]): string | undefined =>
+        value === undefined
+          ? undefined
+          : literalPath(dir, value, offsets.args[index], (args[index]?.length ?? 0) - value.length);
+      for (const [index, write] of writes.entries()) {
+        const path = literalPath(shellDir, write, offsets.writes[index]);
+        if (path) written.add(path);
+      }
+      commandWrites(word, args, pathAt, currentEffects);
+      const piped = seg.joiner === "|" || (pipedIn && !open);
+      if (
+        word === "cd" &&
+        args.length === 1 &&
+        chdirs.length === 0 &&
+        !piped &&
+        seg.joiner !== "&"
+      ) {
+        dirs.set(seg.scope, args[0] === "-" ? "" : (pathAt(0) ?? ""));
+      }
+      const script = shellCommandString({ word: word.toLowerCase(), args });
+      if (script && depth < MAX_SHELL_DEPTH) {
+        commands.push(...collectGhBodyCommands(script, dir, currentEffects, depth + 1));
+      }
+      if (word !== "gh") continue;
+      const [group, sub] = ghPositionals(args);
+      if (group !== "pr" && group !== "issue") continue;
+      if (
+        sub !== "create" &&
+        sub !== "edit" &&
+        sub !== "comment" &&
+        !(group === "pr" && sub === "review")
+      )
+        continue;
+      const file = findFlagValue(args, "--body-file", "-F", shortBooleanFlags(group, sub));
+      const path = file ? pathAt(file.index, file.value) : undefined;
+      commands.push({
+        args,
+        cwd: dir,
+        stdinBody: heredocWords.length > 0 || hereStrings.length > 0,
+        expandedArgs,
+        bodyFileWritten: path !== undefined && written.has(path),
+        ...(path === undefined ? {} : { bodyFilePath: path }),
+      });
     }
+    for (const path of written) effects.written.add(path);
+    for (const path of directories) effects.directories.add(path);
     for (const entry of commands) {
-      const [group, sub] = ghPositionals(entry.args);
-      const file = flagValue(entry.args, "--body-file", "-F", shortBooleanFlags(group, sub));
-      const path = literalPath(entry.cwd, file);
-      entry.bodyFileWritten = path !== undefined && written.has(path);
       const same = (other: GhBodyCommand): boolean =>
         other.cwd === entry.cwd &&
         other.stdinBody === entry.stdinBody &&
         other.bodyFileWritten === entry.bodyFileWritten &&
+        other.bodyFilePath === entry.bodyFilePath &&
         other.expandedArgs.join() === entry.expandedArgs.join() &&
         other.args.join("\0") === entry.args.join("\0");
       if (!earlier.some(same)) found.push(entry);
@@ -258,18 +406,76 @@ function bodyWording(body: string): string | null {
   // Mask code without shifting offsets or letting a phrase match across it.
   const mask = (code: string): string => code.replace(/[^\r\n]/g, "\0");
   let fence: string | undefined;
+  let quoteDepth = 0;
+  let canIndent = true;
+  const listIndents: number[] = [];
   const prose = body
-    .replace(/[^\r\n]+/g, (line) => {
-      const marker = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+    .replace(/([^\r\n]*)(\r\n?|\n|$)/g, (_full, line: string, ending: string) => {
+      let content = line;
+      let depth = 0;
+      while (fence === undefined || depth < quoteDepth) {
+        const prefix = /^ {0,3}>[ \t]?/.exec(content);
+        if (!prefix) break;
+        content = content.slice(prefix[0].length);
+        depth++;
+      }
+      if (depth !== quoteDepth) {
+        fence = undefined;
+        canIndent = true;
+        quoteDepth = depth;
+        listIndents.length = 0;
+      }
+      if (/^[ \t]*$/.test(content)) {
+        if (fence) return mask(line) + ending;
+        canIndent = true;
+        return line + ending;
+      }
+      let added = 0;
+      content = content.replace(/\t/g, (_tab, index: number) => {
+        const spaces = 4 - ((index + added) % 4);
+        added += spaces - 1;
+        return " ".repeat(spaces);
+      });
+      const indent = /^ */.exec(content)?.[0].length ?? 0;
+      while ((listIndents.at(-1) ?? 0) > indent) {
+        listIndents.pop();
+        fence = undefined;
+      }
+      let listIndent = listIndents.at(-1) ?? 0;
+      content = content.slice(listIndent);
+      if (!fence) {
+        while (!/^ {0,3}([-*_])(?: *\1){2,} *$/.test(content)) {
+          const item = /^( {0,3}(?:[-+*]|\d{1,9}[.)]))( +|$)/.exec(content);
+          if (item?.[1] === undefined || item[2] === undefined) break;
+          const padding = item[2].length;
+          const itemIndent = item[1].length + (padding >= 1 && padding <= 4 ? padding : 1);
+          listIndent += itemIndent;
+          listIndents.push(listIndent);
+          content = content.slice(itemIndent);
+          canIndent = true;
+        }
+        if (/^ *$/.test(content)) {
+          canIndent = true;
+          return line + ending;
+        }
+        if (canIndent && content.startsWith("    ")) return mask(line) + ending;
+      }
+      const marker = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(content);
       const run = marker?.[1];
       const info = marker?.[2] ?? "";
       if (fence) {
-        if (run?.startsWith(fence) && /^[ \t]*$/.test(info)) fence = undefined;
+        if (run?.startsWith(fence) && /^[ \t]*$/.test(info)) {
+          fence = undefined;
+          canIndent = true;
+        }
       } else {
-        if (!run || (run.startsWith("`") && info.includes("`"))) return line;
+        if (!run || (run.startsWith("`") && info.includes("`"))) {
+          canIndent = false;
+          return line + ending;
+        }
         fence = run;
       }
-      return mask(line);
+      return mask(line) + ending;
     })
     .replace(/(?<![\\`])(?:\\\\)*(`+)(?!`)(?:(?!\r?\n[ \t]*\r?\n)[^\0])*?(?<!`)\1(?!`)/g, mask);
   const match = BODY_WORDING_RE.exec(prose.replaceAll("’", "'"));
@@ -366,7 +572,7 @@ export async function verdict(command: string, cwd: string): Promise<string | nu
       if (file === undefined) {
         if (entry.stdinBody) return BODY_FILE_REASON;
       } else {
-        const path = literalPath(entry.cwd, file);
+        const path = entry.bodyFilePath;
         if (!path || STDIN_PATHS.has(file) || STDIN_PATHS.has(path)) return BODY_FILE_REASON;
         if (entry.bodyFileWritten) return SEPARATE_WRITE_REASON;
         const info = await stat(path).catch(() => null);
