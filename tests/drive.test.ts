@@ -138,6 +138,16 @@ test("wait delegates a selector and the default timeout to the selected iOS simu
   expect(spawn).toHaveBeenCalledTimes(1);
 });
 
+test("wait rejects a bare duration or stable, which agent-device would treat as a sleep", async () => {
+  iosWaitFixture();
+  const spawn = mock(() => fakeChild([], 0));
+  for (const condition of ["100", "250ms", "stable"])
+    await expect(drive(["wait", condition], { cwd, home, spawn })).rejects.toThrow(
+      "expects a selector",
+    );
+  expect(spawn).not.toHaveBeenCalled();
+});
+
 test("wait kills an unresponsive agent-device process at the deadline", async () => {
   iosWaitFixture();
   const child = fakeChild([]);
