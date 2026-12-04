@@ -67,10 +67,20 @@
 		],
 		"PostToolUse": [
 			{
-				"matcher": "Write|Edit|Bash|Agent|Task|EnterWorktree",
+				"matcher": "Write|Edit|Agent|Task|EnterWorktree",
 				"hooks": [
 					{
 						"type": "command",
+						"command": "bun --no-env-file --config=\"$HOME/.claude/src/bunfig.toml\" \"$HOME/.claude/src/hooks/dispatch.ts\" PostToolUse"
+					}
+				]
+			},
+			{
+				"matcher": "Bash",
+				"hooks": [
+					{
+						"type": "command",
+						"if": "Bash(git *)",
 						"command": "bun --no-env-file --config=\"$HOME/.claude/src/bunfig.toml\" \"$HOME/.claude/src/hooks/dispatch.ts\" PostToolUse"
 					}
 				]

@@ -1566,6 +1566,44 @@ describe("mergeSettings — new PreToolUse dispatcher entry", () => {
   });
 });
 
+describe("mergeSettings — filtered PostToolUse dispatcher", () => {
+  test("an installed combined dispatcher upgrades to the two shipped entries exactly once", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "cc-merge-post-dispatch-"));
+    try {
+      const repo = join(import.meta.dir, "..");
+      const team = await composeSettings(repo);
+      const hooks = team.hooks as Record<
+        string,
+        { matcher?: string; hooks: { command: string; if?: string }[] }[]
+      >;
+      const post = hooks.PostToolUse ?? [];
+      const dispatches = post.filter((g) =>
+        g.hooks[0]?.command.endsWith('dispatch.ts" PostToolUse'),
+      );
+      expect(dispatches.map((g) => [g.matcher, g.hooks[0]?.if])).toEqual([
+        ["Write|Edit|Agent|Task|EnterWorktree", undefined],
+        ["Bash", "Bash(git *)"],
+      ]);
+      const userPath = join(dir, "settings.json");
+      const oldDispatch = {
+        matcher: "Write|Edit|Bash|Agent|Task|EnterWorktree",
+        hooks: dispatches[0]?.hooks,
+      };
+      const prior = [oldDispatch, ...post.filter((g) => !dispatches.includes(g))];
+      await writeFile(userPath, JSON.stringify({ hooks: { ...hooks, PostToolUse: prior } }));
+
+      const accounting = await mergeSettings(userPath, team, userPath, { sourceDir: repo });
+      expect((await Bun.file(userPath).json()).hooks.PostToolUse).toEqual(post);
+      expect(accounting?.hooksSuperseded).toBe(1);
+
+      await mergeSettings(userPath, team, userPath, { sourceDir: repo });
+      expect((await Bun.file(userPath).json()).hooks.PostToolUse).toEqual(post);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+});
+
 describe("mergeSettings — nested defaults", () => {
   test("team attribution.sessionUrl lands into a user block that lacks it", async () => {
     const dir = await mkdtemp(join(tmpdir(), "cc-merge-nested-"));

@@ -126,6 +126,16 @@ describe("matchers", () => {
     expect(matchesFilter(f, "Edit", "")).toBe(false);
     expect(matchesFilter(null, "Edit", "")).toBe(true);
   });
+
+  test("Bash filters match subcommands past leading assignments", () => {
+    const filter = "Bash(git *)";
+    expect(matchesFilter(filter, "Bash", "FOO=1 git status")).toBe(true);
+    expect(matchesFilter(filter, "Bash", "ls && GIT_TRACE=1 git push")).toBe(true);
+    expect(matchesFilter(filter, "Bash", "git status | cat")).toBe(true);
+    expect(matchesFilter(filter, "Bash", "echo 'ls && git push'")).toBe(false);
+    expect(matchesFilter(filter, "Bash", "ls")).toBe(false);
+    expect(matchesFilter(filter, "Bash", "echo 'unclosed")).toBe(true);
+  });
 });
 
 describe("countTranscript and firingsFor", () => {
