@@ -25,7 +25,20 @@
 // is allowed. Hooks run as `bun --no-env-file`, so a project .env cannot set it.
 // CC_SAFETY_TEST_CRASH makes the hook throw, to exercise the fail-closed path.
 
-import { existsSync, lstatSync, readFileSync, realpathSync, writeSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import {
+  closeSync,
+  constants,
+  existsSync,
+  fstatSync,
+  lstatSync,
+  openSync,
+  readFileSync,
+  readSync,
+  realpathSync,
+  statSync,
+  writeSync,
+} from "node:fs";
 import { appendFile, mkdir } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, posix, relative, resolve, sep } from "node:path";
@@ -536,6 +549,241 @@ function checkAiAttribution(cmd: string): void {
       cmd,
     );
   }
+}
+
+const PACKAGE_MANAGER_VALUE_FLAGS = new Set([
+  "--cache",
+  "--cwd",
+  "--dir",
+  "--prefix",
+  "--userconfig",
+  "--filter",
+  "--workspace",
+  "--use-yarnrc",
+  "-C",
+]);
+const NPX_EXCEPTIONS = new Set(["expo", "react-doctor", "deslop"]);
+
+function checkNpx(args: string[], runner: string, cmd: string): void {
+  const pkg = args.find((arg) => !/^(?:--|-[yq]|--(?:yes|no|no-install|quiet))$/.test(arg));
+  if (pkg && !NPX_EXCEPTIONS.has(pkg) && !/^(?:-[hv]|--help|--version)$/.test(pkg)) {
+    block(`Use bunx <package> instead of ${runner} <package>`, cmd);
+  }
+}
+
+function checkPackageManager(c: Command, cmd: string): void {
+  if (c.word === "npx") {
+    checkNpx(c.args, "npx", cmd);
+    return;
+  }
+  if (c.word !== "npm" && c.word !== "pnpm" && c.word !== "yarn") return;
+  let at = 0;
+  while (c.args[at]?.startsWith("-")) {
+    at += PACKAGE_MANAGER_VALUE_FLAGS.has(c.args[at] as string) ? 2 : 1;
+  }
+  if (c.word === "yarn") {
+    const group = c.args[at];
+    if (group === "global") at++;
+    else if (group === "workspace") at += 2;
+    else if (group === "workspaces" && c.args[at + 1] === "foreach") {
+      at += 2;
+      while (c.args[at]?.startsWith("-")) at++;
+    } else if (c.args.length === 0) block("Use bun install instead of yarn", cmd);
+  }
+  const action = c.args[at];
+  // `npm exec` and its alias `npm x` are npx under another name.
+  if (c.word === "npm" && (action === "exec" || action === "x")) {
+    checkNpx(c.args.slice(at + 1), `npm ${action}`, cmd);
+    return;
+  }
+  const replacement =
+    action === "ci" && c.word === "npm"
+      ? "bun install --frozen-lockfile"
+      : action === "add"
+        ? "bun add <package>"
+        : action === "install" || (action === "i" && c.word !== "yarn")
+          ? "bun install (or bun add <package> to add dependencies)"
+          : null;
+  if (replacement) block(`Use ${replacement} instead of ${c.word} ${action}`, cmd);
+}
+
+function checkGitAdd(args: string[], cmd: string): void {
+  let options = true;
+  for (let at = 0; at < args.length; at++) {
+    const arg = args[at] as string;
+    if (options && arg === "--") options = false;
+    if (options && arg === "--pathspec-from-file") {
+      at++;
+      continue;
+    }
+    if (arg === "." || (options && /^(?:--all|-[a-zA-Z]*A[a-zA-Z]*)$/.test(arg))) {
+      block("Stage specific paths with git add -- <paths>", cmd);
+    }
+  }
+}
+
+const CONVENTIONAL_SUBJECT =
+  /^(?:feat|fix|refactor|docs|chore|test|perf|build|ci|style|revert)(?:\([^()\r\n]+\))?!?: /;
+
+function readCommitMessageFile(file: string, cwd: string | null): string | null {
+  if (file === "-" || /[$`]/.test(file) || cwd === null) return null;
+  try {
+    const path = resolve(cwd, file);
+    if (!statSync(path).isFile()) return null;
+    const fd = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK);
+    try {
+      if (!fstatSync(fd).isFile()) return null;
+      const buffer = Buffer.alloc(4096);
+      const size = readSync(fd, buffer, 0, buffer.length, 0);
+      return buffer.toString("utf8", 0, size);
+    } finally {
+      closeSync(fd);
+    }
+  } catch {
+    return null;
+  }
+}
+
+function checkCommitSubject(args: string[], cwd: string | null, ctx: ShellCtx, cmd: string): void {
+  let message: string | null = null;
+  for (let at = 0; at < args.length; at++) {
+    const arg = args[at] as string;
+    if (arg === "--") break;
+    if (arg === "--no-edit") return;
+    if (arg.startsWith("--")) {
+      const [flag = "", attached] = arg.split(/=(.*)/s, 2);
+      if (!COMMIT_VALUE_FLAGS.has(flag)) continue;
+      const value = attached ?? args[++at];
+      if (message === null && value !== undefined) {
+        if (flag === "--message") message = expandVars(value, ctx);
+        if (flag === "--file") message = readCommitMessageFile(expandVars(value, ctx), cwd);
+      }
+    } else if (arg.startsWith("-")) {
+      const flagAt = arg.slice(1).search(/[mFCctuS]/) + 1;
+      if (flagAt === 0 || "uS".includes(arg[flagAt] as string)) continue;
+      const flag = arg[flagAt];
+      const value = arg.slice(flagAt + 1) || args[++at];
+      if (message === null && value !== undefined) {
+        if (flag === "m") message = expandVars(value, ctx);
+        if (flag === "F") message = readCommitMessageFile(expandVars(value, ctx), cwd);
+      }
+    }
+  }
+  const subject = message?.split(/\r?\n/, 1)[0];
+  if (subject === undefined || subject.startsWith("Merge ") || CONVENTIONAL_SUBJECT.test(subject)) {
+    return;
+  }
+  if (/^(?:\$|\x60)/.test(subject)) return;
+  block("Start the commit message with a conventional prefix such as fix: or feat(scope):", cmd);
+}
+
+const STAGED_SECRET_PATTERNS: ReadonlyArray<readonly [string, RegExp]> = [
+  ["AWS access key ID", /\bAKIA[0-9A-Z]{16}\b/],
+  ["GitHub token", /\bgh[pousr]_[A-Za-z0-9]{36,}\b/],
+  ["Slack token", /\bxox[baprs]-[A-Za-z0-9-]{10,}/],
+  ["private key header", /-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----/],
+  ["sk- API key", /\bsk-(?:ant-[A-Za-z0-9_-]{16,}|[A-Za-z0-9_-]{20,})/],
+];
+
+function stagedDiff(
+  args: string[],
+  globals: GitGlobals,
+  cwd: string,
+  env: ShellCtx["env"],
+): string {
+  const options: string[] = [];
+  for (let at = 0; at < globals.sub; at++) {
+    const option = args[at] as string;
+    if (/^--(?:git-dir|work-tree)(?:=|$)/.test(option)) {
+      options.push(option);
+      if (!option.includes("=")) options.push(args[at + 1] ?? "");
+    }
+    if (GIT_VALUE_OPTS.has(option) || option === "-c" || option === "--config-env") at++;
+  }
+  const gitEnv = { ...process.env };
+  for (const name of ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"]) {
+    if (env[name] !== undefined) gitEnv[name] = env[name];
+  }
+  try {
+    const result = spawnSync(
+      "git",
+      [
+        ...options,
+        "diff",
+        "--cached",
+        "--raw",
+        "-z",
+        "--patch",
+        "--unified=0",
+        "--no-color",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--no-renames",
+        "--no-relative",
+        "--submodule=short",
+        "--",
+      ],
+      {
+        cwd,
+        env: gitEnv,
+        stdio: ["ignore", "pipe", "ignore"],
+        encoding: "utf8",
+        maxBuffer: 1024 * 1024,
+        timeout: 500,
+        killSignal: "SIGKILL",
+      },
+    );
+    return result.status === 0 && !result.error ? result.stdout : "";
+  } catch {
+    return "";
+  }
+}
+
+function checkStagedSecrets(diff: string): void {
+  const boundary = diff.indexOf("\0\0");
+  if (boundary < 0) return;
+  // With renames disabled, the NUL-delimited raw entries name each patch in order.
+  const entries = diff.slice(0, boundary).split("\0");
+  const fileLabel = (file: string): string =>
+    STAGED_SECRET_PATTERNS.some(([, pattern]) => pattern.test(file))
+      ? "[redacted path]"
+      : JSON.stringify(file);
+  for (let at = 0; at < entries.length; at += 2) {
+    const file = entries[at + 1] ?? "";
+    const name = posix.basename(file);
+    if (!entries[at]?.endsWith(" D") && name.startsWith(".env") && name !== ".env.example") {
+      block(`Staged dotenv file ${fileLabel(file)} must be removed from the index`);
+    }
+  }
+
+  let fileIndex = -1;
+  let inHunk = false;
+  for (const line of diff.slice(boundary + 2).split("\n")) {
+    if (line.startsWith("diff --git ")) {
+      fileIndex++;
+      inHunk = false;
+    } else if (line.startsWith("@@ ")) {
+      inHunk = true;
+    } else if (inHunk && line.startsWith("+")) {
+      const match = STAGED_SECRET_PATTERNS.find(([, pattern]) => pattern.test(line.slice(1)));
+      if (match) {
+        const file = entries[fileIndex * 2 + 1] ?? "unknown path";
+        block(`Staged ${match[0]} detected in ${fileLabel(file)}`);
+      }
+    }
+  }
+}
+
+function checkGitCommitPolicy(c: Command, ctx: ShellCtx, cmd: string): void {
+  const args = trustedSubcommandReading(c.args, ctx) ?? c.args;
+  const globals = readGitGlobals(args);
+  const sub = args[globals.sub];
+  if (sub === "add") checkGitAdd(args.slice(globals.sub + 1), cmd);
+  if (sub !== "commit") return;
+
+  const cwd = changeDirs(ctx.dir, [...c.chdirs, ...globals.dirs.filter(Boolean)]);
+  checkCommitSubject(args.slice(globals.sub + 1), cwd, ctx, cmd);
+  if (cwd !== null) checkStagedSecrets(stagedDiff(args, globals, cwd, { ...ctx.env, ...c.env }));
 }
 
 // --- Rule: git destructive ops --------------------------------------------
@@ -4235,11 +4483,13 @@ function analyzeSegment(
           chained && c.chdirs.length > 0 ? [null] : rmDirs,
         );
       if (c.word === "git") checkGitWords(c, ctx, text, seg.clean);
+      checkPackageManager(c, text);
       checkDownloadedScripts(c, stages.slice(0, i), seg, fed);
       for (const at of dirs) {
         checkSecretReaders(c, at, text);
         checkGhWrites(c, at, text);
         checkGitHookSkips(c, at, seg, text);
+        if (c.word === "git") checkGitCommitPolicy(c, at, text);
         checkMainPush(c, at, stages[i - 1], seg, text);
         unwrapShellStage(c, stages[i - 1], seg, at, depth);
         if (forms.length === 1) trackRepo(c, at);
@@ -4828,7 +5078,7 @@ function groupTexts(group: string[], last: boolean): string[] | null {
 // markers appear. The markers let a reader (`cat`, `<`, `curl @file`, ...) reach
 // the secret-reader rule without listing every reader here.
 const FAST_PATH_VERBS_RE =
-  /\b(rm|git|gh|push|find|xargs|kill|pkill|killall|fuser|bash|sh|zsh|python|python3|node|ruby|perl|curl|wget)\b/i;
+  /\b(rm|git|gh|push|find|xargs|kill|pkill|killall|fuser|bash|sh|zsh|python|python3|node|ruby|perl|curl|wget|npm|pnpm|yarn|npx)\b/i;
 const SECRET_MARKER_RE =
   /\.(?:ssh|aws|gnupg|netrc|git-credentials|npmrc|kube)\b|\.docker\/config|hosts\.yml|\.env(?:rc|\b)|dotenvx/i;
 
