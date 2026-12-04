@@ -10,7 +10,7 @@ import {
   ghBodyCommands,
   main,
 } from "../src/hooks/visual-proof.ts";
-import { shellWords } from "../src/lib/hook-command.ts";
+import { scanShell, shellWords } from "../src/lib/hook-command.ts";
 import { captureIO, HookBlocked } from "../src/lib/hook-runtime.ts";
 
 let root: string;
@@ -293,6 +293,34 @@ describe("GitHub bodies", () => {
     expect(await run(`echo x | { { cd brace-docs; }; (${gh}); }`, notARepo)).toContain('"Delve"');
     expect(await run(`{ cd brace-docs; }; ${gh}`, notARepo)).toContain('"Delve"');
   });
+
+  test("keeps cwd changes inside a piped brace group after heredoc substitutions", async () => {
+    const docs = join(notARepo, "heredoc-docs");
+    await mkdir(docs);
+    await writeFile(join(docs, "heredoc-draft.md"), "Clean.");
+    await writeFile(join(notARepo, "heredoc-draft.md"), "Prose — with a dash.");
+    const command =
+      "(cat <<EOF) |\n$(echo x)\nEOF\n{ cd heredoc-docs; cat; }; gh issue create -F heredoc-draft.md";
+    expect(await run(command, notARepo)).toContain("em dash");
+  });
+
+  test.each([
+    ["|", "\n", "|", "body.md"],
+    ["|&", " # continue\n\n", "|", "body.md"],
+    ["&&", "\n", "&&", "sub/body.md"],
+    ["||", "\n\r\n", "||", "sub/body.md"],
+  ] as const)(
+    "continues a subshell list after %s and a newline",
+    (operator, linebreak, joiner, file) => {
+      const command = `(echo x; ) ${operator}${linebreak}{ cd sub; cat body.md; }; gh pr create -F body.md`;
+      const scan = scanShell(command);
+      expect(scan.segments[0]?.joiner).toBe(";");
+      expect(scan.subshellBoundaries[0]?.joiner).toBe(joiner);
+      expect(ghBodyCommands(command, notARepo).map((entry) => entry.bodyFilePath)).toEqual([
+        join(notARepo, file),
+      ]);
+    },
+  );
 
   test("tracks copies and moves into directories created in the same call", async () => {
     await writeFile(join(notARepo, "draft.md"), "Clean.");

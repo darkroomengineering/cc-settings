@@ -150,6 +150,8 @@ export interface ShellSegment {
    *  ShellScan.segments, substitution bodies included. Unset in the combined
    *  segments of a scan with `readings`; read each reading. */
   feed?: SegmentRange;
+  /** This segment starts a stage fed by a group in the same scope. */
+  pipedIn?: true;
   /** Array literals selected by the caller, kept as data in the parent stage. */
   arrays?: Array<{ name: string; text: string }>;
 }
@@ -157,6 +159,11 @@ export interface ShellSegment {
 export interface SegmentRange {
   from: number;
   to: number;
+}
+
+interface SubshellBoundary extends SegmentRange {
+  scope: number;
+  joiner: NonNullable<ShellSegment["joiner"]>;
 }
 
 export interface ShellScan {
@@ -167,6 +174,8 @@ export interface ShellScan {
   segments: ShellSegment[];
   /** `scopeParents[s]` is the scope that contains scope `s` (-1 for 0). */
   scopeParents: number[];
+  /** Operators following closed subshells, at the enclosing list level. */
+  subshellBoundaries: SubshellBoundary[];
   /** A quote or substitution never closed. */
   unterminated: boolean;
   /** An ANSI-C control escape, a NUL, or a CR-sensitive heredoc delimiter. */
@@ -197,6 +206,7 @@ interface Heredoc {
 interface Shared {
   segments: ShellSegment[];
   scopeParents: number[];
+  subshellBoundaries: SubshellBoundary[];
   unterminated: boolean;
   ambiguousForm: boolean;
   resolveCommandLookups: boolean;
@@ -324,6 +334,7 @@ function read(text: string, shifts: boolean, options: ScanOptions): Shared {
     ...options,
     segments: [],
     scopeParents: [-1],
+    subshellBoundaries: [],
     unterminated: false,
     ambiguousForm: text.includes("\0"),
     resolveCommandLookups: options.resolveCommandLookups ?? true,
@@ -348,6 +359,7 @@ const BLOCK_CLOSE = /^\}(?:[ \t]|$)/;
 function toScan({
   segments,
   scopeParents,
+  subshellBoundaries,
   unterminated,
   ambiguousForm,
   nestingExceeded,
@@ -357,12 +369,13 @@ function toScan({
     return {
       segments: [],
       scopeParents: [-1],
+      subshellBoundaries: [],
       unterminated: true,
       ambiguousForm,
       nestingExceeded,
       text,
     };
-  return { segments, scopeParents, unterminated, ambiguousForm, text };
+  return { segments, scopeParents, subshellBoundaries, unterminated, ambiguousForm, text };
 }
 
 export function scanShell(cmd: string, options: ScanOptions = {}): ShellScan {
@@ -377,12 +390,15 @@ export function scanShell(cmd: string, options: ScanOptions = {}): ShellScan {
   const scope = heredoc.scopeParents.length;
   const extra = shifted.segments
     .filter((s) => !known.has(s.clean))
-    .map(({ feed: _feed, ...s }): ShellSegment => ({ ...s, scope, joiner: "\n" }));
+    .map(
+      ({ feed: _feed, pipedIn: _pipedIn, ...s }): ShellSegment => ({ ...s, scope, joiner: "\n" }),
+    );
   return {
     unterminated: heredoc.unterminated,
     ambiguousForm: heredoc.ambiguousForm || shifted.ambiguousForm,
     text: heredoc.text,
     scopeParents: [...heredoc.scopeParents, 0],
+    subshellBoundaries: heredoc.subshellBoundaries,
     segments: [...heredoc.segments, ...extra],
     readings: [toScan(heredoc), toScan(shifted)],
   };
@@ -747,17 +763,22 @@ function run(text: string, shared: Shared, startScope: number, heredocBody = fal
     // the group piped into the command being read.
     let from = shared.segments.length;
     const groups: Array<{ from: number; feed: SegmentRange | null }> = [];
-    let closed: SegmentRange | null = null;
+    let closed: { range: SegmentRange; scope: number } | null = null;
     let pending: SegmentRange | null = null;
+    let continuesSubshell = false;
     const feedHere = (): SegmentRange | null => pending ?? groups.at(-1)?.feed ?? null;
-    const flush = (joiner: ShellSegment["joiner"] = null): void => {
+    const flush = (joiner: ShellSegment["joiner"] = null, continues = false): void => {
       const clean = cur.replace(/^[ \t]+|[ \t]+$/g, "");
       let piped: SegmentRange | null = null;
+      if (closed && joiner !== null && !arrayBody) {
+        shared.subshellBoundaries.push({ ...closed.range, scope: closed.scope, joiner });
+      }
       if (clean && (!arrayBody || depth > 0)) {
         const feed = feedHere();
         const seg: ShellSegment = { clean, subs, heredocs: [], scope: curScope, joiner };
         if (arrays !== undefined) seg.arrays = arrays;
         if (feed) seg.feed = feed;
+        if (pending) seg.pipedIn = true;
         shared.segments.push(seg);
         for (const h of heredocs) h.owner ??= seg;
         const open = BLOCK_OPEN.exec(clean)?.[0];
@@ -767,11 +788,13 @@ function run(text: string, shared: Shared, startScope: number, heredocBody = fal
           const top = groups.pop();
           if (top) piped = { from: top.from, to: shared.segments.length };
         }
-        piped ??= closed ?? feed;
+        piped ??= closed?.range ?? feed;
       } else if (joiner !== null && !arrayBody) {
         const previous = shared.segments.at(-1);
-        if (previous && previous.joiner === null) previous.joiner = joiner;
-        piped = closed;
+        if (!closed && previous?.scope === curScope && previous.joiner === null) {
+          previous.joiner = joiner;
+        }
+        piped = closed?.range ?? null;
       }
       if (clean || joiner !== null) {
         pending = joiner === "|" ? piped : null;
@@ -781,7 +804,16 @@ function run(text: string, shared: Shared, startScope: number, heredocBody = fal
       cur = "";
       subs = [];
       arrays = undefined;
+      continuesSubshell = continues;
       if (joiner !== null) expr = 0;
+    };
+    const linebreak = /(?:[ \t]|\\\r?\n)*(?:#[^\n]*)?\r?\n/y;
+    const flushListOperator = (joiner: "|" | "&&" | "||", end: number, pipeAndEnd = end): void => {
+      linebreak.lastIndex = pipeAndEnd;
+      // An empty newline flush would clear the feed from the closed subshell.
+      const continues = closed !== null && linebreak.test(cmd);
+      flush(joiner, continues);
+      i = continues ? pipeAndEnd : end;
     };
 
     while (i < n) {
@@ -867,7 +899,8 @@ function run(text: string, shared: Shared, startScope: number, heredocBody = fal
           i = second + 1;
         }
       } else if (ch === "\n" || (ch === "\r" && cmd[i + 1] === "\n")) {
-        flush("\n");
+        if (continuesSubshell && !/[^ \t]/.test(cur)) cur = "";
+        else flush("\n");
         i += ch === "\r" ? 2 : 1;
         if (heredocs.length > 0) readHeredocBodies(heredocs.splice(0));
       } else if ((ch === ";" || ch === "&" || ch === "|") && inWordBraces()) {
@@ -880,8 +913,7 @@ function run(text: string, shared: Shared, startScope: number, heredocBody = fal
       } else if (ch === "&") {
         // `&&` and a lone `&` separate commands; `>&`, `<&`, `&>` do not.
         if (cmd[next] === "&") {
-          flush("&&");
-          i = next + 1;
+          flushListOperator("&&", next + 1);
         } else if (prev === ">" || prev === "<" || cmd[next] === ">") {
           cur += ch;
           i++;
@@ -890,11 +922,9 @@ function run(text: string, shared: Shared, startScope: number, heredocBody = fal
           i++;
         }
       } else if (ch === "|" && cmd[next] === "|") {
-        flush("||");
-        i = next + 1;
+        flushListOperator("||", next + 1);
       } else if (ch === "|" && prev !== ">") {
-        flush("|");
-        i++;
+        flushListOperator("|", i + 1, cmd[next] === "&" ? next + 1 : i + 1);
       } else if (ch === "(") {
         const name = prev === "=" ? shared.arrayAssignment?.(cur) : undefined;
         if (name !== undefined) {
@@ -918,7 +948,10 @@ function run(text: string, shared: Shared, startScope: number, heredocBody = fal
         flush();
         if (depth > 0) {
           depth--;
-          closed = { from: groups.pop()?.from ?? 0, to: shared.segments.length };
+          closed = {
+            range: { from: groups.pop()?.from ?? 0, to: shared.segments.length },
+            scope: curScope,
+          };
           leaveScope();
           if (arith !== null && depth <= arith) arith = null;
         } else if (nested) {

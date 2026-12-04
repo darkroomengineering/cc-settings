@@ -2,14 +2,39 @@
 // analysis alone: no Bun start, and the blocked-command log is stubbed out so a
 // slow disk cannot fail the test.
 
-import { afterAll, describe, expect, mock, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, mock, test } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
 import * as fs from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { clearGitRepositoryEnv, fixtureEnv } from "./safety-net-fixture-env.ts";
 
+const repo = mkdtempSync(join(tmpdir(), "cc-safety-timing-"));
+const spawnSync = Bun.spawnSync;
+let restoreEnv: (() => void) | undefined;
+beforeAll(() => {
+  const env = fixtureEnv();
+  restoreEnv = clearGitRepositoryEnv(process.env);
+  // Bun's default spawn environment retains values present at process startup.
+  Bun.spawnSync = new Proxy(spawnSync, {
+    apply(target, receiver, [command, options]) {
+      return Reflect.apply(
+        target,
+        receiver,
+        Array.isArray(command) ? [command, { env, ...options }] : [{ env, ...command }],
+      );
+    },
+  });
+  expect(Bun.spawnSync(["git", "init", "-q", "-b", "feature", repo]).exitCode).toBe(0);
+});
 const original = { ...fs };
 mock.module("node:fs/promises", () => ({ ...original, appendFile: async () => {} }));
 // A module mock outlives this file: without --isolate, every later test file in
 // the same process would get the no-op appendFile.
 afterAll(() => {
+  Bun.spawnSync = spawnSync;
+  restoreEnv?.();
+  rmSync(repo, { recursive: true, force: true });
   mock.module("node:fs/promises", () => original);
 });
 
@@ -19,7 +44,9 @@ const { captureIO, HookBlocked } = await import("../src/lib/hook-runtime.ts");
 type Decision = "allow" | "ask" | "block";
 
 async function decide(cmd: string): Promise<{ decision: Decision; ms: number; cpuMs: number }> {
-  const io = captureIO(JSON.stringify({ tool_name: "Bash", tool_input: { command: cmd } }));
+  const io = captureIO(
+    JSON.stringify({ cwd: repo, tool_name: "Bash", tool_input: { command: cmd } }),
+  );
   const cpuStarted = process.cpuUsage();
   const started = performance.now();
   let decision: Decision = "allow";

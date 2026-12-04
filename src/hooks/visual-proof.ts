@@ -306,10 +306,9 @@ function collectGhBodyCommands(
       const { word, args, expandedArgs, writes, heredocWords, hereStrings, chdirs } = parsed;
       const shellDir = dirOf(seg.scope);
       const previous = reading.segments[index - 1];
-      let leftScope =
-        previous?.joiner === "|" || seg.feed?.to === index ? (previous?.scope ?? -1) : -1;
+      let leftScope = previous?.joiner === "|" ? previous.scope : -1;
       while (leftScope > seg.scope) leftScope = reading.scopeParents[leftScope] ?? -1;
-      const pipedIn = leftScope === seg.scope;
+      const pipedIn = seg.pipedIn || leftScope === seg.scope;
       const open = BRACE_OPEN.exec(seg.clean)?.[0];
       if (open) {
         const stack = groups.get(seg.scope) ?? [];

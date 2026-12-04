@@ -4,9 +4,17 @@
 //
 // Run: bun test tests/safety-net.test.ts
 
-import { afterAll, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { main as safetyNetMain } from "../src/hooks/safety-net.ts";
@@ -17,15 +25,25 @@ import {
   splitPipes,
 } from "../src/lib/hook-command.ts";
 import { captureIO, HookBlocked } from "../src/lib/hook-runtime.ts";
+import { clearGitRepositoryEnv, fixtureEnv } from "./safety-net-fixture-env.ts";
+
+function fixtureGit(args: string[], options: { cwd?: string; env?: NodeJS.ProcessEnv } = {}) {
+  return spawnSync("git", args, { ...options, env: { ...fixtureEnv(), ...options.env } });
+}
 
 const SAFETY_NET_TS = resolve(import.meta.dir, "..", "src", "hooks", "safety-net.ts");
 const GITCONFIG_DIR = mkdtempSync(join(tmpdir(), "cc-safety-gitconfig-"));
 const EMPTY_GITCONFIG = join(GITCONFIG_DIR, "gitconfig");
 writeFileSync(EMPTY_GITCONFIG, "");
+const DEFAULT_REPO = mkdtempSync(join(tmpdir(), "cc-safety-repo-"));
 // A stand-in home for symlink cases, so no test points a link at the real one.
 const FAKE_HOME = mkdtempSync(join(tmpdir(), "cc-safety-fakehome-"));
 mkdirSync(join(FAKE_HOME, "Documents"));
+beforeAll(() => {
+  expect(fixtureGit(["init", "-q", "-b", "feature", DEFAULT_REPO]).status).toBe(0);
+});
 afterAll(() => {
+  rmSync(DEFAULT_REPO, { recursive: true, force: true });
   rmSync(GITCONFIG_DIR, { recursive: true, force: true });
   rmSync(FAKE_HOME, { recursive: true, force: true });
 });
@@ -40,13 +58,13 @@ type EnvOverrides = Record<string, string | undefined>;
 // Pass `{ GH_REPO: undefined }` to resolve the owner from cwd's remotes.
 async function runSafetyNet(
   cmd: string,
-  cwd?: string,
+  cwd = DEFAULT_REPO,
   env: EnvOverrides = {},
   payloadCwd?: string,
   allowedChecks: string[] = [],
 ): Promise<{ decision: Decision; exitCode: number; stdout: string }> {
   const merged: EnvOverrides = {
-    ...process.env,
+    ...fixtureEnv(),
     CC_SAFETY_GH_LOGIN: "cc-test-user",
     GH_REPO: "darkroomengineering/cc-settings",
     // The push rule reads git config; the developer's own push settings must not decide a case.
@@ -350,12 +368,12 @@ describe("TS safety-net — rm resolves relative targets against the payload cwd
       const outside = join(fixture, "outside");
       mkdirSync(subdir, { recursive: true });
       mkdirSync(outside);
-      spawnSync("git", ["init", "-q", join(fixture, "repo")]);
+      fixtureGit(["init", "-q", join(fixture, "repo")]);
       const decide = async (cwd: string, payloadCwd: string): Promise<number> => {
         const proc = Bun.spawn(["bun", SAFETY_NET_TS, "--safety-net-allow=rm-repo-target"], {
           cwd,
           env: {
-            ...process.env,
+            ...fixtureEnv(),
             GIT_CONFIG_GLOBAL: EMPTY_GITCONFIG,
             GIT_CONFIG_NOSYSTEM: "1",
           },
@@ -438,7 +456,7 @@ describe("TS safety-net — chained rm -rf inside the payload cwd's repo", () =>
       const env = { CDPATH: undefined };
       const worktree = join(fixture, "repo");
       mkdirSync(join(worktree, "sub"), { recursive: true });
-      expect(spawnSync("git", ["init", "-q", worktree]).status).toBe(0);
+      expect(fixtureGit(["init", "-q", worktree]).status).toBe(0);
       await expectAllow("cd sub && rm -rf build", FAKE_HOME, env, worktree);
       symlinkSync(FAKE_HOME, join(worktree, "link"), "junction");
       if (process.platform !== "win32") {
@@ -464,7 +482,7 @@ describe("TS safety-net — chained rm -rf inside the payload cwd's repo", () =>
       const linked = join(fixture, "linked");
       const gitDir = join(linked, "metadata", "git");
       mkdirSync(join(linked, "metadata"), { recursive: true });
-      expect(spawnSync("git", ["init", "-q", "--separate-git-dir", gitDir, linked]).status).toBe(0);
+      expect(fixtureGit(["init", "-q", "--separate-git-dir", gitDir, linked]).status).toBe(0);
       await expectBlock("cd . && rm -rf metadata", FAKE_HOME, env, linked);
     } finally {
       rmSync(fixture, { recursive: true, force: true });
@@ -477,7 +495,7 @@ describe("TS safety-net — chained rm -rf inside the payload cwd's repo", () =>
       const fixture = realpathSync(mkdtempSync(join("/tmp", "cc-safety-rm-")));
       try {
         mkdirSync(join(fixture, "a", "b", "c"), { recursive: true });
-        expect(spawnSync("git", ["init", "-q", fixture]).status).toBe(0);
+        expect(fixtureGit(["init", "-q", fixture]).status).toBe(0);
         await expectBlock("cd a/b/c && rm -rf ../../../dist", FAKE_HOME, {}, fixture);
       } finally {
         rmSync(fixture, { recursive: true, force: true });
@@ -540,9 +558,9 @@ describe("TS safety-net — Git argument spellings", () => {
   test("OSS-310 scans the index for an expanded commit verb", async () => {
     const repo = mkdtempSync(join(tmpdir(), "cc-safety-expanded-commit-"));
     try {
-      expect(spawnSync("git", ["init", "-q"], { cwd: repo }).status).toBe(0);
+      expect(fixtureGit(["init", "-q"], { cwd: repo }).status).toBe(0);
       writeFileSync(join(repo, ".env"), "");
-      expect(spawnSync("git", ["add", "-f", "--", ".env"], { cwd: repo }).status).toBe(0);
+      expect(fixtureGit(["add", "-f", "--", ".env"], { cwd: repo }).status).toBe(0);
       const expanded = await runSafetyNet(
         `S=xcommit; git \${S#x} --message='fix: test the index'`,
         repo,
@@ -742,7 +760,7 @@ describe("TS safety-net — a git subcommand is read without its quotes", () => 
 describe("TS safety-net — force-with-lease without a refspec uses the current branch", () => {
   function repoOn(branch: string): string {
     const dir = mkdtempSync(join(tmpdir(), "cc-safety-net-branch-"));
-    spawnSync("git", ["init", "-q", "-b", branch, dir]);
+    fixtureGit(["init", "-q", "-b", branch, dir]);
     return dir;
   }
   test("on main → BLOCK", () => expectBlock("git push --force-with-lease", repoOn("main")));
@@ -759,7 +777,7 @@ describe("TS safety-net — push to main or master asks the user", () => {
   });
   function repoOn(branch: string): string {
     const dir = mkdtempSync(join(tmpdir(), "cc-safety-net-main-push-"));
-    spawnSync("git", ["init", "-q", "-b", branch, dir]);
+    fixtureGit(["init", "-q", "-b", branch, dir]);
     cleanups.push(dir);
     return dir;
   }
@@ -1259,6 +1277,8 @@ describe("TS safety-net — decision protocol", () => {
       { tool_input: { command: 123 } },
     ]) {
       const proc = Bun.spawn(["bun", SAFETY_NET_TS], {
+        cwd: DEFAULT_REPO,
+        env: fixtureEnv(),
         stdin: new Blob([JSON.stringify(payload)]),
         stdout: "ignore",
         stderr: "ignore",
@@ -1268,7 +1288,8 @@ describe("TS safety-net — decision protocol", () => {
   });
   test("empty stdin + TOOL_INPUT_command env (Codex shim fallback) → still blocks", async () => {
     const proc = Bun.spawn(["bun", SAFETY_NET_TS], {
-      env: { ...process.env, TOOL_INPUT_command: "rm -rf /" },
+      cwd: DEFAULT_REPO,
+      env: { ...fixtureEnv(), TOOL_INPUT_command: "rm -rf /" },
       stdin: "ignore",
       stdout: "pipe",
       stderr: "ignore",
@@ -1278,7 +1299,8 @@ describe("TS safety-net — decision protocol", () => {
   });
   test("empty stdin + TOOL_INPUT JSON env → still blocks", async () => {
     const proc = Bun.spawn(["bun", SAFETY_NET_TS], {
-      env: { ...process.env, TOOL_INPUT: JSON.stringify({ command: "rm -rf /" }) },
+      cwd: DEFAULT_REPO,
+      env: { ...fixtureEnv(), TOOL_INPUT: JSON.stringify({ command: "rm -rf /" }) },
       stdin: "ignore",
       stdout: "ignore",
       stderr: "ignore",
@@ -1287,6 +1309,8 @@ describe("TS safety-net — decision protocol", () => {
   });
   test("garbage stdin → allow (unparseable input is not a crash)", async () => {
     const proc = Bun.spawn(["bun", SAFETY_NET_TS], {
+      cwd: DEFAULT_REPO,
+      env: fixtureEnv(),
       stdin: new Blob(["not json{{{"]),
       stdout: "ignore",
       stderr: "ignore",
@@ -1435,7 +1459,10 @@ describe("TS safety-net — reader file operands remain protected", () => {
 
 describe("TS safety-net — brace expansion stays bounded", () => {
   async function decide(cmd: string): Promise<{ decision: Decision; ms: number }> {
-    const io = captureIO(JSON.stringify({ tool_name: "Bash", tool_input: { command: cmd } }));
+    const io = captureIO(
+      JSON.stringify({ cwd: DEFAULT_REPO, tool_name: "Bash", tool_input: { command: cmd } }),
+    );
+    const restoreEnv = clearGitRepositoryEnv(process.env);
     const started = performance.now();
     let decision: Decision = "allow";
     try {
@@ -1444,6 +1471,8 @@ describe("TS safety-net — brace expansion stays bounded", () => {
     } catch (error) {
       if (!(error instanceof HookBlocked)) throw error;
       decision = "block";
+    } finally {
+      restoreEnv();
     }
     return { decision, ms: performance.now() - started };
   }
@@ -1824,12 +1853,46 @@ describe("TS safety-net — git without hook skips → ALLOW", () => {
 
 function makeRepo(remotes: Record<string, string>): string {
   const dir = mkdtempSync(join(tmpdir(), "cc-safety-gh-"));
-  spawnSync("git", ["init", "-q"], { cwd: dir });
+  fixtureGit(["init", "-q"], { cwd: dir });
   for (const [name, url] of Object.entries(remotes)) {
-    spawnSync("git", ["remote", "add", name, url], { cwd: dir });
+    fixtureGit(["remote", "add", name, url], { cwd: dir });
   }
   return dir;
 }
+
+test("ignores inherited Git repository variables but honors hook overrides", async () => {
+  const shadow = mkdtempSync(join(tmpdir(), "cc-safety-inherited-git-"));
+  const gitDir = join(shadow, ".git");
+  const inherited = {
+    GIT_DIR: gitDir,
+    GIT_WORK_TREE: shadow,
+    GIT_INDEX_FILE: join(gitDir, "index"),
+    GIT_COMMON_DIR: gitDir,
+    GIT_OBJECT_DIRECTORY: join(gitDir, "objects"),
+    GIT_ALTERNATE_OBJECT_DIRECTORIES: join(gitDir, "objects"),
+  };
+  const original = { ...process.env };
+  let fixture: string | undefined;
+  try {
+    expect(fixtureGit(["init", "-q", "-b", "main", shadow]).status).toBe(0);
+    Object.assign(process.env, inherited);
+    fixture = makeRepo({});
+
+    const command = "git push --force-with-lease";
+    const decision = await runSafetyNet(command);
+    expect(decision.decision).toBe("allow");
+    expect(readFileSync(join(fixture, ".git", "HEAD"), "utf8")).toStartWith("ref: refs/heads/");
+    expect((await runSafetyNet(command, DEFAULT_REPO, inherited)).decision).toBe("block");
+  } finally {
+    for (const key of Object.keys(inherited)) {
+      const value = original[key];
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    if (fixture) rmSync(fixture, { recursive: true, force: true });
+    rmSync(shadow, { recursive: true, force: true });
+  }
+});
 
 describe("TS safety-net — gh writes outside the org", () => {
   const NO_GH_REPO = { GH_REPO: undefined };
@@ -2417,8 +2480,8 @@ describe("TS safety-net — gh writes, more forms", () => {
       cleanups.push(parent);
       const dir = join(parent, "repo");
       mkdirSync(dir);
-      spawnSync("git", ["init", "-q"], { cwd: dir });
-      spawnSync("git", ["remote", "add", "origin", "git@github.com:darkroomengineering/x.git"], {
+      fixtureGit(["init", "-q"], { cwd: dir });
+      fixtureGit(["remote", "add", "origin", "git@github.com:darkroomengineering/x.git"], {
         cwd: dir,
       });
       return expectAllow(`cd ${slash(dir)} && gh issue comment 3 -b hi`, outsideRepo, NO_GH_REPO);
@@ -2462,7 +2525,7 @@ describe("TS safety-net — rm in a removed cwd, induced crash, hook env", () =>
     const proc = Bun.spawn(
       ["sh", "-c", `cd "$GONE" && rmdir "$GONE" && exec bun "$HOOK" <<'EOF'\n${payload}\nEOF`],
       {
-        env: { ...process.env, GONE: dir, HOOK: SAFETY_NET_TS },
+        env: { ...fixtureEnv(), GONE: dir, HOOK: SAFETY_NET_TS },
         stdout: "pipe",
         stderr: "pipe",
       },
@@ -2498,7 +2561,8 @@ describe("TS safety-net — rm in a removed cwd, induced crash, hook env", () =>
 
   test("CC_SAFETY_TEST_CRASH → exit 1 with a stderr reason and no stdout (fails closed)", async () => {
     const proc = Bun.spawn(["bun", SAFETY_NET_TS], {
-      env: { ...process.env, CC_SAFETY_TEST_CRASH: "1" },
+      cwd: DEFAULT_REPO,
+      env: { ...fixtureEnv(), CC_SAFETY_TEST_CRASH: "1" },
       stdin: new Blob([JSON.stringify({ tool_input: { command: "ls" } })]),
       stdout: "pipe",
       stderr: "pipe",
@@ -2514,7 +2578,8 @@ describe("TS safety-net — rm in a removed cwd, induced crash, hook env", () =>
   });
   test("CC_SAFETY_TEST_CRASH with empty input still exits 0", async () => {
     const proc = Bun.spawn(["bun", SAFETY_NET_TS], {
-      env: { ...process.env, CC_SAFETY_TEST_CRASH: "1" },
+      cwd: DEFAULT_REPO,
+      env: { ...fixtureEnv(), CC_SAFETY_TEST_CRASH: "1" },
       stdin: new Blob([JSON.stringify({ tool_input: {} })]),
       stdout: "ignore",
       stderr: "ignore",
@@ -2529,7 +2594,7 @@ describe("TS safety-net — rm in a removed cwd, induced crash, hook env", () =>
       await Bun.write(join(dir, ".env"), "CC_SAFETY_GH_LOGIN=vercel\n");
       const run = async (flags: string[]) => {
         const env: Record<string, string> = {};
-        for (const [k, v] of Object.entries(process.env)) {
+        for (const [k, v] of Object.entries(fixtureEnv())) {
           if (v !== undefined && k !== "CC_SAFETY_GH_LOGIN") env[k] = v;
         }
         env.GH_REPO = "darkroomengineering/x";
@@ -2744,16 +2809,15 @@ describe("TS safety-net — updates of main or master", () => {
   function repo(branch: string, config: Array<[string, string]> = [], origin = GH_URL): string {
     const dir = mkdtempSync(join(tmpdir(), "cc-safety-main-update-"));
     cleanups.push(dir);
-    spawnSync("git", ["init", "-q", "-b", branch, dir]);
-    spawnSync("git", ["remote", "add", "origin", origin], { cwd: dir });
-    for (const [key, value] of config)
-      spawnSync("git", ["config", "--add", key, value], { cwd: dir });
+    fixtureGit(["init", "-q", "-b", branch, dir]);
+    fixtureGit(["remote", "add", "origin", origin], { cwd: dir });
+    for (const [key, value] of config) fixtureGit(["config", "--add", key, value], { cwd: dir });
     return dir;
   }
   function bareRepo(): string {
     const dir = mkdtempSync(join(tmpdir(), "cc-safety-bare-"));
     cleanups.push(dir);
-    spawnSync("git", ["init", "-q", "--bare", dir]);
+    fixtureGit(["init", "-q", "--bare", dir]);
     return dir.replaceAll("\\", "/");
   }
 
@@ -3473,8 +3537,7 @@ describe("TS safety-net — updates of main or master", () => {
 
   describe("checkout success and repository identity", () => {
     const onMain = repo("main");
-    const committed = spawnSync(
-      "git",
+    const committed = fixtureGit(
       [
         "-c",
         "user.name=Fixture",
@@ -3492,12 +3555,12 @@ describe("TS safety-net — updates of main or master", () => {
       ],
       {
         cwd: onMain,
-        env: { ...process.env, GIT_CONFIG_GLOBAL: EMPTY_GITCONFIG, GIT_CONFIG_NOSYSTEM: "1" },
+        env: { GIT_CONFIG_GLOBAL: EMPTY_GITCONFIG, GIT_CONFIG_NOSYSTEM: "1" },
       },
     );
     if (committed.status !== 0)
       throw new Error(`cannot commit checkout fixture: ${committed.stderr.toString()}`);
-    const branched = spawnSync("git", ["branch", "fix/y"], { cwd: onMain });
+    const branched = fixtureGit(["branch", "fix/y"], { cwd: onMain });
     if (branched.status !== 0) throw new Error("cannot create existing branch fixture");
     for (const cmd of [
       "git checkout -b fix/y; git push -u origin HEAD",
@@ -3540,13 +3603,13 @@ describe("TS safety-net — updates of main or master", () => {
     }
     const vendor = join(feature, "vendor", "lib");
     mkdirSync(vendor, { recursive: true });
-    spawnSync("git", ["init", "-q", "-b", "main", vendor]);
-    spawnSync("git", ["remote", "add", "origin", GH_URL], { cwd: vendor });
+    fixtureGit(["init", "-q", "-b", "main", vendor]);
+    fixtureGit(["remote", "add", "origin", GH_URL], { cwd: vendor });
     test("ask: a nested repository keeps its own main branch", () =>
       expectAsk("git checkout fix/y && git -C vendor/lib push origin HEAD", feature));
     const bare = join(feature, "vendor", "bare.git");
-    spawnSync("git", ["init", "-q", "--bare", "--initial-branch=main", bare]);
-    spawnSync("git", ["remote", "add", "origin", GH_URL], { cwd: bare });
+    fixtureGit(["init", "-q", "--bare", "--initial-branch=main", bare]);
+    fixtureGit(["remote", "add", "origin", GH_URL], { cwd: bare });
     test("ask: a nested bare repository stops the parent checkout walk", () =>
       expectAsk("git checkout fix/y && git -C vendor/bare.git push origin HEAD", feature));
   });
@@ -4658,6 +4721,17 @@ describe("TS safety-net — updates of main or master", () => {
 
   describe("OSS-310 shell expansion residuals", () => {
     const feature = repo("fix/x");
+    test("allows a harmless global alias before a multiline subshell pipeline", async () => {
+      const prefix = "alias -g G='; echo y'; (echo x G;) |";
+      await expectAllow(`${prefix} cat`, feature);
+      await expectAllow(`${prefix}\ncat`, feature);
+      for (const operator of ["|", "&&", "||"] as const) {
+        const scan = scanShell(`(echo x;) ${operator}\ncat`);
+        expect(scan.segments[0]?.joiner).toBe(";");
+        expect(scan.subshellBoundaries).toEqual([{ from: 0, to: 1, scope: 1, joiner: operator }]);
+      }
+    });
+
     for (const [name, cmd] of [
       ["glob in a quoted substitution", 'echo "$(git (push|x) --force origin main)"'],
       ["function table append", "functions+=(p 'rm -rf ~'); p"],
