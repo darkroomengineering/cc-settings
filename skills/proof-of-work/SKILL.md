@@ -1,6 +1,6 @@
 ---
 name: proof-of-work
-description: Run typecheck, tests, lint, and browser or UI verification. Triggers "proof of work", "is this review-ready", "prove it is green", "QA this in the browser", "smoke-test localhost", or "use Browsee".
+description: Run typecheck, tests, lint, browser QA, and native app checks. Triggers "proof of work", "is this review-ready", "prove it is green", "QA this in the browser", "smoke-test localhost", or "use Browsee".
 ---
 
 # Proof of Work
@@ -8,6 +8,8 @@ description: Run typecheck, tests, lint, and browser or UI verification. Trigger
 The Amdahl-shrink move from the Orchestration Tax: human review is the serial bottleneck, so don't spend it confirming what a machine can verify. An agent's diff is **review-ready** only when the machine-verifiable battery is green — types, tests, lint (and a screenshot for UI). What a machine can prove shouldn't cost a human's attention.
 
 For browser QA, read [the Browsee guide](references/browsee.md) when Browsee is installed or connected. It also covers authorized browser workflows such as signed-in tabs. For a browser-only request, use the guide directly and run the checks relevant to the request.
+
+For native iOS, Android, and macOS app verification, read [the native app guide](references/native.md). Use Drive for simulator and emulator builds, launches, and app logs and agent-device for accessibility checks and screenshots.
 
 ## The gate
 
@@ -54,7 +56,7 @@ production data or auth, third-party services, or how the page looks at other
 breakpoints. A generated skill is written from reading code, so its steps stay
 unconfirmed until a run passes them. Say which flows ran and which did not.
 
-For a native macOS app, run and capture it on a virtual display with the `offscreen` tool, never by driving the user's real cursor, keyboard, or focus. Read `references/offscreen.md` first; it gives the tool's installed path.
+When the user is working on the Mac, run and capture a native macOS app on a virtual display with the `offscreen` tool, never by driving the user's real cursor, keyboard, or focus. Read `references/offscreen.md` first; it gives the tool's installed path.
 
 ## Standalone Codex semantic probe
 

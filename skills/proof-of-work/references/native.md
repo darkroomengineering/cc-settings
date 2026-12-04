@@ -1,0 +1,34 @@
+# Native app verification
+
+Use Drive to build, launch, and read app logs on an iOS simulator or Android emulator. Use `agent-device` for the accessibility tree, interaction, waits, and screenshots.
+
+## Setup
+
+```bash
+bun add -g agent-device
+agent-device doctor
+```
+
+Run from the app project root. Load the installed Drive command in the shell for the run:
+
+```bash
+DRIVE_RUNNER="${CODEX_HOME:-$HOME/.codex}/darkroom/source/src/scripts/drive.ts"
+[ -f "$DRIVE_RUNNER" ] || DRIVE_RUNNER="$HOME/.claude/src/scripts/drive.ts"
+drive() { bun "$DRIVE_RUNNER" "$@"; }
+```
+
+Use Xcode and XcodeGen for XcodeGen projects. Android uses the Gradle wrapper when present and an SDK at `ANDROID_HOME`, `ANDROID_SDK_ROOT`, or `/opt/homebrew/share/android-commandlinetools`. The Homebrew SDK does not put `emulator` on `PATH`; it lives at `$SDK/emulator/emulator`. With no emulator running, list images with `emulator -list-avds`, boot one with `emulator -avd <name> -no-window -no-audio -no-snapshot`, wait until `adb shell getprop sys.boot_completed` prints `1`, and stop it at the end with `adb -s <serial> emu kill`.
+
+`drive build ios` keeps DerivedData in `<project>/.claude/drive-build`. Add `.claude/drive-build/` to the project's `.gitignore`.
+
+## Verification loop
+
+1. Run `drive init` once to detect project facts. Preview with `drive init --dry-run`. Review `.claude/drive.json` and set `ios.logSubsystem` if detection cannot select a single subsystem. Set `android.applicationId` to the installed debug ID if Gradle adds a suffix.
+2. Run `drive build ios` or `drive build android`. Drive remembers the sole booted simulator or running emulator on this machine. When several are running, the build exits non-zero and lists candidates; pick with `drive device ios <UDID>` or `drive device android <serial|avd>`.
+3. Run `drive launch ios` or `drive launch android` and execute the printed `agent-device open` command. It pins the same simulator with `--udid` or emulator with `--serial`. If Drive reports a stale build, rebuild before launching. With both platforms in play, pass the same `--platform` and `--udid` or `--serial` flags to every later `agent-device` call. In zsh, keep those flags in an array (`"${flags[@]}"`); a plain `$flags` string fails with `Unknown flag`.
+4. Read the tree with `agent-device snapshot -i` when the open or interaction result lacks the target. A first launch on a fresh simulator or emulator often shows system permission alerts (camera, then photo library) that hide the app: press `text="Allow"` with `--settle`, then snapshot again, since a second alert can follow. Confirm the app's test ID from the tree or source. Use an iOS `accessibilityIdentifier` or Android `testTag` exposed as a resource ID. For example, run `agent-device press 'id="record-button"' --settle`, then `agent-device wait 'id="recording-indicator"'` if the indicator has yet to appear. When the app has no test IDs, select by accessible name with `text="Turn on date stamp"`. Use an actual expected selector or `wait text` to check the result. Use coordinates only when agent-device reports that accessibility is unavailable. Use a condition-based `wait` or `--settle` instead of fixed delays or `sleep`.
+5. Save and inspect evidence with `agent-device screenshot recording.png`. Read app logs with `drive logs ios --since 5m --grep capture` or the equivalent Android command. Add `--debug` to the iOS command to include debug entries. Report the observed result and screenshot path.
+
+Use one portable Maestro flow file for both mobile platforms. Run `agent-device test <flow> --maestro` in the selected session, or repeat the command with `--platform ios` and `--platform android` to bind each target explicitly. See `agent-device help maestro` for supported commands.
+
+For connected iPhones, follow [`agent-device help physical-device`](https://github.com/callstack/agent-device/blob/main/website/docs/docs/installation.md#ios-physical-device-prerequisites). For macOS app sessions, follow [`agent-device help macos`](https://github.com/callstack/agent-device/blob/main/website/docs/docs/commands.md#desktop-targets). Use [the virtual display workflow](offscreen.md) when the user is working on the Mac.

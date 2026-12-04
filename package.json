@@ -41,6 +41,7 @@
 		"lint:knowledge": "bun src/scripts/lint-knowledge.ts",
 		"new-note": "bun src/scripts/new-note.ts",
 		"proof": "bun src/scripts/proof.ts",
+		"drive": "bun src/scripts/drive.ts",
 		"process-lease": "bun --no-env-file src/scripts/process-lease.ts",
 		"review-batch": "bun src/scripts/review-batch.ts",
 		"escalate:stats": "bun src/scripts/escalate-stats.ts",

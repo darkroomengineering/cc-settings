@@ -109,7 +109,7 @@ Most days are some path through these steps:
 | Fix | "the login redirect loops on Safari" | `/fix` | The named cause, a reproduction, the smallest fix, and the tests that prove it |
 | Build | "add a stats dashboard to the admin page" | `/build` | A GO/NO-GO check, a plan, the implementation, tests, and a review |
 | Check | "review my changes" | `/dr-review` | Findings on the current diff by severity, with no edits |
-| Prove | "is this review-ready?" | `/proof-of-work` | The project's real typecheck, tests, lint, and a screenshot for UI work |
+| Prove | "is this review-ready?" | `/proof-of-work` | The project's real typecheck, tests, lint, and visual proof for browser and native app UI work |
 | Land | "ship it" | `/land` | A pushed branch, a PR in the house format, and CI watched until it settles |
 | Pause | "done for today" | `/handoff` | Saved state; "continue where we left off" resumes it in a new session |
 
