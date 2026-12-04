@@ -642,18 +642,17 @@ CRLF is treated as a continuation even where Bash splits the line.
 - **Shell grammar.** A command with both a real shift and a real heredoc in
   ambiguous positions can leave later lines unread because neither scanner
   reading handles the combination. The scanner omits ksh-style glob groups and
-  zsh's `EXTENDED_GLOB` operators, which are off by default in a non-interactive
-  shell. Globs in command position are matched only against Git and rm. A
-  matching Git subcommand glob may expand to other arguments the hook never
-  sees. Globs and brace lists in Git commands behind unknown wrappers, and
-  subcommand globs behind unreadable command words, can also escape analysis.
+  zsh's `EXTENDED_GLOB` operators. Globs in command position are matched only
+  against Git and rm. A matching Git subcommand glob may expand to other
+  arguments the hook never sees. Globs and brace lists in Git commands behind
+  unknown wrappers, and subcommand globs behind unreadable command words, can
+  also escape analysis.
 - **Commit attribution.** The AI-attribution check reads raw commit text and
   can miss expanded subcommands or commands that use Git global options.
-- **Aliases.** zsh global aliases are treated as ordinary command aliases.
-  Suffix aliases, startup-file aliases, whole-table assignments, and
-  definitions in unreadable or sourced text are outside the analysis. Some
-  indirect table writers and names assembled entirely from a variable also
-  escape it.
+- **Aliases.** The hook does not load startup files or sourced scripts. It
+  cannot track definitions made by indirect writers it does not recognize.
+  It prompts when it finds a suffix alias invocation or cannot read a tracked
+  definition, remapping, or function invocation in full.
 - **Analysis bounds.** Many expansion caps produce an ask, so a forced push
   beyond a cap may only prompt. Other caps block when analysis stops. Nested
   shells and multiple possible directories can exhaust the hook timeout, which
