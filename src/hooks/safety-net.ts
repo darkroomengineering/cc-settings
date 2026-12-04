@@ -1445,6 +1445,7 @@ interface ShellCtx {
   guesses: Map<string, string>;
   gitDeclarations: Map<string, string>;
   lookups: Record<LookupKind, LookupTable>;
+  activeFunctions?: ReadonlySet<string>;
 }
 
 // Variables whose value the hook does not trust anywhere on the line, because
@@ -2192,8 +2193,6 @@ function trackState(c: Command, ctx: ShellCtx, seg: ShellSegment, conditional: b
     if (ctx.after === "||") ctx.elseDirs = otherDirs([...ctx.elseDirs, ...before]);
     else if (ctx.after === "&&") ctx.chainDirs.push(...before);
   }
-  // Any command may write an alias table entry (`read`, `${T[k]:=v}`).
-  trackAliases(c, ctx, 0, seg.clean, seg.arrays);
 }
 
 // bash and zsh reject `$` in an alias name, so no command word is this key. It
@@ -5058,12 +5057,14 @@ function expandGlobalAliases(
   return names.size > 0 || table.has(ANY_ALIAS);
 }
 
-const POSITIONAL = /\$(?:\{(\d+|[@*#])\}|([0-9]+|[@*#]))/g;
-const POSITIONAL_FORM = /\$(?:[0-9@*#]|\{[#!]?(?:\d|[@*#]))/;
+const POSITIONAL =
+  /\$(?:\{(\d+|[@*#]|argv(?:\[[1-9]\d*\])?)\}|([0-9]+|[@*]|#(?!argv\b)|argv\b(?:\[[1-9]\d*\]|(?!\[))(?!:)))/g;
+const POSITIONAL_FORM =
+  /\$(?:[0-9@*#]|[#+=^~]*argv\b|\{(?:[#!]?(?:\d|[@*#])|(?:\([^{}]*\))?[#+=^~!]*argv\b))/;
 
 function bindFunctionArgs(body: string, args: StageWord[], name: string): string | null {
   if (!POSITIONAL_FORM.test(body)) return body;
-  if (/<<|\b(?:shift|set|IFS)\b/.test(body)) return null;
+  if (/<<|\b(?:shift|set|IFS)\b|\bargv(?:\[[^\]\n]*\])?\+?=/.test(body)) return null;
   if (
     args.some(
       (w) =>
@@ -5076,8 +5077,9 @@ function bindFunctionArgs(body: string, args: StageWord[], name: string): string
     if (parameter === "0") return [name];
     if (parameter === "#") return [String(values.length)];
     if (parameter === "@") return values;
-    if (parameter === "*") return quoted ? [values.join(" ")] : values;
-    const value = values[Number(parameter) - 1];
+    if (parameter === "*" || parameter === "argv") return quoted ? [values.join(" ")] : values;
+    const index = parameter.startsWith("argv[") ? parameter.slice(5, -1) : parameter;
+    const value = values[Number(index) - 1];
     return value === undefined ? (quoted ? [""] : []) : [value];
   };
   let unread = false;
@@ -5089,8 +5091,12 @@ function bindFunctionArgs(body: string, args: StageWord[], name: string): string
       return quoted && part ? `"${part}"` : part;
     };
     for (const m of text.matchAll(POSITIONAL)) {
-      result += literal(text.slice(from, m.index));
-      const values = valuesOf((m[1] ?? m[2]) as string, quoted);
+      const before = text.slice(from, m.index);
+      const parameter = (m[1] ?? m[2]) as string;
+      if (parameter.startsWith("argv") && before.lastIndexOf("${") > before.lastIndexOf("}"))
+        unread = true;
+      result += literal(before);
+      const values = valuesOf(parameter, quoted);
       result += values
         .map((value) =>
           /^[A-Za-z0-9_./~-]+$/.test(value) && !RESERVED_ALIAS_WORDS.has(value)
@@ -5103,7 +5109,7 @@ function bindFunctionArgs(body: string, args: StageWord[], name: string): string
     return result + literal(text.slice(from));
   };
   const script = body.replace(
-    /\\[\s\S]|\$?'[^']*'|"(?:\\[\s\S]|[^"\\])*"|\$(?:\{[^}]*\}|[0-9]+|[@*#])/g,
+    /\\[\s\S]|\$?'[^']*'|"(?:\\[\s\S]|[^"\\])*"|\$(?:\{[^}]*\}|[#+=^~]*argv\b(?:\[[^\]]*\]|\[)?(?::[^\s'";&|<>]*)?|[0-9]+|[@*#])/g,
     (token) => {
       if (token.startsWith("\\")) return token;
       if (token.startsWith('"')) {
@@ -5115,28 +5121,29 @@ function bindFunctionArgs(body: string, args: StageWord[], name: string): string
         }
         return fill(inner, true);
       }
-      return token.includes("'") ? token : fill(token, false);
+      return token.startsWith("'") || token.startsWith("$'") ? token : fill(token, false);
     },
   );
   return unread ? null : script;
 }
 
 function checkShellLookup(
+  stage: string,
   words: StageWord[],
   ctx: ShellCtx,
   depth: number,
   typed: Command,
   forms: Command[],
+  writesLookups: boolean,
 ): boolean {
-  const at = words.findIndex(
-    (w) =>
+  const at = words.findIndex((w) => {
+    const raw = stage.slice(w.start, w.end);
+    if (/^[A-Za-z_]\w*\+?=/.test(raw) || ALIAS_TABLE_RE.test(raw)) return false;
+    return (
       w.quoted ||
-      (!COMMAND_KEYWORDS.has(w.value) &&
-        w.value !== "noglob" &&
-        w.value !== "nocorrect" &&
-        !/^[A-Za-z_]\w*\+?=/.test(w.value) &&
-        !ALIAS_TABLE_RE.test(w.value)),
-  );
+      (!COMMAND_KEYWORDS.has(w.value) && w.value !== "noglob" && w.value !== "nocorrect")
+    );
+  });
   const prefix = at === -1 ? words : words.slice(0, at + 1);
   const { alias, function: functions, suffix, command } = ctx.lookups;
   if (prefix.some((w) => !w.quoted && RESERVED_ALIAS_WORDS.has(w.value) && alias.has(w.value)))
@@ -5166,15 +5173,25 @@ function checkShellLookup(
     if (name.includes("/")) continue;
     for (const body of lookupTexts(functions, name)) {
       changesState = true;
-      const script = body === UNREAD_ALIAS ? null : bindFunctionArgs(body, args, name);
-      if (script === null || depth >= MAX_DEPTH) {
+      const script =
+        body === UNREAD_ALIAS || depth >= MAX_DEPTH || ctx.activeFunctions?.has(name)
+          ? null
+          : bindFunctionArgs(body, args, name);
+      if (script === null) {
         pendingAsks.push(UNREAD_COMMAND_ASK);
+        if (writesLookups) {
+          // An unread function could write any table. Keep the known definitions too.
+          for (const table of Object.values(ctx.lookups)) {
+            const texts = table.get(ANY_ALIAS);
+            if (texts !== null && !texts?.includes(UNREAD_ALIAS))
+              table.set(ANY_ALIAS, [...(texts ?? []), UNREAD_ALIAS]);
+          }
+        }
         continue;
       }
       const inner = forkCtx({ ...ctx, env: { ...ctx.env, ...typed.lead.env } });
-      inner.lookups.function.set(name, [UNREAD_ALIAS]);
-      inner.lookups.function.delete(ANY_ALIAS);
-      analyzeCommand(script, depth + 1, inner);
+      inner.activeFunctions = new Set([...(ctx.activeFunctions ?? []), name]);
+      analyzeCommand(script, depth + 1, inner, writesLookups ? ctx.lookups : undefined);
     }
   }
   return changesState;
@@ -5330,6 +5347,11 @@ function analyzeSegment(
     if (i > 0) invalidateCheckoutBranches(ctx);
     const forms = stageForms(typed, ctx, seg);
     const stage = rawStages[i] as string;
+    const writesLookups =
+      i === stages.length - 1 &&
+      seg.joiner !== "&" &&
+      seg.joiner !== "|" &&
+      !/^coproc\s/.test(stage);
     const { alias, global, function: functions, suffix, command } = ctx.lookups;
     const words =
       alias.size || global.size || functions.size || suffix.size || command.size
@@ -5337,7 +5359,8 @@ function analyzeSegment(
         : [];
     const globallyAliased = global.size > 0 && expandGlobalAliases(stage, words, ctx, depth);
     const functionCalled =
-      words.length > 0 && checkShellLookup(commandWords(words), ctx, depth, typed, forms);
+      words.length > 0 &&
+      checkShellLookup(stage, commandWords(words), ctx, depth, typed, forms, writesLookups);
     // The shell looks the first word up as an alias before a wrapper in it
     // runs (`alias sudo='rm -rf ~;'`, then `sudo ls`). The alias replaces the
     // wrapper, so nothing the wrapper would set (`env GH_REPO=...`, `sudo -D`)
@@ -5417,10 +5440,13 @@ function analyzeSegment(
       ctx.repo.changed = true;
       ctx.opaque.all = true;
     }
-    // Pipeline stages and background commands run in subshells, so only a
-    // lone foreground command changes state.
+    // Only a lone foreground command updates the tracked directory and variables.
     if (stages.length === 1 && seg.joiner !== "&") {
       trackState(typed, ctx, seg, conditional);
+    }
+    // zsh runs the last stage of a foreground pipeline in the current shell.
+    if (writesLookups) {
+      trackAliases(typed, ctx, 0, stage, seg.arrays);
       // Another form may define an alias (`{alias,p=...}`, `=alias p=...`).
       for (const c of forms) if (c !== typed) trackAliases(c, ctx, 0);
     }
@@ -5448,21 +5474,31 @@ function analyzeShell(
   depth: number,
   inherited: ShellCtx,
   scan = checkedShellScan(cmd),
+  lookupWrites?: ShellCtx["lookups"],
 ): void {
   const globbed = zshGroupReadings(scan);
   // `repo` and `opaque` are shared by every scope of a line, so each group
   // reading starts from a copy of them taken before the line was read.
   const start = globbed.length > 0 ? forkCtx(inherited) : inherited;
-  for (const reading of scan.readings ?? [scan]) analyzeReading(cmd, reading, depth, inherited);
+  for (const reading of scan.readings ?? [scan])
+    analyzeReading(cmd, reading, depth, inherited, lookupWrites);
   // Each reading has fewer `(` than the line, so the recursion ends.
-  for (const text of globbed) analyzeShell(text, depth, forkCtx(start));
+  for (const text of globbed) analyzeShell(text, depth, forkCtx(start), undefined, lookupWrites);
 }
 
-function analyzeReading(cmd: string, scan: ShellScan, depth: number, inherited: ShellCtx): void {
+function analyzeReading(
+  cmd: string,
+  scan: ShellScan,
+  depth: number,
+  inherited: ShellCtx,
+  lookupWrites?: ShellCtx["lookups"],
+): void {
   const base: ShellCtx = cloneCtx({
     ...inherited,
     unterminated: scan.unterminated || inherited.unterminated,
   });
+  // A function call in the current shell shares only its lookup tables with its caller.
+  if (lookupWrites) base.lookups = lookupWrites;
   const conditional = markOpaqueVars(cmd, scan, base.opaque);
   // Each subshell scope starts from a copy of its parent's state when its
   // first command is reached, and never writes back.
@@ -5570,12 +5606,17 @@ function splitCommands(cmd: string): void {
 // them (depth-bounded by MAX_DEPTH). Attribution is omitted: it has already
 // matched against the outer string, which contains the inner verbatim.
 
-function analyzeCommand(cmd: string, depth: number, ctx: ShellCtx = rootCtx()): void {
+function analyzeCommand(
+  cmd: string,
+  depth: number,
+  ctx: ShellCtx = rootCtx(),
+  lookupWrites?: ShellCtx["lookups"],
+): void {
   const scan = checkedShellScan(cmd);
   checkFindXargs(cmd);
   unwrapAndAnalyze(cmd, depth);
   checkInterpreterOneliners(cmd, depth);
-  analyzeShell(cmd, depth, ctx, scan);
+  analyzeShell(cmd, depth, ctx, scan, lookupWrites);
 }
 
 // Keywords in command position that a command follows (`if (true)`).
