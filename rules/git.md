@@ -7,13 +7,13 @@ paths:
 
 # Git
 
-> Conventional commits, atomic changes, protected branches
+> Atomic changes and protected branches
 
 ## DO
 
-- **Conventional commits**: `feat:` / `fix:` / `refactor:` / `docs:` / `chore:` /
-  `test:` — one logical change per commit, imperative subject, body only when
-  the why needs explaining.
+- **Commit messages** describe one logical change with an imperative subject.
+  Choose the type that describes the change and use a body when the reason
+  needs explaining.
 - **Verify before destructive operations**: `git status && git diff` first;
   review `git log --oneline -10` before any reset; prefer `git reset --soft`.
 - **Feature branches**: `feat/user-profile`, `fix/login-redirect`.
@@ -22,7 +22,7 @@ paths:
 
 ## DON'T
 
-- Ambiguous messages (`fix`, `update`, `wip`).
+- Vague subjects that leave the change unclear.
 - `--no-verify` without a stated reason.
 
 ## PRs
@@ -58,7 +58,6 @@ failure, never write a saved password, and never set a global `insteadOf`.
 **Commit with explicit pathspecs.** Write the message to a file and commit the
 named paths: `git add <paths>` then `git commit -F <msgfile> -- <paths>`. A bare
 `git commit` takes the whole index, including files someone else staged earlier.
-Never `git add -A` or `git add .`.
 
 **PR existence check.** `gh pr list --head <branch-name> --state open --json
 number,url,headRefName,headRepositoryOwner`, with the branch name only. Only an
