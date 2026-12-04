@@ -1,0 +1,716 @@
+#!/usr/bin/env bun
+import { createHash } from "node:crypto";
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
+import { homedir } from "node:os";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { parseArgs } from "node:util";
+import { z } from "zod";
+
+const platformSchema = z.enum(["ios", "android"]);
+type Platform = z.infer<typeof platformSchema>;
+const platforms = platformSchema.options;
+const appId = z.string().regex(/^[\w-]+(?:\.[\w-]+)+$/);
+const projectPath = z
+  .string()
+  .min(1)
+  .refine((path) => !isAbsolute(path) && !path.split(sep).includes(".."));
+const iosFacts = z.object({
+  scheme: z.string().min(1),
+  bundleId: appId,
+  logSubsystem: z.string().min(1).optional(),
+});
+const configSchema = z.object({
+  ios: z
+    .union([iosFacts.extend({ project: projectPath }), iosFacts.extend({ spec: projectPath })])
+    .optional(),
+  android: z
+    .object({
+      gradleDir: projectPath,
+      module: z.string().regex(/^(?::[\w.-]+)*$/),
+      applicationId: appId,
+    })
+    .optional(),
+});
+type Config = z.infer<typeof configSchema>;
+type IosConfig = NonNullable<Config["ios"]>;
+const stateSchema = z.partialRecord(
+  platformSchema,
+  z.object({
+    device: z.string().min(1),
+    product: z.string().min(1).optional(),
+  }),
+);
+
+type Runner = (argv: string[], cwd: string) => string;
+interface Options {
+  cwd?: string;
+  home?: string;
+  run?: Runner;
+  print?: (text: string) => void;
+}
+
+const CONFIG = join(".claude", "drive.json");
+const ignored = new Set(["build", "DerivedData", "Pods", "node_modules", "vendor"]);
+const gradleFile = /^(?:build|settings)\.gradle(?:\.kts)?$/;
+const buildFile = /^build\.gradle(?:\.kts)?$/;
+const iosSource =
+  /\.(?:swift|m|mm|h|plist|xcconfig|metal|storyboard|xib)$|(?:^|\/)project\.ya?ml$|\.xcassets\//i;
+
+function runCommand(argv: string[], cwd: string): string {
+  const result = Bun.spawnSync(argv, { cwd, stdout: "pipe", stderr: "pipe" });
+  const stdout = result.stdout.toString().trimEnd();
+  if (result.success) return stdout;
+  const lines = (result.stderr.toString().trim() || stdout).split("\n").filter(Boolean);
+  const detail = lines.find((line) => /\berror:|^adb:|^Error:/.test(line)) ?? lines.at(-1);
+  throw new Error(
+    `${basename(argv[0] ?? "command")} failed${detail ? `: ${detail.trim()}` : ` (exit ${result.exitCode})`}`,
+  );
+}
+
+function parseJson(text: string): unknown {
+  return JSON.parse(text);
+}
+
+function readJson(path: string): unknown {
+  return parseJson(readFileSync(path, "utf8"));
+}
+
+function readConfig(path: string): Config {
+  const result = configSchema.safeParse(readJson(path));
+  if (!result.success)
+    throw new Error(
+      `invalid ${path}: ${result.error.issues.map((issue) => issue.path.join(".") || "config").join(", ")}`,
+    );
+  return result.data;
+}
+
+function* files(dir: string): Generator<string> {
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    if (entry.name.startsWith(".") || ignored.has(entry.name)) continue;
+    const path = join(dir, entry.name);
+    if (entry.isDirectory()) yield* files(path);
+    if (entry.isFile()) yield path;
+  }
+}
+
+function unique<T>(items: T[], what: string): T | undefined {
+  if (items.length > 1)
+    throw new Error(`multiple ${what} found; set the desired project facts in ${CONFIG}`);
+  return items[0];
+}
+
+const xcodegenSchema = z.object({
+  name: z.string().min(1),
+  options: z.object({ bundleIdPrefix: z.string().optional() }).optional(),
+  schemes: z
+    .record(
+      z.string(),
+      z.object({
+        build: z.object({ targets: z.record(z.string(), z.unknown()) }).optional(),
+      }),
+    )
+    .optional(),
+  targets: z.record(
+    z.string(),
+    z.object({
+      type: z.string().optional(),
+      platform: z.union([z.string(), z.array(z.string())]).optional(),
+      settings: z
+        .object({
+          PRODUCT_BUNDLE_IDENTIFIER: z.string().optional(),
+          base: z.object({ PRODUCT_BUNDLE_IDENTIFIER: z.string().optional() }).optional(),
+        })
+        .optional(),
+    }),
+  ),
+});
+
+const buildSettings = z.array(
+  z.object({
+    target: z.string().optional(),
+    buildSettings: z.object({
+      PRODUCT_BUNDLE_IDENTIFIER: z.string().optional(),
+      WRAPPER_EXTENSION: z.string().optional(),
+      TARGET_BUILD_DIR: z.string().optional(),
+      FULL_PRODUCT_NAME: z.string().optional(),
+    }),
+  }),
+);
+
+function xcodeSettings(run: Runner, cwd: string, args: string[]) {
+  return buildSettings
+    .parse(parseJson(run(["xcodebuild", ...args, "-showBuildSettings", "-json"], cwd)))
+    .filter(({ buildSettings }) => buildSettings.WRAPPER_EXTENSION === "app");
+}
+
+function detectIos(root: string, run: Runner): Config["ios"] {
+  const dirs = [join(root, "ios"), root].filter(
+    (dir) => existsSync(dir) && statSync(dir).isDirectory(),
+  );
+  const specs = dirs
+    .flatMap((dir) => ["project.yml", "project.yaml"].map((name) => join(dir, name)))
+    .filter((path) => existsSync(path));
+  const spec = unique(specs, "XcodeGen specs");
+  let facts: IosConfig;
+  let sourceDir: string;
+  if (spec) {
+    sourceDir = dirname(spec);
+    const model = xcodegenSchema.parse(Bun.YAML.parse(readFileSync(spec, "utf8")));
+    const apps = Object.entries(model.targets).filter(
+      ([, target]) =>
+        target.type === "application" &&
+        (typeof target.platform === "string"
+          ? target.platform === "iOS"
+          : target.platform?.includes("iOS")),
+    );
+    const app = apps.find(([name]) => name === model.name) ?? unique(apps, "iOS app targets");
+    if (!app) throw new Error(`no iOS application target in ${relative(root, spec)}`);
+    const [target, settings] = app;
+    const bundleId =
+      settings.settings?.base?.PRODUCT_BUNDLE_IDENTIFIER ??
+      settings.settings?.PRODUCT_BUNDLE_IDENTIFIER ??
+      (model.options?.bundleIdPrefix && `${model.options.bundleIdPrefix}.${target}`);
+    if (!bundleId) throw new Error(`no bundle ID for ${target}; set ios.bundleId in ${CONFIG}`);
+    const schemes = Object.entries(model.schemes ?? {}).filter(([, scheme]) =>
+      Object.hasOwn(scheme.build?.targets ?? {}, target),
+    );
+    const scheme =
+      schemes.find(([name]) => name === target) ?? unique(schemes, "schemes for the iOS app");
+    facts = { spec: relative(root, spec), scheme: scheme?.[0] ?? target, bundleId };
+  } else {
+    const projects = dirs.flatMap((dir) =>
+      readdirSync(dir, { withFileTypes: true })
+        .filter((entry) => entry.isDirectory() && entry.name.endsWith(".xcodeproj"))
+        .map((entry) => join(dir, entry.name)),
+    );
+    const project = unique(projects, "Xcode projects");
+    if (!project) return;
+    sourceDir = dirname(project);
+    const baseArgs = ["-project", project];
+    const listing = z
+      .object({ project: z.object({ schemes: z.array(z.string()).optional() }) })
+      .parse(parseJson(run(["xcodebuild", ...baseArgs, "-list", "-json"], sourceDir)));
+    const schemes = listing.project.schemes ?? [];
+    const preferred = basename(project, ".xcodeproj");
+    const candidates = schemes.includes(preferred)
+      ? [preferred, ...schemes.filter((scheme) => scheme !== preferred)]
+      : schemes;
+    const apps = [];
+    for (const scheme of candidates) {
+      const settings = xcodeSettings(run, sourceDir, [
+        ...baseArgs,
+        "-scheme",
+        scheme,
+        "-configuration",
+        "Debug",
+        "-sdk",
+        "iphonesimulator",
+      ]);
+      const app =
+        settings.find(({ target }) => target === scheme) ??
+        unique(settings, "app targets in the Xcode scheme");
+      const bundleId = app?.buildSettings.PRODUCT_BUNDLE_IDENTIFIER;
+      if (!bundleId) continue;
+      apps.push({ project: relative(root, project), scheme, bundleId });
+      if (scheme === preferred) break;
+    }
+    const app = unique(apps, "Xcode app schemes");
+    if (!app) throw new Error(`no iOS app scheme with a bundle ID in ${relative(root, project)}`);
+    facts = app;
+  }
+  const subsystems = new Set<string>();
+  for (const dir of new Set([sourceDir, join(root, "shared")])) {
+    if (!existsSync(dir)) continue;
+    for (const path of files(dir)) {
+      if (!path.endsWith(".swift")) continue;
+      const matches = readFileSync(path, "utf8").matchAll(
+        /\bLogger\s*\(\s*subsystem:\s*"([^"\\]+)"/g,
+      );
+      for (const [, subsystem] of matches) {
+        if (subsystem) subsystems.add(subsystem);
+      }
+    }
+  }
+  const logSubsystem = subsystems.has(facts.bundleId)
+    ? facts.bundleId
+    : subsystems.size === 1
+      ? [...subsystems][0]
+      : undefined;
+  return configSchema.shape.ios.parse({ ...facts, logSubsystem });
+}
+
+function detectAndroid(root: string): Config["android"] {
+  const dirs = [join(root, "android"), root].filter((dir) =>
+    ["settings.gradle", "settings.gradle.kts", "gradlew", "build.gradle", "build.gradle.kts"].some(
+      (name) => existsSync(join(dir, name)),
+    ),
+  );
+  const dir = unique(dirs, "Gradle projects");
+  if (!dir) return;
+  const apps = [];
+  for (const path of files(dir)) {
+    if (!buildFile.test(basename(path))) continue;
+    const applicationId = readFileSync(path, "utf8").match(
+      /(?:^|[;{])[\t ]*applicationId\s*(?:=\s*)?["']([^"']+)["']/m,
+    )?.[1];
+    if (!applicationId) continue;
+    const moduleDir = relative(dir, dirname(path));
+    const module = moduleDir ? `:${moduleDir.split(sep).join(":")}` : "";
+    apps.push({ gradleDir: relative(root, dir) || ".", module, applicationId });
+  }
+  return unique(apps, "Gradle app modules");
+}
+
+export function driveStatePath(root: string, home = homedir()): string {
+  const key = createHash("sha256").update(root).digest("hex").slice(0, 16);
+  return join(home, ".claude", "state", "drive", `${key}.json`);
+}
+
+function androidTool(tool: string): string {
+  const sdk =
+    process.env.ANDROID_HOME ||
+    process.env.ANDROID_SDK_ROOT ||
+    "/opt/homebrew/share/android-commandlinetools";
+  return join(sdk, tool === "adb" ? "platform-tools" : "emulator", tool);
+}
+
+function simctl(run: Runner, root: string, ...args: string[]): string {
+  return run(["xcrun", "simctl", ...args], root);
+}
+
+function simulators(run: Runner, root: string) {
+  const entry = z.object({ udid: z.string(), name: z.string(), state: z.string() });
+  const result = z
+    .object({ devices: z.record(z.string(), z.array(entry)) })
+    .parse(parseJson(simctl(run, root, "list", "devices", "available", "-j")));
+  return Object.entries(result.devices)
+    .filter(([runtime]) => runtime.includes(".iOS-"))
+    .flatMap(([, devices]) => devices);
+}
+
+function emulators(run: Runner, root: string) {
+  const output = run([androidTool("adb"), "devices"], root);
+  return [...output.matchAll(/^(emulator-\d+)\s+device\s*$/gm)].flatMap(([, serial]) =>
+    serial ? [serial] : [],
+  );
+}
+
+function defaultDevice(
+  platform: Platform,
+  run: Runner,
+  root: string,
+  print: Options["print"] = console.log,
+): string {
+  if (platform === "ios") {
+    const list = simulators(run, root);
+    const booted = list.filter((entry) => entry.state === "Booted");
+    if (booted.length === 1 && booted[0]) return booted[0].udid;
+    print(
+      list.map(({ udid, name, state }) => `${udid}  ${name} (${state})`).join("\n") ||
+        "No iOS simulators available.",
+    );
+  } else {
+    const running = emulators(run, root);
+    if (running.length === 1 && running[0]) return running[0];
+    print(`Running emulators: ${running.join(", ") || "none"}`);
+    const avds = run([androidTool("emulator"), "-list-avds"], root);
+    print(`Available AVDs: ${avds.replaceAll("\n", ", ") || "none"}`);
+  }
+  throw new Error(
+    `choose a device with drive device ${platform} ${platform === "ios" ? "<UDID>" : "<serial|avd>"}`,
+  );
+}
+
+function androidSerial(device: string, run: Runner, root: string, boot: boolean): string {
+  const adb = androidTool("adb");
+  const find = () =>
+    emulators(run, root).find((serial) => {
+      if (serial === device) return true;
+      if (/^emulator-\d+$/.test(device)) return false;
+      return run([adb, "-s", serial, "emu", "avd", "name"], root).split("\n")[0]?.trim() === device;
+    });
+  const running = find();
+  if (running) return running;
+  if (boot && !/^emulator-\d+$/.test(device)) {
+    run(["agent-device", "boot", "--platform", "android", "--device", device], root);
+    const booted = find();
+    if (booted) return booted;
+  }
+  throw new Error(
+    `Android emulator ${device} is unavailable; choose one with drive device android <serial|avd>`,
+  );
+}
+
+function buildIos(root: string, config: IosConfig, device: string, run: Runner): string {
+  let project: string;
+  if ("spec" in config) {
+    const spec = join(root, config.spec);
+    const { name } = xcodegenSchema
+      .pick({ name: true })
+      .parse(Bun.YAML.parse(readFileSync(spec, "utf8")));
+    project = join(dirname(spec), `${name}.xcodeproj`);
+    run(["xcodegen", "generate", "--spec", spec], dirname(spec));
+  } else {
+    project = join(root, config.project);
+  }
+  const args = [
+    "-project",
+    project,
+    "-scheme",
+    config.scheme,
+    "-configuration",
+    "Debug",
+    "-destination",
+    `platform=iOS Simulator,id=${device}`,
+    "-derivedDataPath",
+    join(root, ".claude", "drive-build", "ios"),
+  ];
+  run(["xcodebuild", ...args, "-quiet", "build"], dirname(project));
+  const apps = xcodeSettings(run, dirname(project), args);
+  const settings = unique(
+    apps.filter(({ buildSettings }) => buildSettings.PRODUCT_BUNDLE_IDENTIFIER === config.bundleId),
+    "built apps with the configured bundle ID",
+  )?.buildSettings;
+  if (!settings?.TARGET_BUILD_DIR || !settings.FULL_PRODUCT_NAME)
+    throw new Error(`build did not report an app for ${config.bundleId}`);
+  return join(settings.TARGET_BUILD_DIR, settings.FULL_PRODUCT_NAME);
+}
+
+function buildAndroid(root: string, config: NonNullable<Config["android"]>, run: Runner): string {
+  const gradleDir = join(root, config.gradleDir);
+  const wrapper = join(gradleDir, "gradlew");
+  run(
+    [existsSync(wrapper) ? wrapper : "gradle", `${config.module}:assembleDebug`, "--console=plain"],
+    gradleDir,
+  );
+  const apkDir = join(
+    gradleDir,
+    ...config.module.split(":").filter(Boolean),
+    "build",
+    "outputs",
+    "apk",
+  );
+  const metadataSchema = z.object({
+    applicationId: z.string(),
+    variantName: z.string(),
+    elements: z.array(z.object({ outputFile: z.string(), filters: z.array(z.unknown()) })),
+  });
+  const outputs = [];
+  if (existsSync(apkDir)) {
+    for (const path of files(apkDir)) {
+      if (basename(path) !== "output-metadata.json") continue;
+      const metadata = metadataSchema.parse(readJson(path));
+      if (
+        !metadata.variantName.toLowerCase().endsWith("debug") ||
+        metadata.applicationId !== config.applicationId
+      )
+        continue;
+      for (const output of metadata.elements) {
+        if (!output.filters.length) outputs.push(join(dirname(path), output.outputFile));
+      }
+    }
+  }
+  const product = unique(outputs, "matching debug APKs");
+  if (!product)
+    throw new Error(
+      `build did not produce a universal debug APK for ${config.applicationId}; check android.applicationId in ${CONFIG}`,
+    );
+  return product;
+}
+
+function checkFresh(root: string, config: Config, platform: Platform, product: string): void {
+  let built = statSync(product).mtimeMs;
+  if (platform === "ios") {
+    for (const file of files(product)) built = Math.max(built, statSync(file).mtimeMs);
+  }
+  let newest: string | undefined;
+  let newestTime = built;
+  const sourceRoot =
+    platform === "android" && config.android ? join(root, config.android.gradleDir) : root;
+  for (const path of files(sourceRoot)) {
+    const name = relative(sourceRoot, path).split(sep).join("/");
+    const relevant =
+      platform === "ios"
+        ? iosSource.test(name) ||
+          ((!config.ios || !("spec" in config.ios)) && name.endsWith(".xcodeproj/project.pbxproj"))
+        : name.split("/").slice(0, -1).includes("src") ||
+          gradleFile.test(basename(path)) ||
+          /(?:gradle\.properties|\.versions\.toml|gradle-wrapper\.properties)$/.test(path);
+    if (!relevant) continue;
+    const time = statSync(path).mtimeMs;
+    if (time > newestTime) {
+      newest = relative(root, path);
+      newestTime = time;
+    }
+  }
+  if (newest) throw new Error(`build is older than ${newest}; run drive build ${platform}`);
+}
+
+function launch(
+  root: string,
+  config: Config,
+  platform: Platform,
+  device: string,
+  product: string,
+  run: Runner,
+): string {
+  if (platform === "ios" && config.ios) {
+    const target = simulators(run, root).find(({ udid }) => udid === device);
+    if (!target)
+      throw new Error(
+        `iOS simulator ${device} is unavailable; choose one with drive device ios <UDID>`,
+      );
+    if (target.state === "Shutdown") simctl(run, root, "boot", device);
+    if (target.state !== "Booted") simctl(run, root, "bootstatus", device, "-b");
+    simctl(run, root, "install", device, product);
+    simctl(run, root, "launch", device, config.ios.bundleId);
+    return `agent-device open ${config.ios.bundleId} --platform ios --udid ${device} --foreground`;
+  }
+  if (!config.android) throw new Error("Android is not configured");
+  const id = config.android.applicationId;
+  const serial = androidSerial(device, run, root, true);
+  const adb = [androidTool("adb"), "-s", serial];
+  run([...adb, "install", "-r", product], root);
+  const intent = ["-a", "android.intent.action.MAIN", "-c", "android.intent.category.LAUNCHER"];
+  const component = run(
+    [...adb, "shell", "cmd", "package", "resolve-activity", "--brief", ...intent, id],
+    root,
+  )
+    .split("\n")
+    .at(-1)
+    ?.trim();
+  if (!component?.startsWith(`${id}/`) || !/^[\w.-]+\/[\w.$-]+$/.test(component)) {
+    throw new Error(`no Android launcher activity found for ${id}`);
+  }
+  const output = run(
+    [...adb, "shell", "am", "start", "-W", ...intent, "-n", component.replaceAll("$", "\\$")],
+    root,
+  );
+  const error = output.split("\n").find((line) => /^(?:Error|Status: (?!ok))/.test(line));
+  if (error) throw new Error(error);
+  return `agent-device open ${id} --platform android --serial ${serial} --foreground`;
+}
+
+function logs(
+  root: string,
+  config: Config,
+  platform: Platform,
+  device: string,
+  since: string,
+  run: Runner,
+): string {
+  const duration = since.match(/^(\d+)([smhd])$/);
+  const units = { s: 1, m: 60, h: 3600, d: 86400 };
+  const unit = duration?.[2];
+  if (!duration || (unit !== "s" && unit !== "m" && unit !== "h" && unit !== "d"))
+    throw new Error("--since expects a duration such as 5m");
+  if (platform === "ios" && config.ios) {
+    const subsystem = config.ios.logSubsystem;
+    if (!subsystem) throw new Error(`set ios.logSubsystem in ${CONFIG} to select app logs`);
+    const predicate = `subsystem == "${subsystem.replaceAll("\\", "\\\\").replaceAll('"', '\\"')}"`;
+    return simctl(
+      run,
+      root,
+      "spawn",
+      device,
+      "log",
+      "show",
+      "--style",
+      "compact",
+      "--predicate",
+      predicate,
+      "--last",
+      since,
+    );
+  }
+  if (!config.android) throw new Error("Android is not configured");
+  const serial = androidSerial(device, run, root, false);
+  const adb = [androidTool("adb"), "-s", serial];
+  const id = config.android.applicationId;
+  let pids: string;
+  try {
+    pids = run([...adb, "shell", "pidof", id], root).trim();
+  } catch (error) {
+    if (error instanceof Error && error.message === "adb failed (exit 1)")
+      throw new Error(`${id} is not running; run drive launch android`);
+    throw error;
+  }
+  if (!/^\d+(?:\s+\d+)*$/.test(pids))
+    throw new Error(`${id} is not running; run drive launch android`);
+  const cutoff = Date.now() / 1000 - Number(duration[1]) * units[unit];
+  const outputs = pids
+    .split(/\s+/)
+    .map((pid) => run([...adb, "logcat", "-d", "--pid", pid, "-v", "epoch"], root));
+  const entries: { epoch: number; lines: string[] }[] = [];
+  for (const output of outputs) {
+    let entry: (typeof entries)[number] | undefined;
+    for (const line of output.split("\n")) {
+      const timestamp = line.match(/^\s*(\d{9,}\.\d+)\s/)?.[1];
+      if (timestamp) {
+        const epoch = Number(timestamp);
+        entry = epoch >= cutoff ? { epoch, lines: [line] } : undefined;
+        if (entry) entries.push(entry);
+      } else if (line && !line.startsWith("---------")) {
+        entry?.lines.push(line);
+      }
+    }
+  }
+  return entries
+    .sort((a, b) => a.epoch - b.epoch)
+    .flatMap(({ lines }) => lines)
+    .join("\n");
+}
+
+function projectRoot(cwd: string, project?: string): string {
+  if (project) return realpathSync(resolve(cwd, project));
+  let dir = realpathSync(cwd);
+  while (!existsSync(join(dir, CONFIG)) && dirname(dir) !== dir) dir = dirname(dir);
+  return existsSync(join(dir, CONFIG)) ? dir : realpathSync(cwd);
+}
+
+export function drive(
+  args: string[],
+  { cwd = process.cwd(), home = homedir(), run = runCommand, print = console.log }: Options = {},
+): void {
+  const { positionals, values } = parseArgs({
+    args,
+    allowPositionals: true,
+    options: {
+      project: { type: "string" },
+      force: { type: "boolean" },
+      "dry-run": { type: "boolean" },
+      since: { type: "string" },
+      grep: { type: "string" },
+    },
+  });
+  const [command, platformArg, requestedDevice, extra] = positionals;
+  if (
+    command !== "init" &&
+    command !== "device" &&
+    command !== "build" &&
+    command !== "launch" &&
+    command !== "logs"
+  ) {
+    throw new Error("usage: drive <init|device|build|launch|logs> [ios|android] [--project DIR]");
+  }
+  if (
+    (command !== "init" && (values.force || values["dry-run"])) ||
+    (command !== "logs" && (values.since !== undefined || values.grep !== undefined))
+  ) {
+    throw new Error("--force and --dry-run apply to init; --since and --grep apply to logs");
+  }
+  if (
+    extra !== undefined ||
+    (command !== "device" && requestedDevice !== undefined) ||
+    (command === "init" && platformArg !== undefined)
+  )
+    throw new Error(`unexpected argument to drive ${command}`);
+  const platform = platformSchema.safeParse(platformArg).data;
+  if (!platform && (platformArg !== undefined || (command !== "init" && command !== "device"))) {
+    throw new Error(`usage: drive ${command} <ios|android>`);
+  }
+  const root =
+    command === "init"
+      ? realpathSync(resolve(cwd, values.project ?? "."))
+      : projectRoot(cwd, values.project);
+  const path = join(root, CONFIG);
+  if (command === "init") {
+    if (!values["dry-run"] && !values.force && existsSync(path))
+      throw new Error(`${path} already exists; use --force to overwrite`);
+    const detected = configSchema.parse({
+      ios: detectIos(root, run),
+      android: detectAndroid(root),
+    });
+    if (!detected.ios && !detected.android)
+      throw new Error(`no iOS or Android app detected in ${root}`);
+    const json = JSON.stringify(detected, null, 2);
+    if (!values["dry-run"]) {
+      mkdirSync(dirname(path), { recursive: true });
+      writeFileSync(path, `${json}\n`, { flag: values.force ? "w" : "wx" });
+    }
+    print(json);
+    return;
+  }
+
+  if (!existsSync(path)) throw new Error(`missing ${path}; run drive init`);
+  const config = readConfig(path);
+  if (!config.ios && !config.android) throw new Error(`no platforms configured in ${path}`);
+  const statePath = driveStatePath(root, home);
+  const readState = () => (existsSync(statePath) ? stateSchema.parse(readJson(statePath)) : {});
+  const save = (p: Platform, selection: { device: string; product?: string }) => {
+    mkdirSync(dirname(statePath), { recursive: true });
+    const temp = `${statePath}.${crypto.randomUUID()}.tmp`;
+    writeFileSync(temp, `${JSON.stringify({ ...readState(), [p]: selection }, null, 2)}\n`, {
+      flag: "wx",
+    });
+    renameSync(temp, statePath);
+  };
+
+  for (const p of platform ? [platform] : platforms.filter((candidate) => config[candidate])) {
+    if (!config[p]) throw new Error(`${p} is not configured in ${CONFIG}`);
+    const saved = readState()[p];
+    if (
+      requestedDevice !== undefined &&
+      !(p === "ios"
+        ? /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(requestedDevice)
+        : /^[\w.][\w.-]*$/.test(requestedDevice))
+    ) {
+      throw new Error(`invalid ${p} device identifier: ${requestedDevice}`);
+    }
+    const device = requestedDevice ?? saved?.device ?? defaultDevice(p, run, root, print);
+    if (device !== saved?.device) save(p, { device, product: saved?.product });
+    if (command === "device") {
+      print(`${p}: ${device}`);
+    } else if (command === "build") {
+      save(p, { device });
+      const product =
+        p === "ios" && config.ios
+          ? buildIos(root, config.ios, device, run)
+          : config.android && buildAndroid(root, config.android, run);
+      if (!product || !existsSync(product))
+        throw new Error(`build product is missing; check ${CONFIG}`);
+      save(p, { device, product });
+      print(product);
+    } else if (command === "launch") {
+      if (!saved?.product || !existsSync(saved.product))
+        throw new Error(`no build product; run drive build ${p}`);
+      checkFresh(root, config, p, saved.product);
+      print(launch(root, config, p, device, saved.product, run));
+    } else {
+      const output = logs(root, config, p, device, values.since ?? "5m", run);
+      print(
+        output
+          .split("\n")
+          .filter((line) => !values.grep || line.includes(values.grep))
+          .slice(-300)
+          .join("\n"),
+      );
+    }
+  }
+}
+
+if (import.meta.main) {
+  try {
+    drive(process.argv.slice(2));
+  } catch (error) {
+    const detail =
+      error instanceof z.ZodError
+        ? error.issues
+            .map((issue) => `${issue.path.join(".") || "input"} ${issue.message}`)
+            .join("; ")
+        : error instanceof Error
+          ? error.message
+          : String(error);
+    console.error(`drive: ${detail.replace(/\s*\n\s*/g, " ").trim()}`);
+    process.exitCode = 1;
+  }
+}

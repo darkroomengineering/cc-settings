@@ -102,6 +102,14 @@ export const CLAUDE_MANIFEST_RECORDS: readonly ClaudeManifestRecord[] = [
     full: { added: ["src/lib/hooks-block.ts", "src/schemas/knowledge-index.ts"], removed: [] },
     light: { added: ["src/lib/hooks-block.ts", "src/schemas/knowledge-index.ts"], removed: [] },
   },
+  {
+    version: 64,
+    full: {
+      added: ["skills/proof-of-work/references/native.md", "src/scripts/drive.ts"],
+      removed: [],
+    },
+    light: { added: ["src/scripts/drive.ts"], removed: [] },
+  },
 ];
 
 export const CODEX_RUNTIME_MANIFEST_RECORDS: readonly RuntimeManifestRecord[] = [
@@ -148,4 +156,9 @@ export const CODEX_RUNTIME_MANIFEST_RECORDS: readonly RuntimeManifestRecord[] = 
   },
   { version: 47, added: ["skills/proof-of-work/references/browsee.md"], removed: [] },
   { version: 48, added: ["src/lib/hooks-block.ts", "src/schemas/knowledge-index.ts"], removed: [] },
+  {
+    version: 49,
+    added: ["skills/proof-of-work/references/native.md", "src/scripts/drive.ts"],
+    removed: [],
+  },
 ];
