@@ -116,6 +116,79 @@ describe("lintLinksDir", () => {
     ).toEqual([]);
   });
 
+  test("repo paths resolve from the root, including files, directories, and line ranges", async () => {
+    expect(
+      await rules({
+        "docs/a.md":
+          "`AGENTS.md` `src/` `src/example.ts` `src/example.ts:2` `` src/example.ts:1-2 ``",
+        "AGENTS.md": "# Guidelines\n",
+        "src/example.ts": "first\r\nsecond\r\n",
+      }),
+    ).toEqual([]);
+  });
+
+  test("missing repo paths fail even if their top-level directory is absent", async () => {
+    expect(await rules({ "a.md": "`src/missing.ts` `AGENTS.md:1`" })).toEqual([
+      "missing-file",
+      "missing-file",
+    ]);
+  });
+
+  test("an unmatched backtick does not pair across a blank line and hide a path", async () => {
+    expect(await rules({ "a.md": "Stray ` here.\n\nSee `src/missing.ts`.\n" })).toEqual([
+      "missing-file",
+    ]);
+  });
+
+  test("a backtick after an escaped backslash opens a code span", async () => {
+    expect(await rules({ "a.md": "\\\\`[x](./missing.md)`\n" })).toEqual([]);
+  });
+
+  test.each(["CHANGELOG.md", "skills/example/SKILL.md", ".claude/other.md"])(
+    "checks Markdown links and anchors but ignores inline paths in %s",
+    async (file) => {
+      expect(
+        await rules({ [file]: "`src/missing.ts` [file](./missing.md) [anchor](#missing)" }),
+      ).toEqual(["missing-file", "missing-anchor"]);
+    },
+  );
+
+  test.each(["docs/nested/a.md", ".claude/AGENTS.md"])(
+    "reports missing inline repo paths in %s",
+    async (file) => {
+      expect(await rules({ [file]: "`src/missing.ts`" })).toEqual(["missing-file"]);
+    },
+  );
+
+  test("ignores project-relative paths and placeholders in repo docs", async () => {
+    expect(
+      await rules({
+        "docs/a.md":
+          "`.claude/settings.local.json` `.context/notes.md` `docs/YYYY-MM-DD.md` `docs/NAME/a.md`",
+        ".claude/AGENTS.md": "# Guidelines",
+        ".context/index.md": "# Notes",
+      }),
+    ).toEqual([]);
+  });
+
+  test("line references beyond EOF, including range endpoints, fail", async () => {
+    expect(
+      await rules({
+        "a.md": "`src/example.ts:3` `src/example.ts:1-3`",
+        "src/example.ts": "first\nsecond\n",
+      }),
+    ).toEqual(["invalid-line", "invalid-line"]);
+  });
+
+  test("ignores glob, placeholder, absolute, home, and fenced paths", async () => {
+    expect(
+      await rules({
+        "a.md":
+          "`docs/*.md` `docs/<name>.md` `docs/{name}.md` `docs/$VAR.md` `~/docs/a.md` `/docs/a.md`\n\n```md\n`docs/missing.md`\n```",
+      }),
+    ).toEqual([]);
+  });
+
   test("a URL containing parentheses does not leak a phantom target", async () => {
     // `[function](.../Function_(mathematics))` — a flat [^)]* matcher stops at the
     // first `)` and reports the tail as a broken relative link.

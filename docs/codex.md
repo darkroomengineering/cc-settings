@@ -281,7 +281,7 @@ Codex light is intentionally different from Claude light.
 | Version sentinel and backups | Yes | Yes |
 | `darkroom@cc-settings` plugin | No | Yes |
 | Native role agents | No | Yes |
-| `rules/darkroom.rules` | No | Yes |
+| Native command policy at `$CODEX_HOME/rules/darkroom.rules` | No | Yes |
 
 Claude light remains raw Claude Code plus its statusline and `share-learning` skill. The two light
 profiles are not exact equivalents because each product has different native configuration

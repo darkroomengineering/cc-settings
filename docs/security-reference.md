@@ -610,7 +610,7 @@ export async function GET(
 
 ## Wiring a Security Scanner into PR CI
 
-The pattern for running any AI or static security scanner (this repo's `security-reviewer`, deepsec, semgrep-with-LLM-triage, …) as a GitHub Actions PR check. Adapted from vercel-labs/deepsec `docs/reviewing-changes.md` (Apache-2.0), which ships it with an explicit threat model worth keeping intact.
+This pattern runs an AI or static security scanner (such as this repo's `security-reviewer` or deepsec) as a GitHub Actions PR check. The source is `vercel-labs/deepsec/docs/reviewing-changes.md` (Apache-2.0), which includes the threat model.
 
 **Split analyze and comment into two jobs.** Don't grant `pull-requests: write` to a job that runs PR code: a PR can add arbitrary code to its own `package.json` postinstall scripts or to a project config file that the CLI loads — both run before any of your own steps. So:
 
