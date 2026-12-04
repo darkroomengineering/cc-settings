@@ -18,8 +18,9 @@ const { captureIO, HookBlocked } = await import("../src/lib/hook-runtime.ts");
 
 type Decision = "allow" | "ask" | "block";
 
-async function decide(cmd: string): Promise<{ decision: Decision; ms: number }> {
+async function decide(cmd: string): Promise<{ decision: Decision; ms: number; cpuMs: number }> {
   const io = captureIO(JSON.stringify({ tool_name: "Bash", tool_input: { command: cmd } }));
+  const cpuStarted = process.cpuUsage();
   const started = performance.now();
   let decision: Decision = "allow";
   try {
@@ -29,22 +30,29 @@ async function decide(cmd: string): Promise<{ decision: Decision; ms: number }> 
     if (!(error instanceof HookBlocked)) throw error;
     decision = "block";
   }
-  return { decision, ms: performance.now() - started };
+  const ms = performance.now() - started;
+  const cpu = process.cpuUsage(cpuStarted);
+  return { decision, ms, cpuMs: (cpu.user + cpu.system) / 1000 };
 }
 
 // A busy machine slows every run by a different amount, so a fixed time limit
 // fails a linear scan on a loaded runner. What a blowup changes is how the time
 // grows with the input: each test builds the same shape at two sizes, times both
-// in alternation, keeps the fastest run at each size (load only adds time, so the
-// minimum is the reading closest to an idle machine), and compares the two.
+// in alternation, keeps the fastest run at each size, and compares the two.
+// The comparison uses CPU time, not wall time. Under sustained CPU contention a
+// short run can finish inside one scheduler slice while a long run is preempted
+// several times, so the wall-clock ratio of a linear scan grows with the load.
+// Time spent descheduled does not count toward CPU time, so its ratio stays at
+// the input's growth.
 const MIN_RUNS = 5;
 const MAX_RUNS = 100;
 // Fast cases keep sampling until they have spent this long, so a scheduler stall
 // of a few milliseconds cannot be the whole reading.
 const SAMPLE_BUDGET_MS = 150;
-// A reading below this is call and timer overhead, not the scan.
+// A CPU reading below this is call and timer overhead, not the scan.
 const FLOOR_MS = 1;
-// The hook's own timeout is 5 s. A run past it is a hang, whatever the ratio.
+// The hook's own timeout is 5 s of wall time. A run past it is a hang, whatever
+// the ratio.
 const HANG_MS = 5000;
 // Each test times about 20 runs; bun's 5 s default would fail a slow runner.
 const TEST_TIMEOUT_MS = 30_000;
@@ -55,6 +63,7 @@ interface Scaling {
   decisions: readonly [small: Decision, large: Decision];
   small: number;
   large: number;
+  // Wall time of the slowest single run, either size.
   slowest: number;
   ratio: number;
 }
@@ -70,8 +79,8 @@ async function scaling(build: (n: number) => string, sizes: Sizes): Promise<Scal
   for (let run = 0; run < MAX_RUNS && (run < MIN_RUNS || spent < SAMPLE_BUDGET_MS); run++) {
     const first = await decide(smallCmd);
     const second = await decide(largeCmd);
-    small = Math.min(small, first.ms);
-    large = Math.min(large, second.ms);
+    small = Math.min(small, first.cpuMs);
+    large = Math.min(large, second.cpuMs);
     spent += first.ms + second.ms;
     slowest = Math.max(slowest, first.ms, second.ms);
     decisions = [first.decision, second.decision];
@@ -85,7 +94,7 @@ async function scaling(build: (n: number) => string, sizes: Sizes): Promise<Scal
 // a 4x input, where linear reads 4x and quadratic 16x. A shape whose size is not
 // the input length passes its own limit.
 function expectNearLinear(result: Scaling, sizes: Sizes, limit = (sizes[1] / sizes[0]) ** 1.5) {
-  const reading = `${result.small.toFixed(2)} ms -> ${result.large.toFixed(2)} ms, ${result.ratio.toFixed(1)}x, limit ${limit.toFixed(1)}x`;
+  const reading = `${result.small.toFixed(2)} ms -> ${result.large.toFixed(2)} ms cpu, ${result.ratio.toFixed(1)}x, limit ${limit.toFixed(1)}x`;
   expect(result.ratio, reading).toBeLessThan(limit);
   // The slowest single run, not the fastest: one hung run is a failure even when
   // the others were quick.
