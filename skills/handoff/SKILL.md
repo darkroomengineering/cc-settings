@@ -28,7 +28,12 @@ unavailable until the host exposes the same plugin-data path to the session.
 
 ## Mode: Save
 
-Save current session state for later resumption. This is the **end-of-session boundary** skill. A switch to an unrelated topic, or work that has ended (merged, or the user says they are moving on), is a session boundary too: offer to save and continue in a fresh session with `/handoff resume`, because every turn re-reads the whole session, and let the user decide. Work still in flight, such as CI, the merge, or the closing comment, stays in the current session. For mid-task rollback points before risky operations, commit or use Claude Code's built-in `/rewind`.
+Offer to save at a session boundary so the user can start a fresh session with
+`/handoff resume`, and let the user decide. A switch to an unrelated topic, or
+work that has ended (merged, or the user says they are moving on), is a
+boundary. Work still in flight, such as CI, the merge, or the closing comment,
+stays in the current session. For mid-task rollback points before risky operations, commit
+or use Claude Code's `/rewind`.
 
 ### Usage
 
@@ -43,17 +48,7 @@ Or use the native command:
 
 ### What Gets Saved
 
-Every handoff — auto or manual — always captures real, git-derived data at
-creation time:
-- **Project**: name, path, current branch
-- **Pending changes**: `git status --porcelain` (first 20 lines)
-- **Key files**: uncommitted paths **union** the files the session ledger
-  observed being changed (see below)
-- **Recent commits**: subjects of the last 3 commits
-- **HEAD and tree fingerprint**: the full HEAD SHA, and a sha256 over
-  `git diff --binary HEAD` plus the path and content of every untracked,
-  non-ignored file. Resume compares both against the repo as it is then.
-- **Source**: `manual` or `auto` (see below)
+See `cmdCreate` in [the handoff runner](../../src/scripts/handoff.ts) for the saved fields.
 
 #### Gates count only at the current HEAD
 
@@ -169,11 +164,8 @@ Confirms:
 
 ### Claude context-window runbook
 
-The statusline shows live context usage:
-
-```
-Opus 5.5 | my-project | main*↑ | ▊░░░░░░░░░ 8% (84k/1.0M)
-```
+Use the statusline to track live context usage and follow **Effort and context**
+in `~/.claude/CLAUDE.md` ([source](../../CLAUDE-FULL.md#effort-and-context)).
 
 | Usage | Action |
 |-------|--------|
@@ -181,9 +173,12 @@ Opus 5.5 | my-project | main*↑ | ▊░░░░░░░░░ 8% (84k/1.0M)
 | 80–89% | Stop expanding scope and run `/handoff` |
 | 90%+ | Run `/handoff` **now** |
 
+Degradation starts earlier on smaller-window models, so treat the statusline
+percentage as the trigger rather than a raw token count.
+
 #### Degradation
 
-Degradation follows a step function, not a slope, and it starts earlier on smaller-window models, so treat the statusline percentage above as the trigger rather than a raw token count. Key patterns:
+Watch for these signs of context degradation:
 - **Lost-in-middle** — information in the center gets less attention
 - **Context poisoning** — a single wrong fact can corrupt reasoning on related topics
 - **Context distraction** — irrelevant info degrades performance on a step function, not proportionally
@@ -231,10 +226,8 @@ If any probe returns vague or incorrect answers, re-read the handoff file (`/han
 
 #### Reducing context proactively
 
-1. **Use `context: fork`** — skills that fork don't bloat main context
-2. **Delegate exploration** — let agents handle research
-3. **Clean summaries** — agents return summaries, not raw output
-4. **Avoid large file reads** — use TLDR for token-efficient analysis
+Use forked skills and delegate exploration. Collect summaries from agents and
+use TLDR for large file reads.
 
 ---
 

@@ -9,19 +9,9 @@ agent: reviewer
 
 ## Standalone Codex host setup
 
-Claude frontmatter does not enforce a fork or reviewer identity in standalone
-Codex. Keep the main pass read-only or create a fresh `reviewer` with
-`spawn_agent`. Deliver context to a running reviewer with `send_message`, trigger
-another turn for an idle existing reviewer with `followup_task`, wait with
-`wait_agent`, and stop its current turn with `interrupt_agent` only when
-necessary. Never spawn `codex-verifier` and never run `codex-run.ts` from inside Codex.
+Follow the [native agent workflow](../README.md#native-agent-workflow). Keep the main pass read-only or create a fresh `reviewer`.
 
-Writers share the working tree unless the live host explicitly offers
-isolation. Reviewers may overlap because they are read-only; serialize any
-later implementer and test-writer work with non-overlapping ownership. Gather
-the current state by explicitly running `git branch --show-current`, `git diff
---staged --stat`, and `git diff --stat`. The `!command` lines below are Claude
-interpolation only.
+Run `git branch --show-current`, `git diff --staged --stat`, and `git diff --stat` explicitly.
 
 ## Claude current state
 - Branch: !`git branch --show-current 2>/dev/null || echo "unknown"`
@@ -47,9 +37,7 @@ Past ~200 changed lines, present the walkthrough as a **reading diff** (the real
 
 ## Standalone Codex review
 
-Follow the native lifecycle above, then adjudicate the fresh reviewer's findings
-against the diff. The fresh agent supplies the independent review; skip the
-Claude bridge branch below.
+Adjudicate the fresh reviewer's findings against the diff and skip the Claude bridge branch below.
 
 ## Cross-model review (when the Codex bridge is available)
 

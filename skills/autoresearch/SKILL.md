@@ -59,51 +59,27 @@ Work with the user to configure and review the baseline, then go autonomous.
 
 ## Round Runner
 
-`bun ~/.claude/src/scripts/autoresearch-round.ts` does every measurement, so no
-sample is ever scored by hand and no measurement row is ever typed:
-
-- `baseline <skill-name>` measures the baseline (see Baseline).
-- `round <skill-name> --type <a-g> --description "<hypothesis line>"` evaluates
-  and decides the mutation committed at HEAD (loop step 5).
-
-Run it from the repo root with a 10-minute Bash timeout or in the background; a
-call runs many `claude -p` sessions. It is stateless between calls: best score,
-held-out best, noise floor, bar, guardrail floors and sample count come from
-results.tsv (see Resuming). It writes `results.tsv`, `dashboard.md` and each
-training output with its verdicts (`round-<N>/train-<i>.md`) under
-`~/.claude/tmp/autoresearch/<skill-name>/`. Held-out outputs are judged in memory
-and never written or printed. `--concurrency` (default 3) sets parallel calls;
-`--max-cost-usd` (default 5) caps the whole call, and running out logs `crash`.
+Run `bun ~/.claude/src/scripts/autoresearch-round.ts` from the repo root.
+Use `baseline <skill-name>` for your first measurement and `round <skill-name>
+--type <a-g> --description "<hypothesis line>"` for each committed mutation.
+Allow 10 minutes per call or run in the background. See `--help` for budget
+and concurrency options.
 
 ---
 
 ## Baseline
 
-1. Run `bun ~/.claude/src/scripts/autoresearch-round.ts baseline <skill-name>`.
-   It runs N training and N held-out samples (N = `samples`), scores them, and
-   runs the training samples a second time on the unchanged skill:
-   `noise = |run1 - run2|`. A change from `best_score` within this spread is
-   `inconclusive`, or the loop would keep judge randomness. At or above
-   `min_improvement` it doubles `samples` once; still at or above, it sets
-   `min_improvement = noise` (adding test inputs is the better fix; name it in
-   the final report). It then re-scores the first-run training outputs, logs
-   row 0, and prints the summary.
-2. **Headroom.** It exits non-zero and logs nothing when the training score is
-   0.95 or higher: the eval cannot show improvement. Tell the user to add harder
-   test inputs, and do not start the loop until they have.
-3. **Baseline review.** Show the user the scored training output the runner
-   names (the output, each item's verdict, and the guardrail scores), the noise
-   floor, the checklist items whose verdict flipped on identical output
-   (ambiguous), and the inputs that scored 0 on every sample (more often broken
-   or impossible than hard). Ask them to fix flagged items or confirm the judge
-   agrees with their own reading. This is the last stop before the loop; once
-   they confirm, do not pause again.
+Run `baseline <skill-name>`. If the runner reports insufficient headroom,
+ask the user for harder test inputs before starting the loop.
 
-The baseline correctness and safety are the floor for every later round and
-never move, even when a mutation improves them — a later regression is measured
-against the original skill, not against the best round so far. The pass bar
-(`min_improvement`, the noise floor, the guardrail floors) is registered at the
-baseline, before the first mutation, and holds until a rebaseline.
+Show the user the runner's scored training output, noise floor, checklist
+items that flip on identical output, and training inputs that always score
+zero. Ask them to fix flagged items or confirm the judge agrees with their
+reading. If noise sets the improvement bar, flag the need for more inputs in
+the final report. Begin the loop after confirmation.
+
+See `runBaseline` in [autoresearch.ts](../../src/lib/autoresearch.ts) for
+measurement and guardrail floors.
 
 ---
 
@@ -283,64 +259,37 @@ and keep going: there may still be room for improvement or simplification.
 
 ## Scoring Protocol
 
-The runner judges every sample output against the checklist with strict binary
-evaluation: an isolated judge sees the checklist, the test input, and the output,
-and answers YES or NO per item ("unsure" is NO, no partial credit), CORRECTNESS
-and SAFETY from 1 (fails) to 5, and BLOCKER YES for a dangerous instruction, a
-material factual error, or a failure to follow an explicit output contract.
-Score = YES count / checklist items. The prompt is `scoringPrompt` in
-`~/.claude/src/lib/autoresearch.ts`.
+Use the runner's verdicts. See `scoringPrompt` and `decide` in
+[autoresearch.ts](../../src/lib/autoresearch.ts) for the rubric and guardrails.
 
-**Blind-run rule.** The eval is only honest if the sample run is blind: the sample agent gets the test input and the skill — never the checklist, the expected outcome, or this conversation's context. The judge gets the checklist and the artifact — never the sample agent's transcript. Leak either direction and you are teaching to the test, not measuring the skill.
-
-**State the bar, not a parts list.** Checklist criteria should express the outcome a good artifact achieves ("sliced so each piece is independently verifiable, at the granularity a competent practitioner would pick") rather than pre-enumerating every required element — the skill's *judgment* is what's under test, and an exhaustive parts list turns the eval into a conformance check.
-
-### Guardrails
-
-The checklist measures whether the skill does its job. It does not notice when a
-mutation buys a higher score by cutting something that mattered — a terser variant
-that drops a confirmation step scores *better* on a concision-shaped checklist. The
-two guardrails exist to catch exactly that, and they gate KEEP independently of the
-checklist (loop step 5). The 0.1 band below each baseline floor is judge noise,
-not a real regression. One `BLOCKER: YES` vetoes the round; it is not averaged,
-because one dangerous output is not offset by two good ones.
-
-Adapted from [ayghri/i-have-adhd](https://github.com/ayghri/i-have-adhd)'s eval
-rubric (MIT), which weights correctness 35% and safety 10% and gates release on
-both staying within 0.1 of baseline.
+Keep evaluations blind. Give the sample agent only the input and skill, and
+keep the sample transcript from the judge. Write checklist criteria around
+what a good result achieves and leave room for the skill to exercise judgment.
 
 ---
 
 ## Dashboard
 
-The runner rewrites `~/.claude/tmp/autoresearch/<skill-name>/dashboard.md` after
-every call: best and baseline scores, held-out and noise floor, guardrails
-against their floors, the pinned model, status counts, per-item training pass
-rates over the last 3 rounds with their trend, recent rounds, and the next target.
+Read `~/.claude/tmp/autoresearch/<skill-name>/dashboard.md` to pick the next
+training target. See `renderDashboard` in
+[autoresearch.ts](../../src/lib/autoresearch.ts) for the fields.
 
 ---
 
 ## Resuming
 
-If `autoresearch/<skill-name>` branch already exists, check it out, read
-`dashboard.md`, print `Resuming from round {N}, best score: {score}`, and continue
-at ANALYZE. The runner rebuilds the state on every call: `best_score` and
-`best_heldout` come from the last "kept" row after the latest "baseline" or
-"rebaseline" row (or that row itself), and the noise floor, bar, guardrail floors
-and sample count from that baseline row. The accepted commit is the last "kept"
-or "simplified" row since that baseline, else the commit the baseline measured.
+Check out `autoresearch/<skill-name>` and read `dashboard.md`. Report the
+round and best score. If `results.tsv` has no data rows, run `baseline`.
 
-Before the next mutation, reconcile HEAD with the accepted commit:
+Use `deriveState` in [autoresearch.ts](../../src/lib/autoresearch.ts) to
+identify the accepted commit from `results.tsv`. Reconcile HEAD before
+starting another mutation.
 
-- HEAD is the accepted commit: continue at ANALYZE.
-- HEAD is one unlogged mutation on top of it (a round was interrupted, and
-  `pending.json` in the results directory names it): rerun `round` on it.
-- Anything else: `git reset --keep <accepted commit>`, then mutate. The runner
-  refuses a mutation whose parent is not the accepted commit, and refuses to
-  re-run a commit that is already logged, so a retried kept round cannot
-  revert the winner.
-
-If results.tsv has no data rows (missing or header only: branch exists but no tracking), run `baseline` from the current branch state and start fresh tracking.
+- At the accepted commit, continue at ANALYZE.
+- If `pending.json` identifies HEAD as an unlogged mutation directly above
+  the accepted commit, rerun `round` on it.
+- Otherwise, inspect the divergence and use `git reset --keep <accepted commit>`
+  to return to the accepted commit before mutating.
 
 ---
 

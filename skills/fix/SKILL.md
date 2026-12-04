@@ -8,24 +8,11 @@ context: fork
 
 ## Standalone Codex
 
-Skip Claude's `!command` interpolation below. Run `git
-branch --show-current`, `git log --oneline -5`, and `git status --porcelain`
-explicitly. Create each new agent with `spawn_agent`, continue a live agent with
-`send_message`, trigger another turn for an idle existing agent with
-`followup_task`, wait with `wait_agent`, and stop a current turn with
-`interrupt_agent` only when necessary. Never spawn `codex-verifier` and never
-run `codex-run.ts` from inside Codex.
+Follow the [native agent workflow](../README.md#native-agent-workflow) and [Codex documentation lookup](../README.md#documentation-lookup).
 
-Writers share the working tree unless the live host explicitly offers
-isolation. Give every writer non-overlapping ownership and serialize the
-test-writer, implementer, and verification writer phases. Only read-only
-reviewers may overlap. Wait until the explorer finishes before starting a test
-writer; wait until that writer finishes before implementation. Codex
-implementers are not promised Claude worktree isolation.
-
-Use Context7 only when the user configured it. Otherwise use official library
-docs through native browsing or inspect the pinned local package and state the
-fallback. This package does not auto-run unpinned registry MCP packages.
+Run `git branch --show-current`, `git log --oneline -5`, and `git status --porcelain` explicitly.
+Wait for the explorer before starting the test writer, then wait for the test
+writer before implementing.
 
 You are in **Maestro orchestration mode**. Delegate immediately to specialized agents.
 

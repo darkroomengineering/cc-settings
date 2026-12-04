@@ -9,12 +9,11 @@ context: main
 
 ## Standalone Codex
 
-If the active host is already standalone Codex, stop before any bridge command.
-Never recursively invoke `codex-run.ts` or launch the Codex CLI from inside
-Codex; the script refuses when it detects a Codex session. Do the requested task
-locally with native tools. When the user asks for an independent review, spawn
-`claude-verifier` (a Claude model through the read-only `claude-run.ts` bridge)
-or a fresh native `reviewer`; do not spawn `codex-verifier`.
+Follow the [shared Codex bridge rules](../README.md#standalone-codex) and do the requested task with native tools.
+In standalone Codex, skip every bridge command below and keep work in the current CLI session.
+Do not recursively launch the Codex CLI from inside Codex.
+When the user asks for an independent review, use a fresh native `reviewer` or
+`claude-verifier` (a Claude model through the read-only `claude-run.ts` bridge).
 
 Everything below is the Claude-only bridge workflow.
 

@@ -19,9 +19,9 @@ held back, not written up as fact.
 
 ## Standalone Codex source boundary
 
-Claude frontmatter does not create an isolated fork in standalone Codex. Keep
-evidence inspection read-only in the current context or use a fresh native
-reader. Audit native rules under `${CODEX_HOME:-$HOME/.codex}/rules`, the
+Keep evidence inspection read-only. For a fresh reader, follow the
+[native agent workflow](../README.md#native-agent-workflow). Audit native rules
+under `${CODEX_HOME:-$HOME/.codex}/rules`, the
 installed `AGENTS.md`, and managed artifacts in the real cc-settings git
 checkout named by the Codex sentinel's `repo_path`. Installed plugin/cache files
 and `darkroom/source` may be inspected for drift, but never edited as the source
