@@ -97,6 +97,11 @@ export const CLAUDE_MANIFEST_RECORDS: readonly ClaudeManifestRecord[] = [
     full: { added: [], removed: ["docs/settings-merge-three-way-design.md"] },
     light: { added: [], removed: [] },
   },
+  {
+    version: 63,
+    full: { added: ["src/lib/hooks-block.ts", "src/schemas/knowledge-index.ts"], removed: [] },
+    light: { added: ["src/lib/hooks-block.ts", "src/schemas/knowledge-index.ts"], removed: [] },
+  },
 ];
 
 export const CODEX_RUNTIME_MANIFEST_RECORDS: readonly RuntimeManifestRecord[] = [
@@ -142,4 +147,5 @@ export const CODEX_RUNTIME_MANIFEST_RECORDS: readonly RuntimeManifestRecord[] = 
     removed: [],
   },
   { version: 47, added: ["skills/proof-of-work/references/browsee.md"], removed: [] },
+  { version: 48, added: ["src/lib/hooks-block.ts", "src/schemas/knowledge-index.ts"], removed: [] },
 ];

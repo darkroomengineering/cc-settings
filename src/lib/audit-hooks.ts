@@ -36,14 +36,13 @@
 import { existsSync } from "node:fs";
 import { dirname, join } from "node:path";
 import {
-  iterCommandHooks,
   MANAGED_BUNFIG_REL,
   type ParsedHookCommand,
   parseHookCommand,
-  parseHooksBlock,
   SHELL_SEGMENT_SEP_RE,
   validSafetyNetSuffix,
 } from "./hook-command.ts";
+import { iterCommandHooks, parseHooksBlock } from "./hooks-block.ts";
 import { hashFileOrNull, readSrcManifest } from "./hooks-fingerprint.ts";
 import { readJsonOrNull } from "./json-io.ts";
 import { CLAUDE_DIR, installPaths } from "./platform.ts";
@@ -531,7 +530,7 @@ export function classifyHookCommand(
 
 // Settings.json shape we care about: top-level `hooks` is `{ [event]: HookGroup[] }`
 // where each group has `hooks: Hook[]`. Traversal (including tolerance for
-// unknown/malformed shapes) lives in hook-command.ts's `iterCommandHooks` —
+// unknown/malformed shapes) lives in hooks-block.ts's `iterCommandHooks` —
 // single-sourced so the auditor and the fingerprint can never walk the same
 // settings.json differently.
 export function auditHooks(settings: unknown, integrity?: SrcIntegrity | null): HookFinding[] {
@@ -619,7 +618,7 @@ export async function auditSettingsFile(
   // Validate the hooks block against the schema before walking it. A failure
   // doesn't stop the audit - we surface it as a SchemaFinding (unknown severity)
   // and then fall through to auditHooks (which degrades gracefully on malformed
-  // input, via the SAME parse — see parseHooksBlock in hook-command.ts). Using
+  // input, via the SAME parse — see parseHooksBlock in hooks-block.ts). Using
   // `unknown` rather than `suspicious` because a schema mismatch alone doesn't
   // prove malice - it might be forward-compat drift from a newer Claude Code
   // version.

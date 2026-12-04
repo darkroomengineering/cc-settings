@@ -15,8 +15,9 @@ import { lstat, readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { CryptoHasher } from "bun";
 import { z } from "zod";
-import { iterCommandHooks, MANAGED_BUNFIG_REL } from "./hook-command.ts";
+import { MANAGED_BUNFIG_REL } from "./hook-command.ts";
 import { readValidatedState } from "./hook-runtime.ts";
+import { iterCommandHooks } from "./hooks-block.ts";
 import { atomicWriteJson } from "./json-io.ts";
 import { CLAUDE_DIR } from "./platform.ts";
 

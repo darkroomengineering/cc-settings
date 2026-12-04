@@ -1,7 +1,8 @@
 import { lstatSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { type PersonalOverrides, PersonalOverridesSchema } from "../schemas/personal-overrides.ts";
-import { knownSafetyNetIds, liftedSafetyNetChecks } from "./hook-command.ts";
+import { knownSafetyNetIds } from "./hook-command.ts";
+import { liftedSafetyNetChecks } from "./hooks-block.ts";
 import { claudePath } from "./platform.ts";
 import { effectiveDrops } from "./settings-merge.ts";
 

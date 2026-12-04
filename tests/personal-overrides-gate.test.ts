@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { liftedSafetyNetChecks } from "../src/lib/hook-command.ts";
+import { liftedSafetyNetChecks } from "../src/lib/hooks-block.ts";
 import {
   appliedOverrides,
   decideOverrideChange,

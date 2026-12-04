@@ -93,7 +93,8 @@ The dispatcher reads stdin once and groups synchronous hooks into one process pe
 | `PreToolUse` | `Bash` | None | No | 5 s | `src/hooks/dispatch.ts` `PreToolUse` | `block` | Runs the matching tool guards and advisory handlers. |
 | `PreToolUse` | `Edit\|Write` | None | No | 5 s | `src/hooks/dispatch.ts` `PreToolUse` | None | Runs the matching tool guards and advisory handlers. |
 | `PreToolUse` | `Agent\|Task` | None | No | 5 s | `src/hooks/dispatch.ts` `PreToolUse` | None | Runs the matching tool guards and advisory handlers. |
-| `PostToolUse` | `Write\|Edit\|Bash\|Agent\|Task\|EnterWorktree` | None | No | Default | `src/hooks/dispatch.ts` `PostToolUse` | None | Runs the matching handlers after a successful tool call. |
+| `PostToolUse` | `Write\|Edit\|Agent\|Task\|EnterWorktree` | None | No | Default | `src/hooks/dispatch.ts` `PostToolUse` | None | Runs the matching handlers after a successful tool call. |
+| `PostToolUse` | `Bash` | `Bash(git *)` | No | Default | `src/hooks/dispatch.ts` `PostToolUse` | None | Runs the matching handlers after a successful tool call. |
 
 | Event | Handlers, in order |
 |---|---|

@@ -183,10 +183,9 @@ function entryCost(
   bench: Bench,
   tools: string[] | null,
 ): EntryCost {
+  const matchesGroup = (t: string) => matchesTool(e.matcher, t) && (!tools || tools.includes(t));
   const seen = TOOL_EVENTS.has(e.event)
-    ? [...new Set(sessions.flatMap((s) => s.calls.map((c) => c.tool)))].filter(
-        (t) => matchesTool(e.matcher, t) && (!tools || tools.includes(t)),
-      )
+    ? [...new Set(sessions.flatMap((s) => s.calls.map((c) => c.tool)))].filter(matchesGroup)
     : [null];
   const priced: { tool: string | null; row: BenchRow }[] = [];
   const missing: string[] = [];
@@ -209,7 +208,11 @@ function entryCost(
     firings.push(f);
     ms.push(t);
   }
-  return { firings, ms, rows: priced.map((p) => p.row), missing };
+  const rows =
+    e.filter && seen.length === 0
+      ? bench.hooks.filter((r) => r.id === e.id && (!r.tool || matchesGroup(r.tool)))
+      : priced.map((p) => p.row);
+  return { firings, ms, rows, missing };
 }
 
 const mean = (values: number[]): number =>
@@ -252,7 +255,7 @@ interface GroupLine {
   pctOfActive: number | null;
   /** msPerSessionMean over mean active time: total hook time / total active time. */
   pctOfActiveMean: number | null;
-  /** Entries in the group with no bench row (async excluded, skipped, or filtered). */
+  /** Synchronous entries in the group with no bench row. */
   unbenched: string[];
 }
 
@@ -269,10 +272,6 @@ function combineGroup(
   for (const e of entries) {
     if (e.event !== g.event || e.async) continue;
     if (g.tools && !g.tools.some((t) => matchesTool(e.matcher, t))) continue;
-    if (e.filter) {
-      unbenched.push(`${e.id} (if ${e.filter})`);
-      continue;
-    }
     const cost = entryCost(e, sessions, bench, g.tools);
     for (const t of cost.missing) unbenched.push(`${e.id}@${t}`);
     const first = cost.rows[0];

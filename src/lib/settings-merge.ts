@@ -21,11 +21,11 @@ import { Settings } from "../schemas/settings.ts";
 import { debug, info, success } from "./colors.ts";
 import {
   isManagedHookCommand,
-  iterCommandHooks,
   knownSafetyNetIds,
   MANAGED_BUN_PREFIX,
   parseHookCommand,
 } from "./hook-command.ts";
+import { iterCommandHooks } from "./hooks-block.ts";
 import { atomicWriteJson, readJsonOrNull } from "./json-io.ts";
 import {
   asRecord,
@@ -747,12 +747,21 @@ export const hooksStrategy: Strategy = async (_key, team, user, ctx) => {
     const teamCommands = new Set(teamGroups.flatMap(commandsOf));
     const teamOnly = subtractByKey(teamGroups, userGroups, keyOf);
     const rawUserExtras = subtractByKey(userGroups, teamGroups, keyOf);
+    const commandMatches = (commands: Set<string>, command: string): boolean =>
+      [...commands].some((teamCommand) =>
+        [command, withManagedPrefix(command)].some(
+          (candidate) =>
+            teamCommand.replace(/[ \t]+--safety-net-allow=[a-z,-]+$/, "") ===
+            candidate.replace(/[ \t]+--safety-net-allow=[a-z,-]+$/, ""),
+        ),
+      );
 
     // Drop user extras whose commands point at scripts cc-settings has removed
     // — either a hand-listed DEPRECATED_COMMAND_PATTERNS match, or (more
     // generally) a managed-hook command whose target file the source tree no
     // longer ships at all (renamed or deleted; see pruneStaleManagedHooks).
     const userExtras: unknown[] = [];
+    const superseded = new Map<unknown, string[]>();
     for (const g of rawUserExtras) {
       const afterDeprecated = pruneDeprecatedHooks(g);
       const cleaned =
@@ -778,22 +787,17 @@ export const hooksStrategy: Strategy = async (_key, team, user, ctx) => {
       // the flagless and `--no-env-file`-only forms older installs wrote are the
       // same hook, so they are superseded too.
       const cmds = commandsOf(cleaned);
-      const teamHas = (c: string): boolean =>
-        [...teamCommands].some((teamCommand) =>
-          [c, withManagedPrefix(c)].some(
-            (candidate) =>
-              teamCommand.replace(/[ \t]+--safety-net-allow=[a-z,-]+$/, "") ===
-              candidate.replace(/[ \t]+--safety-net-allow=[a-z,-]+$/, ""),
-          ),
-        );
-      if (cmds.length > 0 && cmds.every((c) => isManagedCommand(c) && teamHas(c))) {
-        ctx.accounting.hooksSuperseded++;
-        continue;
+      if (
+        cmds.length > 0 &&
+        cmds.every((c) => isManagedCommand(c) && commandMatches(teamCommands, c))
+      ) {
+        superseded.set(cleaned, cmds);
       }
       userExtras.push(cleaned);
     }
 
     let teamKept = teamGroups;
+    const declinedCommands = new Set<string>();
     if (opts.interactive && teamOnly.length > 0) {
       info(`Team added ${teamOnly.length} hook group(s) for ${ev}:`);
       for (const g of teamOnly) console.log(`  + ${JSON.stringify(g)}`);
@@ -802,11 +806,17 @@ export const hooksStrategy: Strategy = async (_key, team, user, ctx) => {
         // Drop declined team-only groups; groups the user already has survive.
         teamKept = subtractByKey(teamGroups, teamOnly, keyOf);
         ctx.accounting.hooksDeclined += teamOnly.length;
+        for (const command of teamOnly.flatMap(commandsOf)) declinedCommands.add(command);
       }
     }
 
-    ctx.accounting.hooksAdded += userExtras.length;
-    merged[ev] = unionByKey(teamKept, userExtras, keyOf);
+    const userKept = userExtras.filter((group) => {
+      const cmds = superseded.get(group);
+      return !cmds || cmds.some((c) => commandMatches(declinedCommands, c));
+    });
+    ctx.accounting.hooksSuperseded += userExtras.length - userKept.length;
+    ctx.accounting.hooksAdded += userKept.length;
+    merged[ev] = unionByKey(teamKept, userKept, keyOf);
   }
 
   return { keep: true, value: merged };
