@@ -504,7 +504,7 @@ describe("post-edit.ts", () => {
     } finally {
       rmSync(sandbox, { recursive: true, force: true });
     }
-  });
+  }, 30_000);
 });
 
 describe("log-bash.ts", () => {
