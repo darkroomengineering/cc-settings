@@ -2,11 +2,12 @@
 // Each test constructs minimal settings blobs, calls the strategy directly,
 // and asserts on the result — no file I/O needed.
 
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { composeSettings } from "../src/lib/compose-settings.ts";
+import * as prompts from "../src/lib/prompts.ts";
 import type { MergeAccounting, MergeOptions, StrategyContext } from "../src/lib/settings-merge.ts";
 import {
   autoModeStrategy,
@@ -1567,6 +1568,39 @@ describe("mergeSettings — new PreToolUse dispatcher entry", () => {
 });
 
 describe("mergeSettings — filtered PostToolUse dispatcher", () => {
+  test.each([false, true])("handles the old dispatcher when adoption is %s", async (adopt) => {
+    const hook = {
+      type: "command",
+      command: 'bun "$HOME/.claude/src/hooks/dispatch.ts" PostToolUse',
+    };
+    const old = { matcher: "Write|Edit|Bash|Agent|Task|EnterWorktree", hooks: [hook] };
+    const split = [
+      { matcher: "Write|Edit|Agent|Task|EnterWorktree", hooks: [hook] },
+      { matcher: "Bash", hooks: [{ ...hook, if: "Bash(git *)" }] },
+    ];
+    const shared = { matcher: "Read", hooks: [{ ...hook, command: "echo shared" }] };
+    const ctx = makeCtx({ interactive: true });
+    const prompt = spyOn(prompts, "promptYn").mockResolvedValue(adopt);
+    try {
+      const result = await hooksStrategy(
+        "hooks",
+        { PostToolUse: [shared, ...split] },
+        { PostToolUse: [shared, old] },
+        ctx,
+      );
+      expect(prompt).toHaveBeenCalledTimes(1);
+      expect(prompt).toHaveBeenCalledWith("Adopt these?", true);
+      expect(result).toEqual({
+        keep: true,
+        value: { PostToolUse: [shared, ...(adopt ? split : [old])] },
+      });
+      expect(ctx.accounting.hooksSuperseded).toBe(adopt ? 1 : 0);
+      expect(ctx.accounting.hooksDeclined).toBe(adopt ? 0 : 2);
+    } finally {
+      prompt.mockRestore();
+    }
+  });
+
   test("an installed combined dispatcher upgrades to the two shipped entries exactly once", async () => {
     const dir = await mkdtemp(join(tmpdir(), "cc-merge-post-dispatch-"));
     try {
