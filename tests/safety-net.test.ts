@@ -4667,6 +4667,11 @@ describe("TS safety-net — updates of main or master", () => {
     for (const [name, cmd] of [
       ["alias write via global alias", `alias -g DEF="alias p='rm -rf ~'"; DEF; p`],
       ["function write via global alias", `alias -g DEF="functions[p]='rm -rf ~'"; DEF; p`],
+      ["signed brace range in an alias name", "alias p{+1..+5..+2}='rm -rf ~'\np3"],
+      [
+        "separator global alias in a pipeline",
+        `alias -g G="; alias p='rm -rf ~'"; echo x G | cat; p`,
+      ],
     ] as const) {
       test(`guard: ${name}`, async () => {
         expect(["ask", "block"]).toContain((await runSafetyNet(cmd, feature)).decision);
