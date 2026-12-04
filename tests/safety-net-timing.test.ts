@@ -38,7 +38,7 @@ async function decide(cmd: string): Promise<{ decision: Decision; ms: number; cp
 // A busy machine slows every run by a different amount, so a fixed time limit
 // fails a linear scan on a loaded runner. What a blowup changes is how the time
 // grows with the input: each test builds the same shape at two sizes, times both
-// in alternation, keeps the fastest run at each size, and compares the two.
+// in alternation, keeps the fastest batch at each size, and compares the two.
 // The comparison uses CPU time, not wall time. Under sustained CPU contention a
 // short run can finish inside one scheduler slice while a long run is preempted
 // several times, so the wall-clock ratio of a linear scan grows with the load.
@@ -50,14 +50,18 @@ const MAX_RUNS = 100;
 // of a few milliseconds cannot be the whole reading.
 const SAMPLE_BUDGET_MS = 150;
 // The smallest nonzero step process.cpuUsage() reports. Windows counts CPU time
-// in ~15.6 ms scheduler ticks, so a fast run reads 0 and one tick reads as a
-// 15x ratio against a smaller floor.
+// in ~15.6 ms scheduler ticks, so one fast call reads 0 or a whole tick. Each
+// reading is therefore a batch of calls spanning several steps, divided by the
+// call count, which keeps the per-call figure accurate at any clock resolution.
 function cpuStepMs(): number {
+  const deadline = performance.now() + 1000;
   let step = Number.POSITIVE_INFINITY;
   for (let i = 0; i < 3; i++) {
     const started = process.cpuUsage();
     let spent = 0;
     while (spent === 0) {
+      if (performance.now() > deadline)
+        throw new Error("process.cpuUsage() did not advance in 1 s");
       const cpu = process.cpuUsage(started);
       spent = cpu.user + cpu.system;
     }
@@ -65,13 +69,14 @@ function cpuStepMs(): number {
   }
   return step;
 }
-// A CPU reading below this is call and timer overhead or clock resolution, not
-// the scan.
-const FLOOR_MS = Math.max(1, cpuStepMs());
+const BATCH_CPU_MS = Math.max(10, 10 * cpuStepMs());
+const MAX_BATCH = 1000;
+// A per-call CPU reading below this is call and timer overhead, not the scan.
+const FLOOR_MS = 1;
 // The hook's own timeout is 5 s of wall time. A run past it is a hang, whatever
 // the ratio.
 const HANG_MS = 5000;
-// Each test times about 20 runs; bun's 5 s default would fail a slow runner.
+// Each test times at least 10 batches; bun's 5 s default would fail a slow runner.
 const TEST_TIMEOUT_MS = 30_000;
 
 type Sizes = readonly [small: number, large: number];
@@ -85,6 +90,33 @@ interface Scaling {
   ratio: number;
 }
 
+interface Batch {
+  decision: Decision;
+  // CPU time per call, averaged over the batch.
+  cpuMs: number;
+  // Wall time of the whole batch, and of its slowest call.
+  ms: number;
+  slowest: number;
+}
+
+async function batch(cmd: string): Promise<Batch> {
+  const cpuStarted = process.cpuUsage();
+  const started = performance.now();
+  let decision: Decision = "allow";
+  let slowest = 0;
+  let calls = 0;
+  let cpuMs = 0;
+  do {
+    const result = await decide(cmd);
+    calls++;
+    decision = result.decision;
+    slowest = Math.max(slowest, result.ms);
+    const cpu = process.cpuUsage(cpuStarted);
+    cpuMs = (cpu.user + cpu.system) / 1000;
+  } while (cpuMs < BATCH_CPU_MS && calls < MAX_BATCH && slowest <= HANG_MS);
+  return { decision, cpuMs: cpuMs / calls, ms: performance.now() - started, slowest };
+}
+
 async function scaling(build: (n: number) => string, sizes: Sizes): Promise<Scaling> {
   const [smallCmd, largeCmd] = [build(sizes[0]), build(sizes[1])];
   await decide("grep KEY README.md");
@@ -94,12 +126,12 @@ async function scaling(build: (n: number) => string, sizes: Sizes): Promise<Scal
   let spent = 0;
   let decisions: Scaling["decisions"] = ["allow", "allow"];
   for (let run = 0; run < MAX_RUNS && (run < MIN_RUNS || spent < SAMPLE_BUDGET_MS); run++) {
-    const first = await decide(smallCmd);
-    const second = await decide(largeCmd);
+    const first = await batch(smallCmd);
+    const second = await batch(largeCmd);
     small = Math.min(small, first.cpuMs);
     large = Math.min(large, second.cpuMs);
     spent += first.ms + second.ms;
-    slowest = Math.max(slowest, first.ms, second.ms);
+    slowest = Math.max(slowest, first.slowest, second.slowest);
     decisions = [first.decision, second.decision];
     if (slowest > HANG_MS) break;
   }
