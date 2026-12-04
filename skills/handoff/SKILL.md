@@ -165,7 +165,7 @@ Confirms:
 ### Claude context-window runbook
 
 Use the statusline to track live context usage and follow **Effort and context**
-in `~/.claude/CLAUDE.md` ([source](../../CLAUDE-FULL.md#effort-and-context)).
+in `~/.claude/CLAUDE.md`.
 
 | Usage | Action |
 |-------|--------|
