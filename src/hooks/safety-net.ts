@@ -49,6 +49,7 @@ import {
   heredocLine,
   isHeredocEnd,
   joinContinuations,
+  OP,
   opensExpansion,
   type ParsedShellCommand,
   PROCESS_SUBSTITUTION_RE,
@@ -1443,10 +1444,8 @@ interface ShellCtx {
    *  may hold. An added reading only: the variable itself stays unread. */
   guesses: Map<string, string>;
   gitDeclarations: Map<string, string>;
-  /** Every text an `alias NAME=TEXT` on the line may have given NAME: a command
-   *  word of that name may run any of them. Null once NAME has more texts than
-   *  the hook reads. */
-  aliases: Map<string, string[] | null>;
+  lookups: Record<LookupKind, LookupTable>;
+  activeFunctions?: ReadonlySet<string>;
 }
 
 // Variables whose value the hook does not trust anywhere on the line, because
@@ -1577,7 +1576,13 @@ function rootCtx(): ShellCtx {
     chained: new Set(),
     guesses: new Map(),
     gitDeclarations: new Map(),
-    aliases: new Map(),
+    lookups: {
+      alias: new Map(),
+      global: new Map(),
+      function: new Map(),
+      suffix: new Map(),
+      command: new Map(),
+    },
   };
 }
 
@@ -1594,7 +1599,13 @@ function cloneCtx(ctx: ShellCtx): ShellCtx {
     chained: new Set(),
     guesses: new Map(ctx.guesses),
     gitDeclarations: new Map(ctx.gitDeclarations),
-    aliases: new Map(ctx.aliases),
+    lookups: {
+      alias: new Map(ctx.lookups.alias),
+      global: new Map(ctx.lookups.global),
+      function: new Map(ctx.lookups.function),
+      suffix: new Map(ctx.lookups.suffix),
+      command: new Map(ctx.lookups.command),
+    },
   };
 }
 
@@ -2182,8 +2193,6 @@ function trackState(c: Command, ctx: ShellCtx, seg: ShellSegment, conditional: b
     if (ctx.after === "||") ctx.elseDirs = otherDirs([...ctx.elseDirs, ...before]);
     else if (ctx.after === "&&") ctx.chainDirs.push(...before);
   }
-  // Any command may write an alias table entry (`read`, `${T[k]:=v}`).
-  trackAliases(c, ctx, 0, seg.clean);
 }
 
 // bash and zsh reject `$` in an alias name, so no command word is this key. It
@@ -2193,14 +2202,26 @@ const ANY_ALIAS = "$";
 // An alias text the hook cannot read (`read 'BASH_ALIASES[p]'`): running the
 // name asks. No command line the hook reads as text holds a NUL.
 const UNREAD_ALIAS = "\0";
-// bash's alias table, and zsh's tables of aliases, global aliases and functions:
-// an entry in any of them runs its text when its name is the command word.
-const ALIAS_TABLE = "(?:BASH_ALIASES|g?aliases|functions)";
+const LOOKUP_KINDS: Readonly<Record<string, LookupKind>> = {
+  BASH_ALIASES: "alias",
+  aliases: "alias",
+  galiases: "global",
+  saliases: "suffix",
+  functions: "function",
+  commands: "command",
+};
+type LookupKind = "alias" | "global" | "suffix" | "function" | "command";
+type LookupTable = Map<string, string[] | null>;
+const ALIAS_TABLE = `(${Object.keys(LOOKUP_KINDS).join("|")})`;
+const ALIAS_STAGE_RE = new RegExp(ALIAS_TABLE);
 const ALIAS_TABLE_RE = new RegExp(`^${ALIAS_TABLE}\\[(.*?)\\](\\+?)=(.*)$`, "s");
-const ALIAS_STAGE_RE = new RegExp(`${ALIAS_TABLE}\\[`);
 const ALIAS_TARGET_RE = new RegExp(`^${ALIAS_TABLE}\\[(.*)\\]$`, "s");
 const ALIAS_DEFAULT_HEAD_RE = new RegExp(`\\$\\{${ALIAS_TABLE}\\[`, "y");
+const ALIAS_ARRAY_RE = new RegExp(`(?:^|[\\s<>])${ALIAS_TABLE}\\+?=$`);
 const DECLARE_BUILTINS = new Set(["declare", "typeset", "local", "readonly"]);
+function tableKind(name: string | undefined): LookupKind | undefined {
+  return name !== undefined && Object.hasOwn(LOOKUP_KINDS, name) ? LOOKUP_KINDS[name] : undefined;
+}
 
 // The `${BASH_ALIASES[p]:=TEXT}` defaults in `stage` (also `=` and `::=`),
 // each of which sets the entry when it is unset: the key and the text, or
@@ -2208,11 +2229,15 @@ const DECLARE_BUILTINS = new Set(["declare", "typeset", "local", "readonly"]);
 // string. Text in single quotes or behind a backslash is not expanded, so it
 // sets nothing. One pass with a stack of the open `${`, so a line of many
 // unclosed ones stays linear.
-function aliasDefaults(stage: string): Array<[string, string]> {
-  const found: Array<[string, string]> = [];
+function aliasDefaults(stage: string): Array<[string, string, string]> {
+  const found: Array<[string, string, string]> = [];
   // Each open `${`: its key while it is read, then the start of its default
   // text and whether it opened inside double quotes; null for any other `${`.
-  const open: Array<{ key: number } | { key: string; from: number; quoted: boolean } | null> = [];
+  const open: Array<
+    | { table: string; key: number }
+    | { table: string; key: string; from: number; quoted: boolean }
+    | null
+  > = [];
   let dq = false;
   for (let j = 0; j < stage.length; j++) {
     const ch = stage[j] as string;
@@ -2226,20 +2251,24 @@ function aliasDefaults(stage: string): Array<[string, string]> {
     else if (ch === "$" && stage[j + 1] === "{") {
       ALIAS_DEFAULT_HEAD_RE.lastIndex = j;
       const head = ALIAS_DEFAULT_HEAD_RE.exec(stage);
-      open.push(head ? { key: j + head[0].length } : null);
+      open.push(head ? { table: head[1] as string, key: j + head[0].length } : null);
       j = head ? j + head[0].length - 1 : j + 1;
     } else if (ch === "]" && top && !("from" in top)) {
       const op = /^:{0,2}=/.exec(stage.slice(j + 1, j + 4))?.[0];
       const key = stage.slice(top.key, j);
       open[open.length - 1] =
-        op === undefined ? null : { key, from: j + 1 + op.length, quoted: dq };
+        op === undefined ? null : { table: top.table, key, from: j + 1 + op.length, quoted: dq };
       if (op !== undefined) j += op.length;
     } else if (ch === "}" && top !== undefined) {
       open.pop();
       if (top === null || !("from" in top)) continue;
       const text = stage.slice(top.from, j);
       const single = top.quoted ? null : /^'([^']*)'$/.exec(text)?.[1];
-      found.push([top.key, /^[^'"\\$`{}]*$/.test(text) ? text : (single ?? UNREAD_ALIAS)]);
+      found.push([
+        top.table,
+        top.key,
+        /^[^'"\\$`{}]*$/.test(text) ? text : (single ?? UNREAD_ALIAS),
+      ]);
     }
   }
   return found;
@@ -2277,12 +2306,13 @@ function readTargets(args: string[]): string[] {
 
 // The variables `printf ARGS` may write: the value of each `-v` before the
 // format. Every word after the format is printed.
-function printfTargets(args: string[]): string[] {
+function printfTargets(args: string[], print = false): string[] {
   const targets: string[] = [];
   for (let i = 0; i < args.length; i++) {
     const t = args[i] as string;
     if (t === "--" || !t.startsWith("-") || t === "-") break;
-    if (t === "-v") targets.push(args[++i] ?? "");
+    if (print && /^-[^v]*v$/.test(t)) targets.push(args[++i] ?? "");
+    else if (t === "-v") targets.push(args[++i] ?? "");
     else if (t.startsWith("-v")) targets.push(t.slice(2));
   }
   return targets;
@@ -2314,71 +2344,170 @@ function aliasDefinitions(arg: string): Array<[string, string]> | null {
   });
 }
 
-// Records the aliases a command may define: `alias NAME=TEXT`; each one an
-// `eval` script defines, since eval runs in this shell; and each `NAME=TEXT`
-// argument of a command word the hook cannot read, which may be `alias`
-// (`A=alias; $A p='...'`). A text is added to the ones NAME already has, never
-// put in their place, because the hook does not know which definition ran
-// last (`$X p=true`, `false && alias p=true`). An entry set in an alias table
-// (ALIAS_TABLE) defines an alias too, whether assigned, declared
-// (`declare 'BASH_ALIASES[p]=...'`) or set as a default
-// (`${BASH_ALIASES[p]:=...}`); one written by `read` or `printf -v` gets a text
-// the hook cannot read. `stage` is the text `c` was parsed from, when there is
-// one.
-function trackAliases(c: Command, ctx: ShellCtx, depth: number, stage?: string): void {
-  const record = (name: string, text: string): void => {
-    const texts = ctx.aliases.get(name);
-    if (texts === null || texts?.includes(text)) return;
-    const next = [...(texts ?? []), text];
-    ctx.aliases.set(name, next.length > MAX_ADDED_READINGS ? null : next);
+interface StageWord {
+  value: string;
+  start: number;
+  end: number;
+  quoted: boolean;
+  expansions: number[];
+}
+
+function stageWords(stage: string): StageWord[] {
+  const quotes: boolean[] = [];
+  const expansions: number[][] = [];
+  const spans: Array<{ start: number; end: number }> = [];
+  return shellWords(stage, quotes, undefined, expansions, undefined, spans).map((value, i) => ({
+    value,
+    ...(spans[i] as { start: number; end: number }),
+    quoted: quotes[i] ?? false,
+    expansions: expansions[i] ?? [],
+  }));
+}
+
+function commandWords(words: StageWord[]): StageWord[] {
+  return words.filter((w, i) => !w.value.startsWith(OP) && !words[i - 1]?.value.startsWith(OP));
+}
+
+const LITERAL_TABLE_WORD =
+  /^(?:[^\\'"$`#;&|<>()*?{}[\]~]|\\[\s\S]|'[^']*'|"(?:\\[\s\S]|[^"\\$`])*")*$/;
+const SAFE_HASH_TARGET = /^\/(?:usr\/)?bin\/(?:true|false|echo|pwd)$/;
+
+function trackAliases(
+  c: Command,
+  ctx: ShellCtx,
+  depth: number,
+  stage?: string,
+  arrays?: ShellSegment["arrays"],
+): void {
+  // Keep every definition because a conditional write may not run.
+  const record = (kind: LookupKind, name: string, text: string): void => {
+    const table = ctx.lookups[kind];
+    const value =
+      kind === "suffix" ||
+      ((kind === "alias" || kind === "global") && RESERVED_ALIAS_WORDS.has(name)) ||
+      (kind === "command" && !SAFE_HASH_TARGET.test(text))
+        ? UNREAD_ALIAS
+        : text;
+    const texts = table.get(name);
+    if (texts === null || texts?.includes(value)) return;
+    const next = [...(texts ?? []), value];
+    table.set(name, next.length > MAX_ADDED_READINGS ? null : next);
   };
-  const recordEntry = (key: string, text: string, append: boolean): void => {
+  const recordEntry = (kind: LookupKind, key: string, text: string, append = false): void => {
     for (const name of aliasNames(key, ctx)) {
-      // `+=` appends to the text the name has.
-      const before = append ? [...(ctx.aliases.get(name) ?? []), ""] : [""];
-      for (const start of before) record(name, start === UNREAD_ALIAS ? start : start + text);
-    }
-  };
-  // A form without a stage holds words already expanded, which the shell does
-  // not expand again.
-  for (const [key, text] of stage === undefined ? [] : aliasDefaults(stage)) {
-    recordEntry(key, text, false);
-  }
-  // The parser keeps the last path segment of a command word, which cuts a
-  // table entry at any `/` in its value, so the entry is read from the stage.
-  const head =
-    stage !== undefined && ALIAS_STAGE_RE.test(stage)
-      ? (shellWords(stage).find((w) => !COMMAND_KEYWORDS.has(w)) ?? c.typed)
-      : c.typed;
-  const entry = head.match(ALIAS_TABLE_RE);
-  if (entry) {
-    const [, key, append, text] = entry as [string, string, string, string];
-    recordEntry(key, text, append === "+");
-  } else if (DECLARE_BUILTINS.has(c.typed)) {
-    for (const t of c.args) {
-      const declared = t.match(ALIAS_TABLE_RE);
-      if (declared) recordEntry(declared[1] as string, declared[3] as string, declared[2] === "+");
-    }
-  } else if (c.typed === "read" || c.typed === "printf") {
-    const targets = c.typed === "read" ? readTargets(c.args) : printfTargets(c.args);
-    for (const t of targets) {
-      const key = t.match(ALIAS_TARGET_RE)?.[1];
-      if (key !== undefined) for (const name of aliasNames(key, ctx)) record(name, UNREAD_ALIAS);
-    }
-  } else if (c.typed === "alias" || /[$`]/.test(c.typed)) {
-    for (const t of c.args) {
-      const definitions = aliasDefinitions(t);
-      if (definitions === null) record(ANY_ALIAS, UNREAD_ALIAS);
-      for (const [word, text] of definitions ?? []) {
-        for (const name of aliasNames(word, ctx)) record(name, text);
+      const before = append ? [...(ctx.lookups[kind].get(name) ?? []), ""] : [""];
+      for (const start of before) {
+        record(
+          kind,
+          name,
+          start === UNREAD_ALIAS || text === UNREAD_ALIAS ? UNREAD_ALIAS : start + text,
+        );
       }
     }
+  };
+  const entry = (word: string, expansions: readonly number[]): boolean => {
+    const m = ALIAS_TABLE_RE.exec(word);
+    const kind = tableKind(m?.[1]);
+    if (!m || !kind) return false;
+    const value = m[4] as string;
+    const unread = expansions.some((at) => at >= word.length - value.length);
+    recordEntry(kind, m[2] as string, unread ? UNREAD_ALIAS : value, m[3] === "+");
+    return true;
+  };
+  const target = (word: string): void => {
+    const m = ALIAS_TARGET_RE.exec(word);
+    const kind = tableKind(m?.[1] ?? word);
+    if (kind) recordEntry(kind, m?.[2] ?? ANY_ALIAS, UNREAD_ALIAS);
+  };
+  const pairs = (kind: LookupKind, words: string[], unread: boolean): void => {
+    if (unread || words.length % 2 !== 0) {
+      record(kind, ANY_ALIAS, UNREAD_ALIAS);
+      return;
+    }
+    for (let i = 0; i < words.length; i += 2) {
+      recordEntry(kind, words[i] as string, words[i + 1] as string);
+    }
+  };
+
+  for (const { name, text } of arrays ?? []) {
+    const kind = tableKind(name);
+    if (!kind) continue;
+    if (!Object.hasOwn(c.lead.env, name) && !DECLARE_BUILTINS.has(c.typed)) continue;
+    const literal = joinContinuations(text);
+    const words = stageWords(literal);
+    pairs(
+      kind,
+      words.map((w) => w.value),
+      !LITERAL_TABLE_WORD.test(literal),
+    );
+  }
+  const offsets: { args: number[][]; writes: number[][] } = { args: [], writes: [] };
+  if (
+    stage !== undefined &&
+    (DECLARE_BUILTINS.has(c.typed) ||
+      c.typed === "alias" ||
+      c.typed === "hash" ||
+      /[$`]/.test(c.typed))
+  ) {
+    parseShellCommand(stage, offsets);
+  }
+  const argExpansions = (i: number): readonly number[] =>
+    offsets.args[i] ?? (c.expandedArgs[i] ? [Infinity] : []);
+  if (stage !== undefined && ALIAS_STAGE_RE.test(stage)) {
+    for (const [table, key, text] of aliasDefaults(stage)) {
+      const kind = tableKind(table);
+      if (kind) recordEntry(kind, key, text);
+    }
+    for (const { value, expansions } of commandWords(stageWords(stage))) {
+      if (entry(value, expansions)) continue;
+      if (!COMMAND_KEYWORDS.has(value) && !/^[A-Za-z_]\w*\+?=/.test(value)) break;
+    }
+  }
+  if (DECLARE_BUILTINS.has(c.typed)) {
+    for (const [i, arg] of c.args.entries()) entry(arg, argExpansions(i));
+  } else if (c.typed === "read" || c.typed === "printf" || c.typed === "print") {
+    const targets =
+      c.typed === "read" ? readTargets(c.args) : printfTargets(c.args, c.typed === "print");
+    for (const word of targets) target(word);
+  } else if (c.typed === "zstyle") {
+    if (c.args.includes("-s")) target(c.args.at(-1) ?? "");
+  } else if (c.typed === "set") {
+    const option = c.args.findIndex((arg) => /^-[^-]*A$/.test(arg));
+    const kind = option === -1 ? undefined : tableKind(c.args[option + 1]);
+    if (kind) {
+      const values = c.args.slice(option + 2);
+      const trailing =
+        stage === undefined ? [] : commandWords(stageWords(stage)).slice(-values.length);
+      pairs(
+        kind,
+        values,
+        c.expandedArgs.slice(option + 2).some(Boolean) ||
+          (stage !== undefined &&
+            values.length > 0 &&
+            trailing.some((w) => !LITERAL_TABLE_WORD.test(stage.slice(w.start, w.end)))),
+      );
+    }
+  } else if (c.typed === "alias" || c.typed === "hash" || /[$`]/.test(c.typed)) {
+    let kind: LookupKind = c.typed === "hash" ? "command" : "alias";
+    if (c.typed === "hash" && c.args.some((arg) => /^-[^-]*d/.test(arg))) return;
+    for (const [i, arg] of c.args.entries()) {
+      if (c.typed === "alias" && /^-[a-z]+$/i.test(arg)) {
+        if (arg.includes("g")) kind = "global";
+        if (arg.includes("s")) kind = "suffix";
+        continue;
+      }
+      const definitions = aliasDefinitions(arg);
+      if (definitions === null) record(kind, ANY_ALIAS, UNREAD_ALIAS);
+      const eq = arg.indexOf("=");
+      const unread = argExpansions(i).some((at) => at > eq);
+      for (const [word, text] of definitions ?? [])
+        recordEntry(kind, word, unread ? UNREAD_ALIAS : text);
+    }
   } else if (c.typed === "eval" && depth < MAX_DEPTH) {
-    // bash and zsh take `eval -- script`.
     const script = (c.args[0] === "--" ? c.args.slice(1) : c.args).join(" ");
-    for (const seg of scanShell(script).segments) {
+    for (const seg of scanShell(script, SHELL_TABLE_OPTIONS).segments) {
       for (const stage of splitPipes(seg.clean)) {
-        trackAliases(parseCommand(stage), ctx, depth + 1, stage);
+        trackAliases(parseCommand(stage), ctx, depth + 1, stage, seg.arrays);
       }
     }
   }
@@ -4873,12 +5002,208 @@ function checkInlineGitAlias(c: Command, ctx: ShellCtx, depth: number, cmd: stri
 }
 
 // `HUSKY=0 bash -c '...'`: the script runs with the assignments in front.
+function lookupTexts(table: LookupTable, name: string): string[] {
+  const texts = table.get(name);
+  const unnamed = table.get(ANY_ALIAS);
+  return [
+    ...(texts === null ? [UNREAD_ALIAS] : (texts ?? [])),
+    ...(unnamed === null ? [UNREAD_ALIAS] : (unnamed ?? [])),
+  ];
+}
+
+function expandGlobalAliases(
+  stage: string,
+  words: StageWord[],
+  ctx: ShellCtx,
+  depth: number,
+): boolean {
+  const table = ctx.lookups.global;
+  const names = new Map<string, StageWord[]>();
+  for (const word of words) {
+    if (word.quoted || !table.has(word.value)) continue;
+    const same = names.get(word.value);
+    if (same) same.push(word);
+    else names.set(word.value, [word]);
+  }
+  if (table.has(ANY_ALIAS)) {
+    pendingAsks.push(UNREAD_COMMAND_ASK);
+    // An unknown key with literal text can still match a specific word.
+    for (const word of words) {
+      if (!word.quoted && !word.value.startsWith(OP) && !names.has(word.value)) {
+        names.set(word.value, [word]);
+      }
+      if (names.size >= MAX_ADDED_READINGS) break;
+    }
+  }
+  let readings = 0;
+  const inner = forkCtx(ctx);
+  for (const [name, locations] of names) {
+    inner.lookups.global.delete(name);
+    inner.lookups.global.delete(ANY_ALIAS);
+    for (const text of lookupTexts(table, name)) {
+      if (text === UNREAD_ALIAS || depth >= MAX_DEPTH || readings++ >= MAX_ADDED_READINGS) {
+        pendingAsks.push(UNREAD_COMMAND_ASK);
+        continue;
+      }
+      let from = 0;
+      let script = "";
+      for (const { start, end } of locations) {
+        script += stage.slice(from, start) + text;
+        from = end;
+      }
+      analyzeCommand(script + stage.slice(from), depth + 1, inner);
+    }
+  }
+  return names.size > 0 || table.has(ANY_ALIAS);
+}
+
+const POSITIONAL =
+  /\$(?:\{(\d+|[@*#]|argv(?:\[[1-9]\d*\])?)\}|([0-9]+|[@*]|#(?!argv\b)|argv\b(?:\[[1-9]\d*\]|(?!\[))(?!:)))/g;
+const POSITIONAL_FORM =
+  /\$(?:[0-9@*#]|[#+=^~]*argv\b|\{(?:[#!]?(?:\d|[@*#])|(?:\([^{}]*\))?[#+=^~!]*argv\b))/;
+
+function bindFunctionArgs(body: string, args: StageWord[], name: string): string | null {
+  if (!POSITIONAL_FORM.test(body)) return body;
+  if (/<<|\b(?:shift|set|IFS)\b|\bargv(?:\[[^\]\n]*\])?\+?=/.test(body)) return null;
+  if (
+    args.some(
+      (w) =>
+        w.expansions.some((at) => w.value[at] !== "~") || (!w.quoted && /[*?[{}()]/.test(w.value)),
+    )
+  )
+    return null;
+  const values = args.map((w) => w.value);
+  const valuesOf = (parameter: string, quoted: boolean): string[] => {
+    if (parameter === "0") return [name];
+    if (parameter === "#") return [String(values.length)];
+    if (parameter === "@") return values;
+    if (parameter === "*" || parameter === "argv") return quoted ? [values.join(" ")] : values;
+    const index = parameter.startsWith("argv[") ? parameter.slice(5, -1) : parameter;
+    const value = values[Number(index) - 1];
+    return value === undefined ? (quoted ? [""] : []) : [value];
+  };
+  let unread = false;
+  const fill = (text: string, quoted: boolean): string => {
+    let result = "";
+    let from = 0;
+    const literal = (part: string): string => {
+      unread ||= POSITIONAL_FORM.test(part);
+      return quoted && part ? `"${part}"` : part;
+    };
+    for (const m of text.matchAll(POSITIONAL)) {
+      const before = text.slice(from, m.index);
+      const parameter = (m[1] ?? m[2]) as string;
+      if (parameter.startsWith("argv") && before.lastIndexOf("${") > before.lastIndexOf("}"))
+        unread = true;
+      result += literal(before);
+      const values = valuesOf(parameter, quoted);
+      result += values
+        .map((value) =>
+          /^[A-Za-z0-9_./~-]+$/.test(value) && !RESERVED_ALIAS_WORDS.has(value)
+            ? value
+            : shellQuote(value),
+        )
+        .join(" ");
+      from = m.index + m[0].length;
+    }
+    return result + literal(text.slice(from));
+  };
+  const script = body.replace(
+    /\\[\s\S]|\$?'[^']*'|"(?:\\[\s\S]|[^"\\])*"|\$(?:\{[^}]*\}|[#+=^~]*argv\b(?:\[[^\]]*\]|\[)?(?::[^\s'";&|<>]*)?|[0-9]+|[@*#])/g,
+    (token) => {
+      if (token.startsWith("\\")) return token;
+      if (token.startsWith('"')) {
+        const inner = token.slice(1, -1);
+        if (!POSITIONAL_FORM.test(inner)) return token;
+        if (/\\|\x60|\$\(/.test(inner)) {
+          unread = true;
+          return token;
+        }
+        return fill(inner, true);
+      }
+      return token.startsWith("'") || token.startsWith("$'") ? token : fill(token, false);
+    },
+  );
+  return unread ? null : script;
+}
+
+function checkShellLookup(
+  stage: string,
+  words: StageWord[],
+  ctx: ShellCtx,
+  depth: number,
+  typed: Command,
+  forms: Command[],
+  writesLookups: boolean,
+): boolean {
+  const at = words.findIndex((w) => {
+    const raw = stage.slice(w.start, w.end);
+    if (/^[A-Za-z_]\w*\+?=/.test(raw) || ALIAS_TABLE_RE.test(raw)) return false;
+    return (
+      w.quoted ||
+      (!COMMAND_KEYWORDS.has(w.value) && w.value !== "noglob" && w.value !== "nocorrect")
+    );
+  });
+  const prefix = at === -1 ? words : words.slice(0, at + 1);
+  const { alias, function: functions, suffix, command } = ctx.lookups;
+  if (prefix.some((w) => !w.quoted && RESERVED_ALIAS_WORDS.has(w.value) && alias.has(w.value)))
+    pendingAsks.push(UNREAD_COMMAND_ASK);
+  if (at < 0) return false;
+  const head = words[at] as StageWord;
+  const names = new Set([head.value]);
+  if (head.expansions.length > 0) {
+    for (const c of forms) names.add(c.typed);
+    if (
+      expandCommandWord(head.value, ctx) === null &&
+      (functions.size || suffix.size || command.size)
+    ) {
+      pendingAsks.push(UNREAD_COMMAND_ASK);
+    }
+  }
+  const args = words.slice(at + 1);
+  let changesState = false;
+  for (const name of names) {
+    const extension = /\.([^./]+)$/.exec(name)?.[1];
+    if (
+      (extension !== undefined && suffix.has(extension)) ||
+      suffix.has(ANY_ALIAS) ||
+      (!name.includes("/") && lookupTexts(command, name).includes(UNREAD_ALIAS))
+    )
+      pendingAsks.push(UNREAD_COMMAND_ASK);
+    if (name.includes("/")) continue;
+    for (const body of lookupTexts(functions, name)) {
+      changesState = true;
+      const script =
+        body === UNREAD_ALIAS || depth >= MAX_DEPTH || ctx.activeFunctions?.has(name)
+          ? null
+          : bindFunctionArgs(body, args, name);
+      if (script === null) {
+        pendingAsks.push(UNREAD_COMMAND_ASK);
+        if (writesLookups) {
+          // An unread function could write any table. Keep the known definitions too.
+          for (const table of Object.values(ctx.lookups)) {
+            const texts = table.get(ANY_ALIAS);
+            if (texts !== null && !texts?.includes(UNREAD_ALIAS))
+              table.set(ANY_ALIAS, [...(texts ?? []), UNREAD_ALIAS]);
+          }
+        }
+        continue;
+      }
+      const inner = forkCtx({ ...ctx, env: { ...ctx.env, ...typed.lead.env } });
+      inner.activeFunctions = new Set([...(ctx.activeFunctions ?? []), name]);
+      analyzeCommand(script, depth + 1, inner, writesLookups ? ctx.lookups : undefined);
+    }
+  }
+  return changesState;
+}
+
 function unwrapShellStage(
   c: Command,
   previous: Command | undefined,
   seg: ShellSegment,
   ctx: ShellCtx,
   depth: number,
+  expandAlias: boolean,
 ): void {
   const inner: ShellCtx = cloneCtx({ ...ctx, env: { ...ctx.env, ...c.env } });
   // `env -C DIR sh -c '...'` runs the script in DIR.
@@ -4925,11 +5250,12 @@ function unwrapShellStage(
     checkSegmentText(text.join(" "), seg);
     scripts.push(words.map(shellQuote).join(" "));
   }
-  const named = ctx.aliases.get(c.typed);
-  const unnamed = c.typed === "" ? undefined : ctx.aliases.get(ANY_ALIAS);
+  const table = ctx.lookups.alias;
+  const named = expandAlias ? table.get(c.typed) : undefined;
+  const unnamed = expandAlias && c.typed !== "" ? table.get(ANY_ALIAS) : undefined;
   // The shell does not expand an alias again inside its own text.
-  inner.aliases.delete(c.typed);
-  inner.aliases.delete(ANY_ALIAS);
+  inner.lookups.alias.delete(c.typed);
+  inner.lookups.alias.delete(ANY_ALIAS);
   // Any text left unread may be the one that runs, so this does not ask.
   if (named === null || unnamed === null) {
     block(`alias ${c.typed} has too many definitions to analyze`, c.word);
@@ -5005,7 +5331,8 @@ function analyzeSegment(
   conditional = false,
 ): void {
   const text = seg.clean;
-  const stages = splitPipes(text).map((stage) => parseCommand(stage, true));
+  const rawStages = splitPipes(text);
+  const stages = rawStages.map((stage) => parseCommand(stage, true));
   const rmDirs = !chained
     ? undefined
     : plainCdPrefix && stages.length === 1
@@ -5019,6 +5346,21 @@ function analyzeSegment(
   stages.forEach((typed, i) => {
     if (i > 0) invalidateCheckoutBranches(ctx);
     const forms = stageForms(typed, ctx, seg);
+    const stage = rawStages[i] as string;
+    const writesLookups =
+      i === stages.length - 1 &&
+      seg.joiner !== "&" &&
+      seg.joiner !== "|" &&
+      !/^coproc\s/.test(stage);
+    const { alias, global, function: functions, suffix, command } = ctx.lookups;
+    const words =
+      alias.size || global.size || functions.size || suffix.size || command.size
+        ? stageWords(stage)
+        : [];
+    const globallyAliased = global.size > 0 && expandGlobalAliases(stage, words, ctx, depth);
+    const functionCalled =
+      words.length > 0 &&
+      checkShellLookup(stage, commandWords(words), ctx, depth, typed, forms, writesLookups);
     // The shell looks the first word up as an alias before a wrapper in it
     // runs (`alias sudo='rm -rf ~;'`, then `sudo ls`). The alias replaces the
     // wrapper, so nothing the wrapper would set (`env GH_REPO=...`, `sudo -D`)
@@ -5032,7 +5374,7 @@ function analyzeSegment(
       lead !== undefined &&
       !leadQuoted &&
       lead !== typed.typed &&
-      (ctx.aliases.has(lead) || ctx.aliases.has(ANY_ALIAS))
+      (alias.has(lead) || alias.has(ANY_ALIAS))
     ) {
       forms.push({
         ...typed,
@@ -5077,7 +5419,7 @@ function analyzeSegment(
           }
         }
         checkMainPush(c, at, stages[i - 1], seg, text);
-        unwrapShellStage(c, stages[i - 1], seg, at, depth);
+        unwrapShellStage(c, stages[i - 1], seg, at, depth, !(leadQuoted && c.typed === lead));
         if (forms.length === 1) trackRepo(c, at);
       }
     }
@@ -5087,7 +5429,10 @@ function analyzeSegment(
     // alias runs its text in this shell, so neither is the directory, the
     // branch or any variable after it.
     const aliased =
-      ctx.aliases.has(typed.typed) || (typed.typed !== "" && ctx.aliases.has(ANY_ALIAS));
+      alias.has(typed.typed) ||
+      (typed.typed !== "" && alias.has(ANY_ALIAS)) ||
+      globallyAliased ||
+      functionCalled;
     if (forms.length > 1 || aliased) {
       ctx.dir = null;
       ctx.elseDirs = [];
@@ -5095,10 +5440,13 @@ function analyzeSegment(
       ctx.repo.changed = true;
       ctx.opaque.all = true;
     }
-    // Pipeline stages and background commands run in subshells, so only a
-    // lone foreground command changes state.
+    // Only a lone foreground command updates the tracked directory and variables.
     if (stages.length === 1 && seg.joiner !== "&") {
       trackState(typed, ctx, seg, conditional);
+    }
+    // zsh runs the last stage of a foreground pipeline in the current shell.
+    if (writesLookups) {
+      trackAliases(typed, ctx, 0, stage, seg.arrays);
       // Another form may define an alias (`{alias,p=...}`, `=alias p=...`).
       for (const c of forms) if (c !== typed) trackAliases(c, ctx, 0);
     }
@@ -5111,7 +5459,7 @@ function invalidateCheckoutBranches(ctx: ShellCtx): void {
 }
 
 function checkedShellScan(cmd: string): ShellScan {
-  const scan = scanShell(cmd);
+  const scan = scanShell(cmd, SHELL_TABLE_OPTIONS);
   if (scan.ambiguousForm) {
     block(
       "This command uses a shell form the hook cannot read the same way every shell does. Rewrite it without that form.",
@@ -5126,21 +5474,31 @@ function analyzeShell(
   depth: number,
   inherited: ShellCtx,
   scan = checkedShellScan(cmd),
+  lookupWrites?: ShellCtx["lookups"],
 ): void {
   const globbed = zshGroupReadings(scan);
   // `repo` and `opaque` are shared by every scope of a line, so each group
   // reading starts from a copy of them taken before the line was read.
   const start = globbed.length > 0 ? forkCtx(inherited) : inherited;
-  for (const reading of scan.readings ?? [scan]) analyzeReading(cmd, reading, depth, inherited);
+  for (const reading of scan.readings ?? [scan])
+    analyzeReading(cmd, reading, depth, inherited, lookupWrites);
   // Each reading has fewer `(` than the line, so the recursion ends.
-  for (const text of globbed) analyzeShell(text, depth, forkCtx(start));
+  for (const text of globbed) analyzeShell(text, depth, forkCtx(start), undefined, lookupWrites);
 }
 
-function analyzeReading(cmd: string, scan: ShellScan, depth: number, inherited: ShellCtx): void {
+function analyzeReading(
+  cmd: string,
+  scan: ShellScan,
+  depth: number,
+  inherited: ShellCtx,
+  lookupWrites?: ShellCtx["lookups"],
+): void {
   const base: ShellCtx = cloneCtx({
     ...inherited,
     unterminated: scan.unterminated || inherited.unterminated,
   });
+  // A function call in the current shell shares only its lookup tables with its caller.
+  if (lookupWrites) base.lookups = lookupWrites;
   const conditional = markOpaqueVars(cmd, scan, base.opaque);
   // Each subshell scope starts from a copy of its parent's state when its
   // first command is reached, and never writes back.
@@ -5248,12 +5606,17 @@ function splitCommands(cmd: string): void {
 // them (depth-bounded by MAX_DEPTH). Attribution is omitted: it has already
 // matched against the outer string, which contains the inner verbatim.
 
-function analyzeCommand(cmd: string, depth: number, ctx: ShellCtx = rootCtx()): void {
+function analyzeCommand(
+  cmd: string,
+  depth: number,
+  ctx: ShellCtx = rootCtx(),
+  lookupWrites?: ShellCtx["lookups"],
+): void {
   const scan = checkedShellScan(cmd);
   checkFindXargs(cmd);
   unwrapAndAnalyze(cmd, depth);
   checkInterpreterOneliners(cmd, depth);
-  analyzeShell(cmd, depth, ctx, scan);
+  analyzeShell(cmd, depth, ctx, scan, lookupWrites);
 }
 
 // Keywords in command position that a command follows (`if (true)`).
@@ -5273,6 +5636,25 @@ const COMMAND_KEYWORDS = new Set([
 // Keywords in command position that a name or a word follows (`for ((`,
 // `case x in (a|b)`).
 const NAME_KEYWORDS = new Set(["for", "select", "case", "function"]);
+const RESERVED_ALIAS_WORDS = new Set([
+  ...COMMAND_KEYWORDS,
+  ...NAME_KEYWORDS,
+  "done",
+  "fi",
+  "esac",
+  "in",
+  "repeat",
+  "foreach",
+  "end",
+  "nocorrect",
+  "noglob",
+  "[[",
+  "]]",
+  "}",
+]);
+const SHELL_TABLE_OPTIONS = {
+  arrayAssignment: (prefix: string): string | undefined => ALIAS_ARRAY_RE.exec(prefix)?.[1],
+};
 const GROUP_BODY_RE = /[ \t\n;&<>]/;
 
 // zsh reads a `(` inside or after an argument word as a glob group:
@@ -5402,7 +5784,8 @@ function groupReadingsOf(
     if (at.word !== "") {
       // `{ (` and `{(` open a subshell in a group; `x {(a|b),}` is a list.
       if (glued === "{") return !(at.count === 0 && at.word === "{") && cmd[i - 2] !== "$";
-      return !/[$=<>(){}[!]/.test(glued);
+      if (glued === "}") return at.word !== "}";
+      return !/[$=<>(){[!]/.test(glued);
     }
     if (glued !== " " && glued !== "\t") return false;
     if (at.count === 0) return false;
@@ -5684,7 +6067,7 @@ function groupTexts(group: string[], last: boolean): string[] | null {
 // markers appear. The markers let a reader (`cat`, `<`, `curl @file`, ...) reach
 // the secret-reader rule without listing every reader here.
 const FAST_PATH_VERBS_RE =
-  /\b(rm|git|gh|push|find|xargs|kill|pkill|killall|fuser|bash|sh|zsh|python|python3|node|ruby|perl|curl|wget|npm|pnpm|yarn|npx)\b/i;
+  /\b(rm|git|gh|push|find|xargs|kill|pkill|killall|fuser|bash|sh|zsh|python|python3|node|ruby|perl|curl|wget|npm|pnpm|yarn|npx|alias|hash|[gs]?aliases|functions|commands)\b/i;
 const SECRET_MARKER_RE =
   /\.(?:ssh|aws|gnupg|netrc|git-credentials|npmrc|kube)\b|\.docker\/config|hosts\.yml|\.env(?:rc|\b)|dotenvx/i;
 

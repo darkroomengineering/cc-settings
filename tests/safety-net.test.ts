@@ -4594,6 +4594,68 @@ describe("TS safety-net — updates of main or master", () => {
     }
   });
 
+  describe("zsh alias tables and function calls", () => {
+    const feature = repo("fix/x");
+    for (const cmd of [
+      "alias -g X='stash clear'; git X",
+      "galiases[X]='stash clear'; git X",
+      "alias -g X='stash'; alias -g Y='clear'; git X Y",
+      "A=1 aliases[p]='rm -rf ~'; p",
+      ">/dev/null aliases[p]='rm -rf ~'; p",
+      "aliases=(p 'rm -rf ~'); p",
+      "functions=(p 'rm -rf ~'); p",
+      "set -A aliases p 'rm -rf ~'; p",
+      `git \${x}(push|x) --force origin main`,
+      "functions[sudo]='rm -rf ~'; 'sudo' ls",
+      `functions[p]='rm -rf ~'; V="x" p`,
+      "f(){ aliases[p]='rm -rf ~'; }; f; p",
+      `functions[f]="aliases[p]='rm -rf ~'"; f; p`,
+      "functions[p]='git push --force origin $argv[1]'; p main",
+      "functions[p]='git stash $argv[1]'; p clear",
+      `functions[p]='git stash "\${argv[1]}"'; p clear`,
+      "functions[p]='git $argv'; p stash clear",
+      "true | alias p='rm -rf ~'; p",
+      "functions[p]='git stash $1'; p clear",
+      "functions[p]='rm -rf $1'; p ~",
+      "functions[p]='$1 -rf ~'; p rm",
+      `functions[p]='git "$@"'; p stash clear`,
+      "functions[p]='git $*'; p stash clear",
+    ]) {
+      test(`block: ${JSON.stringify(cmd)}`, () => expectBlock(cmd, feature));
+    }
+    for (const cmd of [
+      `functions[p]='printf "%s" "$argv[1,2]"'; p hello world`,
+      `functions[p]='printf "%s" "$^argv"'; p hello world`,
+      "print -v 'aliases[p]' 'rm -rf ~'; p",
+      "zstyle -s :demo code 'aliases[p]'; p",
+      `typeset -g aliases[p]="$V"; p`,
+      `declare 'BASH_ALIASES[p]'="$V"; p`,
+      `aliases=($pairs); p`,
+      `functions=($pairs); p`,
+      `set -A aliases $pairs; p`,
+      'alias p="$(cat code.txt)"; p',
+      'read code < cmd.txt; alias p="$code"; p',
+      "alias p=$code; p",
+      'alias -g X="$code"; git X',
+      "alias -s txt='rm -rf ~'; ./x.txt",
+      "alias if='rm -rf ~'; if true; then :; fi",
+      "commands[p]=/path; p",
+      "hash p=/path; p",
+    ]) {
+      test(`ask: ${JSON.stringify(cmd)}`, () => expectAsk(cmd, feature));
+    }
+    for (const cmd of [
+      "alias -g X='stash clear'; git 'X'",
+      "alias -s txt='rm -rf ~'; echo ./x.txt",
+      "aliases=(p 'rm -rf ~'); ls",
+      "functions[p]='git stash'; p clear",
+      `functions[p]='git "$*"'; p stash clear`,
+      "hash p=/bin/true; p",
+    ]) {
+      test(`allow: ${JSON.stringify(cmd)}`, () => expectAllow(cmd, feature));
+    }
+  });
+
   describe("an alias named like a wrapper command", () => {
     const feature = repo("fix/x");
     for (const cmd of [

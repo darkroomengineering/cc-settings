@@ -150,6 +150,8 @@ export interface ShellSegment {
    *  ShellScan.segments, substitution bodies included. Unset in the combined
    *  segments of a scan with `readings`; read each reading. */
   feed?: SegmentRange;
+  /** Array literals selected by the caller, kept as data in the parent stage. */
+  arrays?: Array<{ name: string; text: string }>;
 }
 
 export interface SegmentRange {
@@ -196,6 +198,7 @@ interface Shared {
   unterminated: boolean;
   ambiguousForm: boolean;
   resolveCommandLookups: boolean;
+  arrayAssignment?: (prefix: string) => string | undefined;
   /** Read a `<<` in an arithmetic-looking place as a shift, not a heredoc,
    *  and a `$((` whose `))` is split by a line continuation as arithmetic. */
   shifts: boolean;
@@ -306,13 +309,19 @@ export function opensExpansion(text: string, at: number): boolean {
   return (dollars - (slashes % 2)) % 2 === 1;
 }
 
-function read(text: string, shifts: boolean, resolveCommandLookups: boolean): Shared {
+function read(
+  text: string,
+  shifts: boolean,
+  resolveCommandLookups: boolean,
+  arrayAssignment?: Shared["arrayAssignment"],
+): Shared {
   const shared: Shared = {
     segments: [],
     scopeParents: [-1],
     unterminated: false,
     ambiguousForm: text.includes("\0"),
     resolveCommandLookups,
+    arrayAssignment,
     shifts,
     ambiguous: false,
     text,
@@ -329,10 +338,16 @@ function toScan({ segments, scopeParents, unterminated, ambiguousForm, text }: S
   return { segments, scopeParents, unterminated, ambiguousForm, text };
 }
 
-export function scanShell(cmd: string, { resolveCommandLookups = true } = {}): ShellScan {
-  const shifted = read(cmd, true, resolveCommandLookups);
+export function scanShell(
+  cmd: string,
+  {
+    resolveCommandLookups = true,
+    arrayAssignment,
+  }: Pick<Partial<Shared>, "resolveCommandLookups" | "arrayAssignment"> = {},
+): ShellScan {
+  const shifted = read(cmd, true, resolveCommandLookups, arrayAssignment);
   if (!shifted.ambiguous) return toScan(shifted);
-  const heredoc = read(cmd, false, resolveCommandLookups);
+  const heredoc = read(cmd, false, resolveCommandLookups, arrayAssignment);
   const known = new Set(heredoc.segments.map((s) => s.clean));
   // The second reading's commands get a scope of their own, so that a
   // consumer following `cd` or assignments in scope 0 does not carry state
@@ -627,9 +642,10 @@ function run(text: string, shared: Shared, startScope: number): string {
 
   // Scans simple commands until the end of input or, when `nested`, the `)`
   // closing a `$(`. Returns the index of that `)` (or the end of input).
-  function scan(nested: boolean): number {
+  function scan(nested: boolean, arrayBody = false): number {
     let cur = "";
     let subs: string[] = [];
+    let arrays: ShellSegment["arrays"];
     let depth = 0; // bare `(` groups opened in this scan
     // Where a `<<` may shift bits: inside `(( ))`, `$[ ]`, `${ }`, an array
     // index and an array literal, whose subscripts are arithmetic
@@ -681,9 +697,10 @@ function run(text: string, shared: Shared, startScope: number): string {
     const flush = (joiner: ShellSegment["joiner"] = null): void => {
       const clean = cur.replace(/^[ \t]+|[ \t]+$/g, "");
       let piped: SegmentRange | null = null;
-      if (clean) {
+      if (clean && (!arrayBody || depth > 0)) {
         const feed = feedHere();
         const seg: ShellSegment = { clean, subs, heredocs: [], scope: curScope, joiner };
+        if (arrays !== undefined) seg.arrays = arrays;
         if (feed) seg.feed = feed;
         shared.segments.push(seg);
         for (const h of heredocs) h.owner ??= seg;
@@ -695,7 +712,7 @@ function run(text: string, shared: Shared, startScope: number): string {
           if (top) piped = { from: top.from, to: shared.segments.length };
         }
         piped ??= closed ?? feed;
-      } else if (joiner !== null) {
+      } else if (joiner !== null && !arrayBody) {
         const previous = shared.segments.at(-1);
         if (previous && previous.joiner === null) previous.joiner = joiner;
         piped = closed;
@@ -707,6 +724,7 @@ function run(text: string, shared: Shared, startScope: number): string {
       from = shared.segments.length;
       cur = "";
       subs = [];
+      arrays = undefined;
       if (joiner !== null) expr = 0;
     };
 
@@ -855,6 +873,16 @@ function run(text: string, shared: Shared, startScope: number): string {
         flush("|");
         i++;
       } else if (ch === "(") {
+        const name = prev === "=" ? shared.arrayAssignment?.(cur) : undefined;
+        if (name !== undefined) {
+          const start = ++i;
+          enterScope();
+          const end = scan(true, true);
+          leaveScope();
+          arrays ??= [];
+          arrays.push({ name, text: textOf(start, end) });
+          continue;
+        }
         if ((cmd[next] === "(" || prev === "=") && arith === null) arith = depth;
         const feed = feedHere();
         flush();
@@ -984,13 +1012,15 @@ function decodeAnsiC(body: string): string {
  *  word: whether a quote or a backslash was in it. `expanded` records whether
  *  the word contains a shell expansion beginning with a dollar sign.
  *  `offsets` locates those expansions and an unquoted leading tilde.
- *  `expansionQuotes` records whether each expansion is double-quoted. */
+ *  `expansionQuotes` records whether each expansion is double-quoted.
+ *  `spans` marks each word in the text after line continuations are joined. */
 export function shellWords(
   stage: string,
   quoted?: boolean[],
   expanded?: boolean[],
   offsets?: number[][],
   expansionQuotes?: (Map<number, boolean> | undefined)[],
+  spans?: Array<{ start: number; end: number }>,
 ): string[] {
   const text = joinContinuations(stage);
   const words: string[] = [];
@@ -1007,6 +1037,7 @@ export function shellWords(
   let live = -1;
   let cut = false;
   let braces = 0; // open `${`: a `#` inside is text, not a comment
+  let start = 0;
   const lastBrace = text.lastIndexOf("}");
   const add = (s: string, expands = false, next = "", doubleQuoted = false): void => {
     if (cut && /^\w/.test(s)) {
@@ -1031,13 +1062,14 @@ export function shellWords(
     cur += s;
     active = true;
   };
-  const push = (): void => {
+  const push = (end: number): void => {
     if (active) {
       words.push(cur);
       quoted?.push(quoting);
       expanded?.push(expansion);
       offsets?.push(positions ?? []);
       expansionQuotes?.push(quotes);
+      spans?.push({ start, end });
     }
     cur = "";
     active = false;
@@ -1050,8 +1082,9 @@ export function shellWords(
   };
   for (let i = 0; i < text.length; i++) {
     const ch = text[i] as string;
+    if (!active) start = i;
     if (/[ \t\n]/.test(ch)) {
-      push();
+      push(i);
     } else if (ch === "#" && !active && !(braces > 0 && i <= lastBrace)) {
       break; // a comment: the rest of the line is not part of the command
     } else if (ch === "\\") {
@@ -1092,13 +1125,14 @@ export function shellWords(
       if (prefix) {
         active = false;
       }
-      push();
+      push(i);
       const op = text.slice(i).match(/^(?:<<<|<<-|<<|<>|<&|<|>>|>&|>\||>)/)?.[0] ?? ch;
       words.push(`${OP}${prefix}${op}`);
       quoted?.push(false);
       expanded?.push(false);
       offsets?.push([]);
       expansionQuotes?.push(undefined);
+      spans?.push({ start: i - prefix.length, end: i + op.length });
       i += op.length - 1;
     } else {
       if (offsets && !active && ch === "~" && /[/ \t\n]|^$/.test(text[i + 1] ?? ""))
@@ -1108,7 +1142,7 @@ export function shellWords(
       add(ch, ch === "$", text[i + 1]);
     }
   }
-  push();
+  push(text.length);
   return words;
 }
 
