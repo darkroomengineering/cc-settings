@@ -2,14 +2,22 @@
 // analysis alone: no Bun start, and the blocked-command log is stubbed out so a
 // slow disk cannot fail the test.
 
-import { afterAll, describe, expect, mock, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, mock, test } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
 import * as fs from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
+const repo = mkdtempSync(join(tmpdir(), "cc-safety-timing-"));
+beforeAll(() => {
+  expect(Bun.spawnSync(["git", "init", "-q", "-b", "feature", repo]).exitCode).toBe(0);
+});
 const original = { ...fs };
 mock.module("node:fs/promises", () => ({ ...original, appendFile: async () => {} }));
 // A module mock outlives this file: without --isolate, every later test file in
 // the same process would get the no-op appendFile.
 afterAll(() => {
+  rmSync(repo, { recursive: true, force: true });
   mock.module("node:fs/promises", () => original);
 });
 
@@ -19,7 +27,9 @@ const { captureIO, HookBlocked } = await import("../src/lib/hook-runtime.ts");
 type Decision = "allow" | "ask" | "block";
 
 async function decide(cmd: string): Promise<{ decision: Decision; ms: number; cpuMs: number }> {
-  const io = captureIO(JSON.stringify({ tool_name: "Bash", tool_input: { command: cmd } }));
+  const io = captureIO(
+    JSON.stringify({ cwd: repo, tool_name: "Bash", tool_input: { command: cmd } }),
+  );
   const cpuStarted = process.cpuUsage();
   const started = performance.now();
   let decision: Decision = "allow";

@@ -4,7 +4,7 @@
 //
 // Run: bun test tests/safety-net.test.ts
 
-import { afterAll, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
@@ -22,10 +22,15 @@ const SAFETY_NET_TS = resolve(import.meta.dir, "..", "src", "hooks", "safety-net
 const GITCONFIG_DIR = mkdtempSync(join(tmpdir(), "cc-safety-gitconfig-"));
 const EMPTY_GITCONFIG = join(GITCONFIG_DIR, "gitconfig");
 writeFileSync(EMPTY_GITCONFIG, "");
+const DEFAULT_REPO = mkdtempSync(join(tmpdir(), "cc-safety-repo-"));
 // A stand-in home for symlink cases, so no test points a link at the real one.
 const FAKE_HOME = mkdtempSync(join(tmpdir(), "cc-safety-fakehome-"));
 mkdirSync(join(FAKE_HOME, "Documents"));
+beforeAll(() => {
+  expect(spawnSync("git", ["init", "-q", "-b", "feature", DEFAULT_REPO]).status).toBe(0);
+});
 afterAll(() => {
+  rmSync(DEFAULT_REPO, { recursive: true, force: true });
   rmSync(GITCONFIG_DIR, { recursive: true, force: true });
   rmSync(FAKE_HOME, { recursive: true, force: true });
 });
@@ -40,7 +45,7 @@ type EnvOverrides = Record<string, string | undefined>;
 // Pass `{ GH_REPO: undefined }` to resolve the owner from cwd's remotes.
 async function runSafetyNet(
   cmd: string,
-  cwd?: string,
+  cwd = DEFAULT_REPO,
   env: EnvOverrides = {},
   payloadCwd?: string,
   allowedChecks: string[] = [],
@@ -1259,6 +1264,7 @@ describe("TS safety-net — decision protocol", () => {
       { tool_input: { command: 123 } },
     ]) {
       const proc = Bun.spawn(["bun", SAFETY_NET_TS], {
+        cwd: DEFAULT_REPO,
         stdin: new Blob([JSON.stringify(payload)]),
         stdout: "ignore",
         stderr: "ignore",
@@ -1268,6 +1274,7 @@ describe("TS safety-net — decision protocol", () => {
   });
   test("empty stdin + TOOL_INPUT_command env (Codex shim fallback) → still blocks", async () => {
     const proc = Bun.spawn(["bun", SAFETY_NET_TS], {
+      cwd: DEFAULT_REPO,
       env: { ...process.env, TOOL_INPUT_command: "rm -rf /" },
       stdin: "ignore",
       stdout: "pipe",
@@ -1278,6 +1285,7 @@ describe("TS safety-net — decision protocol", () => {
   });
   test("empty stdin + TOOL_INPUT JSON env → still blocks", async () => {
     const proc = Bun.spawn(["bun", SAFETY_NET_TS], {
+      cwd: DEFAULT_REPO,
       env: { ...process.env, TOOL_INPUT: JSON.stringify({ command: "rm -rf /" }) },
       stdin: "ignore",
       stdout: "ignore",
@@ -1287,6 +1295,7 @@ describe("TS safety-net — decision protocol", () => {
   });
   test("garbage stdin → allow (unparseable input is not a crash)", async () => {
     const proc = Bun.spawn(["bun", SAFETY_NET_TS], {
+      cwd: DEFAULT_REPO,
       stdin: new Blob(["not json{{{"]),
       stdout: "ignore",
       stderr: "ignore",
@@ -1435,7 +1444,9 @@ describe("TS safety-net — reader file operands remain protected", () => {
 
 describe("TS safety-net — brace expansion stays bounded", () => {
   async function decide(cmd: string): Promise<{ decision: Decision; ms: number }> {
-    const io = captureIO(JSON.stringify({ tool_name: "Bash", tool_input: { command: cmd } }));
+    const io = captureIO(
+      JSON.stringify({ cwd: DEFAULT_REPO, tool_name: "Bash", tool_input: { command: cmd } }),
+    );
     const started = performance.now();
     let decision: Decision = "allow";
     try {
@@ -2498,6 +2509,7 @@ describe("TS safety-net — rm in a removed cwd, induced crash, hook env", () =>
 
   test("CC_SAFETY_TEST_CRASH → exit 1 with a stderr reason and no stdout (fails closed)", async () => {
     const proc = Bun.spawn(["bun", SAFETY_NET_TS], {
+      cwd: DEFAULT_REPO,
       env: { ...process.env, CC_SAFETY_TEST_CRASH: "1" },
       stdin: new Blob([JSON.stringify({ tool_input: { command: "ls" } })]),
       stdout: "pipe",
@@ -2514,6 +2526,7 @@ describe("TS safety-net — rm in a removed cwd, induced crash, hook env", () =>
   });
   test("CC_SAFETY_TEST_CRASH with empty input still exits 0", async () => {
     const proc = Bun.spawn(["bun", SAFETY_NET_TS], {
+      cwd: DEFAULT_REPO,
       env: { ...process.env, CC_SAFETY_TEST_CRASH: "1" },
       stdin: new Blob([JSON.stringify({ tool_input: {} })]),
       stdout: "ignore",
