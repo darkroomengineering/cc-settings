@@ -706,6 +706,9 @@ async function waitFor(
   const timeout = Number(parts?.[1]) * (parts?.[2] === "ms" ? 1 : 1000);
   if (!(timeout > 0 && timeout <= 2_147_483_647))
     throw new Error("--timeout expects a positive duration such as 30s, 500ms or 30");
+  // agent-device treats a bare duration or `stable` as a sleep, not a selector.
+  if (!log && /^(?:\d+(?:ms|s)?|stable)$/.test(condition))
+    throw new Error(`drive wait expects a selector such as 'id="done"', not ${condition}`);
   const pattern = log ? new RegExp(condition) : undefined;
   const what = gone ? `${condition} to disappear` : log ? `log /${condition}/` : condition;
   const timedOut = new Error(`timed out after ${duration} waiting for ${what}`);
