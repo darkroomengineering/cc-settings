@@ -174,7 +174,7 @@ The [browser](../agents/browser.md) and [tester](../agents/tester.md) agents dec
 
 The browser guard fails closed. With Chrome it checks the tools and URL parameters and confines file access to a private findings directory in the system temp directory. It asks before explicit local navigation and rejects URLs with credentials so the prompt displays the real host. The Chrome server also blocks requests to cloud metadata hosts.
 
-Browsee is a fallback on macOS when Chrome is absent from `/Applications/Google Chrome.app`, the location the pinned Chrome server checks. Browsee uses the user's signed-in profile. A per-run ownership record, stored outside the agent's file access, restricts access to tabs the hook sees the agent open. Tabs opened by a page lack that ownership record. The URL check sees only the initial URL. Redirects, links, subresources, and DNS resolution can reach destinations outside that check. Browsee can also add tool parameters independently of the guard. Treat these checks as a tripwire. For the tester, Bash can bypass them, and browsee also asks before public hosts.
+Browsee is a fallback on macOS when Chrome is absent from `/Applications/Google Chrome.app`, the location the pinned Chrome server checks. Browsee uses the user's signed-in profile. A per-run ownership record, stored outside the agent's file access, restricts access to tabs the hook sees the agent open. Tabs opened by a page lack that ownership record. The URL check sees only the initial URL. Redirects, links, subresources, and DNS resolution can reach destinations outside that check. Browsee can also add tool parameters independently of the guard. Treat these checks as a tripwire. The tester's guard covers only its Browsee calls: its Chrome, `Read`, `Write` and Bash calls get none of these checks, and Browsee also asks before public hosts.
 
 Claude Code runs the agent's `Stop` hook as `SubagentStop` before stopping its MCP servers. The browser hook requests a normal Chrome exit so the browser can commit profile writes before Puppeteer forcibly stops it. The hook skips signaling if it cannot identify a unique Chrome server for the session. On Windows Claude Code closes the server's stdin and the server closes Chrome over CDP. The tester's `--tabs-only` mode only cleans up tab records.
 
@@ -192,7 +192,7 @@ Claude Code runs the agent's `Stop` hook as `SubagentStop` before stopping its M
 | Event | Handler matcher | Handler source | Purpose |
 |---|---|---|---|
 | `PostToolUse` | `Agent\|Task\|EnterWorktree` | `src/hooks/session-worktrees.ts` | Tracks worktrees created by the session for cleanup. |
-| `PostToolUse` | `Write\|Edit` | `src/hooks/post-edit.ts` | Formats edited files with Biome. |
+| `PostToolUse` | `Write\|Edit` | `src/scripts/post-edit.ts` | Formats edited files with Biome. |
 | `PostToolUse` | `Bash\|Agent` | `src/hooks/tool-cadence.ts` | Reminds the agent to review queued subagent results. |
 | `PostToolUse` | `Write\|Edit` | `src/hooks/promote-memory.ts` | Suggests sharing team-relevant project or feedback memory. |
 | `PostToolUse` | `Agent` | `src/hooks/escalate-acted.ts` | Records when an agent acts on a model-escalation suggestion. |
@@ -277,7 +277,7 @@ A `WorktreeCreate` command replaces native creation. The hook honors `worktree.b
 
 ## Adding New Hooks
 
-Use `src/lib/hook-runtime.ts` to read stdin, emit context, and keep hook state. For a synchronous handler on `UserPromptSubmit`, `PreToolUse`, or `PostToolUse`, export `main(io: HookIO)`, add its metadata and loader to the dispatcher, and check that the entry's matcher and timeout cover it. For an async or filtered command, add an entry to `config/40-hooks.json`. Quote the installed script path. Use exit 2 to block a PreToolUse call and `io.ask` in a dispatched handler to request user approval.
+Use `src/lib/hook-runtime.ts` to read stdin, emit context, and keep hook state. For a synchronous handler on `UserPromptSubmit`, `PreToolUse`, or `PostToolUse`, export `main(io: HookIO)`, add its metadata and loader to the dispatcher, and check that the entry's matcher and timeout cover it. For an async or filtered command, add an entry to `config/40-hooks.json`. Quote the installed script path. A dispatched handler blocks with `io.block(reason)` and asks for approval with `io.ask(reason)`; calling `process.exit` would end the shared dispatcher before it answers. Only a standalone command uses exit 2 to block a PreToolUse call.
 
 Run the hook with a representative JSON payload on stdin, then trigger it in Claude Code to check the actual result. Run `bun run docs:hooks` to update the tables.
 

@@ -1,7 +1,7 @@
 // Builds the hook wiring tables in docs/hooks-reference.md. Matching AUTOGEN
 // markers keep regeneration from overwriting the prose between tables.
 
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { readFile, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { type DispatchEvent, HANDLER_META, type HandlerMeta } from "../hooks/dispatch-handlers.ts";
@@ -95,7 +95,11 @@ function handlerRows(entries: readonly CommandRow[]): HandlerRow[] {
       event,
       matcher: handler.matcher ?? null,
       id: handler.name,
-      source: `src/hooks/${handler.name}.ts`,
+      // The dispatcher loads most handlers from src/hooks and a few from src/scripts.
+      source:
+        [`src/hooks/${handler.name}.ts`, `src/scripts/${handler.name}.ts`].find((path) =>
+          existsSync(resolve(import.meta.dir, "../..", path)),
+        ) ?? "",
     })),
   );
 }
