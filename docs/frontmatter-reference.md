@@ -84,16 +84,17 @@ color: purple
 
 | Agent | Model | Memory | Tools | Color |
 |-------|-------|--------|-------|-------|
-| `explore` | sonnet | project | Read, Grep, Glob, Bash, WebFetch | purple |
+| `explore` | claude-sonnet-5-5 | project | Read, Grep, Glob, Bash, WebFetch | purple |
 | `implementer` | claude-sonnet-5-5 | -- | Read, Write, Edit, Bash, Grep, Glob | green |
+| `linear` | claude-sonnet-5-5 | -- | Inherited tools except Edit, Write, NotebookEdit, and Agent | blue |
 | `maestro` | claude-opus-5-5 | -- | Read, Write, Edit, Bash, Grep, Glob, Agent, SendMessage | red |
-| `reviewer` | sonnet | project | Read, Grep, Glob, Bash, 3 read-only `linear-darkroom` tools | yellow |
+| `reviewer` | claude-sonnet-5-5 | project | Read, Grep, Glob, Bash, 3 read-only `linear-darkroom` tools | yellow |
 | `planner` | claude-fable-5-2 | project | Read, Grep, Glob | blue |
 | `tester` | inherit | -- | Read, Write, Edit, Bash, Grep, Glob, 2 tldr tools, 6 chrome-devtools tools, 18 browsee tools | cyan |
 | `browser` | inherit | -- | Read, Write, 13 chrome-devtools tools, 18 browsee tools | magenta |
 | `deslopper` | inherit | -- | Read, Edit, Grep, Glob, Bash, Agent, AskUserQuestion, SendMessage | cyan |
 | `security-reviewer` | claude-opus-5-5 | -- | Read, Grep, Glob, Bash | red |
-| `codex-verifier` | sonnet | -- | Bash, Read | cyan |
+| `codex-verifier` | claude-sonnet-5-5 | -- | Bash, Read | cyan |
 | `claude-verifier` (Codex-only, `codex/agents/`) | sonnet | -- | Bash, Read | cyan |
 
 ---

@@ -24,7 +24,7 @@ This section supersedes Claude-only mechanics in the portable `AGENTS.md` when t
   | full feature spanning 3+ agents | `maestro` |
 
 - Start independent delegations together and keep working while they run; wait only when the next step depends on their result. Resume an existing agent with `send_message` or `followup_task` instead of spawning a replacement; a respawn repurchases its whole context. Respawn only for a deliberately cold second opinion.
-- Give every implementer the full briefing contract from the portable `AGENTS.md`: the user's ask verbatim, exact paths and line ranges, the concrete change, verification commands with expected output, off-limits scope, and stop conditions. Thin prompts must be refused.
+- Follow the Briefing Gate in `agents/implementer.md` when briefing an implementer. Include the user's ask verbatim, exact paths and line ranges, the concrete change, verification commands with expected output, off-limits scope, and stop conditions. Thin prompts must be refused.
 - Never spawn `codex-verifier` and never call the Claude-to-Codex bridge from standalone Codex. For an independent review from another model family, spawn `claude-verifier` (read-only, calls Claude Opus 5.5 through `claude-run.ts`; needs network, so when the sandbox has network disabled, report the blocker and the `network_access` fix the script names). For a same-family second opinion, spawn a fresh `reviewer`; for adversarial verification, use separate issue-finder, disprover, and judge agents.
 - Native agents carry no `model` and run on the session's model. Delegate long execution to execution roles (`implementer`, `tester`) and keep decisions in the session.
 - Writers share the working tree unless the live host explicitly offers
