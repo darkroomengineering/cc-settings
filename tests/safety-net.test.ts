@@ -558,6 +558,10 @@ describe("TS safety-net — Git argument spellings", () => {
     [`A='alias.x=stash clear'; git -c "$A" x`, "git stash clear"],
     [`A=clear; git -c alias.x=stash x "$A"`, "git stash clear"],
     ["git -c $'alias.x=stash\\nclear' x", "git stash clear"],
+    ["git -c $'alias.x=stash\\rclear' x", "git stash clear"],
+    ["F=' --worktree'; git restore --staged path$F", "git restore --worktree path"],
+    ["export A='stash clear'; git -c alias.x=status --config-env=alias.x=A x", "git stash clear"],
+    ["A='stash clear' git --config-env alias.x=A x", "git stash clear"],
     ["F='story --worktree'; git restore --staged $F", "git restore --worktree story"],
     [
       `F='story file'; W=' --worktree'; git restore --staged "$F"$W`,
@@ -598,6 +602,16 @@ describe("TS safety-net — Git argument spellings", () => {
   }
 
   for (const cmd of [
+    `git \${S:-status}`,
+    "git $OSS_310_VERB",
+    "readonly S=stash; unset S; git $S clear",
+    "git reset $OSS_310_FLAG",
+    'git stash cl"$OSS_310_VERB"',
+    "git restore --staged path$OSS_310_SUFFIX",
+    "git restore --staged --source $OSS_310_SOURCE file",
+    "F=' one two'; git restore --staged path$F",
+    "git -c alias.x=status --config-env alias.x=OSS_310_ALIAS x",
+    "git --config-env=alias.x=OSS_310_ALIAS x",
     "S=stash; true || declare S=status; git $S clear",
     "S=stash; false && declare S=status; git $S clear",
     "S=stash; if false; then declare S=status; fi; git $S clear",
@@ -616,11 +630,22 @@ describe("TS safety-net — Git argument spellings", () => {
     test(`asks for unread Git arguments: ${cmd}`, () => expectAsk(cmd));
   }
 
+  for (const parameter of ["$1", "${9}", "$@", "$*", "$#"]) {
+    test(`asks for an unbound Git shell alias parameter ${parameter}`, () =>
+      expectAsk(`git -c 'alias.x=!printf %s "${parameter}"' x status`));
+  }
+
   for (const cmd of [
     `F='story --worktree'; git restore --staged "$F"`,
     `F='story --worktree'; git restore --staged path/"$F"`,
     `S='stash clear'; git "$S"`,
-    `git \${S:-status}`,
+    `S=; git \${S:-status}`,
+    `unset S; git \${S:-status}`,
+    `S=stash; unset -v -- S; git \${S:-status} clear`,
+    "unset F; git reset --mixed $F",
+    "git restore --staged -- path$OSS_310_SUFFIX",
+    `git restore --staged path"$OSS_310_SUFFIX"`,
+    "git --config-env=alias.x=OSS_310_ALIAS -c alias.x=status x",
     "git -c alias.x=status x",
     "git -c alias.status='stash clear' status",
     "git reset --mixed",
@@ -3128,6 +3153,8 @@ describe("TS safety-net — updates of main or master", () => {
       "$GIT push origin main",
       // The remote decides whether the push is local; an unreadable one is not.
       "git push $REMOTE fix/x",
+      "git push --dry-run origin $B",
+      "git push origin --delete $B",
       // A git subcommand the hook cannot read may have changed the push config.
       "git $X status; git push origin fix/x",
     ]) {
@@ -3141,8 +3168,8 @@ describe("TS safety-net — updates of main or master", () => {
       "git push -u origin $(git branch --show-current)",
       'git push -u origin "$(git rev-parse --abbrev-ref HEAD)"',
       "git push origin `git symbolic-ref --short HEAD`",
-      "git push --dry-run origin $B",
-      "git push origin --delete $B",
+      "B=fix/x; git push --dry-run origin $B",
+      "B=fix/x; git push origin --delete $B",
       "docker push $IMAGE",
       "B=main; echo $B",
     ]) {
@@ -3893,19 +3920,25 @@ describe("TS safety-net — updates of main or master", () => {
       "git $P origin main",
       "git $(echo push) origin main",
       "git $(cat verb.txt) origin HEAD:master",
-    ]) {
-      test(`ask: ${cmd}`, () => expectAsk(cmd, feature));
-    }
-    // A subcommand the hook cannot read may be a bare push of the current branch.
-    for (const cmd of ["git $SUB", "git $SUB origin HEAD", "git $(echo status)"]) {
-      test(`ask from a main checkout: ${cmd}`, () => expectAsk(cmd, onMain));
-    }
-    for (const cmd of [
       "git $SUB",
       "git $SUB --oneline -5",
       "git $SUB -n 5",
       "git $SUB origin fix/x",
       "git $SUB origin HEAD",
+    ]) {
+      test(`ask: ${cmd}`, () => expectAsk(cmd, feature));
+    }
+    // A subcommand the hook cannot read may be a bare push of the current branch.
+    for (const cmd of [
+      "git $SUB",
+      "git $SUB origin HEAD",
+      "git $(echo status)",
+      "git $SUB origin fix/x",
+      "git $SUB -n 5 fix/x",
+    ]) {
+      test(`ask from a main checkout: ${cmd}`, () => expectAsk(cmd, onMain));
+    }
+    for (const cmd of [
       "git $(echo status)",
       "git $(echo log) -n 5",
       "SUB=log; git $SUB -n 5",
@@ -3914,13 +3947,7 @@ describe("TS safety-net — updates of main or master", () => {
     ]) {
       test(`allow: ${cmd}`, () => expectAllow(cmd, feature));
     }
-    for (const cmd of [
-      "SUB=status; git $SUB",
-      "SUB=log; git $SUB -n 5",
-      "git $SUB origin fix/x",
-      "git $SUB -n 5 fix/x",
-      "$G status",
-    ]) {
+    for (const cmd of ["SUB=status; git $SUB", "SUB=log; git $SUB -n 5", "$G status"]) {
       test(`allow from a main checkout: ${cmd}`, () => expectAllow(cmd, onMain));
     }
   });
