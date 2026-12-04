@@ -60,7 +60,8 @@ const ROOT_DOCS = new Set([
 ]);
 // A code span never crosses a blank line, and a backtick after an odd run of
 // backslashes is escaped text, not a span opener.
-const INLINE_CODE = /(?<!`)(?<!(?:^|[^\\])(?:\\\\)*\\)(`+)(?!`)((?:(?!\n[ \t]*\n)[\s\S])*?)(?<!`)\1(?!`)/g;
+const INLINE_CODE =
+  /(?<!`)(?<!(?:^|[^\\])(?:\\\\)*\\)(`+)(?!`)((?:(?!\n[ \t]*\n)[\s\S])*?)(?<!`)\1(?!`)/g;
 const REPO_PATH = /^([\w.-]+(?:\/[\w.-]+)*\/?)(?::(\d+)(?:-(\d+))?)?$/;
 const PLACEHOLDER_SEGMENT = /^[A-Z][A-Z0-9_-]*$/;
 
