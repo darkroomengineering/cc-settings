@@ -1067,13 +1067,15 @@ function decodeAnsiC(body: string): string {
 
 /** Splits a simple command into words: quotes removed, redirection operators
  *  separated and prefixed with OP. `quoted`, when given, gets one entry per
- *  word: whether a quote or a backslash was in it. */
-export function shellWords(stage: string, quoted?: boolean[]): string[] {
+ *  word: whether a quote or a backslash was in it. `expanded` records whether
+ *  the word contains a shell expansion beginning with a dollar sign. */
+export function shellWords(stage: string, quoted?: boolean[], expanded?: boolean[]): string[] {
   const text = joinContinuations(stage);
   const words: string[] = [];
   let cur = "";
   let active = false; // a word is in progress (an empty quoted word counts)
   let quoting = false;
+  let expansion = false;
   // Where in `cur` a `$` the shell expands sits, and whether a quote or a
   // backslash has come since the last character. The quotes are removed, so
   // a name they ended (`$S'ash'`, `"$S"ash`) is braced to keep it apart from
@@ -1082,13 +1084,16 @@ export function shellWords(stage: string, quoted?: boolean[]): string[] {
   let cut = false;
   let braces = 0; // open `${`: a `#` inside is text, not a comment
   const lastBrace = text.lastIndexOf("}");
-  const add = (s: string, expands = false): void => {
+  const add = (s: string, expands = false, next = ""): void => {
     if (cut && /^\w/.test(s)) {
       const name = /\$([A-Za-z_]\w*)$/.exec(cur);
       if (name && name.index === live) cur = `${cur.slice(0, live)}\${${name[1]}}`;
     }
     if (s) cut = false;
-    if (expands) live = cur.length;
+    if (expands) {
+      live = cur.length;
+      if (expanded && /[\w{([*@$?!#-]/.test(next)) expansion = true;
+    }
     cur += s;
     active = true;
   };
@@ -1096,10 +1101,12 @@ export function shellWords(stage: string, quoted?: boolean[]): string[] {
     if (active) {
       words.push(cur);
       quoted?.push(quoting);
+      expanded?.push(expansion);
     }
     cur = "";
     active = false;
     quoting = false;
+    expansion = false;
     live = -1;
     cut = false;
   };
@@ -1137,7 +1144,7 @@ export function shellWords(stage: string, quoted?: boolean[]): string[] {
       while (i < text.length && text[i] !== '"') {
         const escaped = text[i] === "\\" && /["\\$`]/.test(text[i + 1] ?? "");
         if (escaped) i++;
-        add(text[i] ?? "", !escaped && text[i] === "$");
+        add(text[i] ?? "", !escaped && text[i] === "$", text[i + 1]);
         i++;
       }
       cut = true;
@@ -1145,19 +1152,18 @@ export function shellWords(stage: string, quoted?: boolean[]): string[] {
       // A leading fd (`2>`) or `&` (`&>`) belongs to the operator.
       const prefix = /^(?:\d+|&)$/.test(cur) ? cur : "";
       if (prefix) {
-        cur = "";
         active = false;
-      } else {
-        push();
       }
+      push();
       const op = text.slice(i).match(/^(?:<<<|<<-|<<|<>|<&|<|>>|>&|>\||>)/)?.[0] ?? ch;
       words.push(`${OP}${prefix}${op}`);
       quoted?.push(false);
+      expanded?.push(false);
       i += op.length - 1;
     } else {
       if (ch === "{" && opensExpansion(text, i)) braces++;
       else if (ch === "}" && braces > 0) braces--;
-      add(ch, ch === "$");
+      add(ch, ch === "$", text[i + 1]);
     }
   }
   push();
@@ -1170,8 +1176,12 @@ export interface ParsedShellCommand {
   /** Basename of the command word; "" when the stage is only assignments. */
   word: string;
   args: string[];
+  /** Whether each argument contains a shell expansion beginning with a dollar sign. */
+  expandedArgs: boolean[];
   /** Operands of input redirections (`< file`). */
   reads: string[];
+  /** File operands of output redirections (`> file`, `>> file`, etc.). */
+  writes: string[];
   /** Delimiter words of heredocs (`<<WORD`) attached to this command. */
   heredocWords: string[];
   /** Operands of here-strings (`<<< text`). */
@@ -1382,16 +1392,20 @@ function commandBasename(word: string): string {
 export function parseShellCommand(stage: string): ParsedShellCommand {
   const words: string[] = [];
   const reads: string[] = [];
+  const writes: string[] = [];
   const heredocWords: string[] = [];
   const hereStrings: string[] = [];
   const rawQuoted: boolean[] = [];
+  const rawExpanded: boolean[] = [];
   const quoted: boolean[] = [];
-  const raw = shellWords(stage, rawQuoted);
+  const expanded: boolean[] = [];
+  const raw = shellWords(stage, rawQuoted, rawExpanded);
   for (let i = 0; i < raw.length; i++) {
     const w = raw[i] as string;
     if (!w.startsWith(OP)) {
       words.push(w);
       quoted.push(rawQuoted[i] ?? false);
+      expanded.push(rawExpanded[i] ?? false);
       continue;
     }
     const op = w.slice(1).replace(/^(?:\d+|&)/, "");
@@ -1406,8 +1420,17 @@ export function parseShellCommand(stage: string): ParsedShellCommand {
     } else if (op === "<<<") {
       i++;
       if (plain !== undefined) hereStrings.push(plain);
-    } else if (op !== "<>") {
-      i++; // output redirection: not an argument
+    } else {
+      if (op !== "<>") i++; // output redirection: not an argument
+      if (
+        plain !== undefined &&
+        (op === ">" ||
+          op === ">>" ||
+          op === ">|" ||
+          op === "<>" ||
+          (w === `${OP}>&` && !/^(?:\d+-?|-)$/.test(plain)))
+      )
+        writes.push(plain);
     }
   }
 
@@ -1480,6 +1503,11 @@ export function parseShellCommand(stage: string): ParsedShellCommand {
         if ((kind === "S" || kind === "split-string") && value !== undefined) {
           const parts = shellWords(value.replaceAll("\\_", " ")).filter((w) => !w.startsWith(OP));
           words.splice(i, separate ? 2 : 1, ...parts);
+          expanded.splice(
+            i,
+            separate ? 2 : 1,
+            ...parts.map(() => expanded[i] || (separate && expanded[i + 1]) || false),
+          );
           resplit = true;
           continue;
         }
@@ -1502,13 +1530,18 @@ export function parseShellCommand(stage: string): ParsedShellCommand {
     }
     if (wrapper === "watch" && !direct && i < words.length) script = words.slice(i).join(" ");
     // The command string runs as a script of its own, the way `sh -c` runs one.
-    if (script !== undefined) words.splice(i, words.length - i, "sh", "-c", script);
+    if (script !== undefined) {
+      words.splice(i, words.length - i, "sh", "-c", script);
+      expanded.splice(i, expanded.length - i, false, false, false);
+    }
   }
   return {
     env,
     word: i < words.length ? commandBasename(words[i] as string) : "",
     args: words.slice(i + 1),
+    expandedArgs: expanded.slice(i + 1, words.length),
     reads,
+    writes,
     heredocWords,
     hereStrings,
     viaXargs,

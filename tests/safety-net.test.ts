@@ -628,6 +628,7 @@ describe("TS safety-net — push to main or master asks the user", () => {
     "git push --all origin",
     "git push --mirror origin",
     "git status && git push origin main",
+    "echo /dev/fd/<->| git push origin main",
     `${GH_LOGIN_PUSH} main`,
   ]) {
     test(`ask: ${cmd}`, () => expectAsk(cmd, repoOn("fix/x")));
@@ -911,6 +912,7 @@ describe("TS safety-net — process kills by search → BLOCK", () => {
     "kill -9 `lsof -t -i:3000`",
     "kill $(lsof -ti :3000 | head -1)",
     'pkill -f "next start"',
+    "echo /dev/fd/<->| pkill -f node",
     "pkill -n node",
     "/usr/bin/pkill node",
     'killall "Google Chrome"',
@@ -1167,6 +1169,7 @@ describe("TS safety-net — reader file operands remain protected", () => {
     ["awk program that runs a reader", "awk 'BEGIN{system(\"cat .env\")}'"],
     ["awk program that reads a file", "awk 'BEGIN{while((getline l < \".env\")>0) print l}'"],
     ["flat scan across pipeline", "printf '%s' .env | cat"],
+    ["secret reader after a zsh numeric glob", "echo /dev/fd/<->| cat ~/.ssh/id_ed25519"],
     ["commit message mentioning reader", 'git commit -m "cat .env"'],
     ["echo mentioning reader", 'echo "do not cat .env"'],
     ["same exempt filter and real file", "jq '.env' x; cat .env"],
