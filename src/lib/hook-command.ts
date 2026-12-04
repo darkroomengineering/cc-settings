@@ -749,8 +749,9 @@ function run(text: string, shared: Shared, startScope: number, heredocBody = fal
     const groups: Array<{ from: number; feed: SegmentRange | null }> = [];
     let closed: SegmentRange | null = null;
     let pending: SegmentRange | null = null;
+    let continuesSubshell = false;
     const feedHere = (): SegmentRange | null => pending ?? groups.at(-1)?.feed ?? null;
-    const flush = (joiner: ShellSegment["joiner"] = null): void => {
+    const flush = (joiner: ShellSegment["joiner"] = null, continues = false): void => {
       const clean = cur.replace(/^[ \t]+|[ \t]+$/g, "");
       let piped: SegmentRange | null = null;
       if (clean && (!arrayBody || depth > 0)) {
@@ -770,7 +771,12 @@ function run(text: string, shared: Shared, startScope: number, heredocBody = fal
         piped ??= closed ?? feed;
       } else if (joiner !== null && !arrayBody) {
         const previous = shared.segments.at(-1);
-        if (previous && previous.joiner === null) previous.joiner = joiner;
+        if (
+          previous &&
+          (previous.joiner === null || (continues && closed && closed.from < closed.to))
+        ) {
+          previous.joiner = joiner;
+        }
         piped = closed;
       }
       if (clean || joiner !== null) {
@@ -781,7 +787,16 @@ function run(text: string, shared: Shared, startScope: number, heredocBody = fal
       cur = "";
       subs = [];
       arrays = undefined;
+      continuesSubshell = continues;
       if (joiner !== null) expr = 0;
+    };
+    const linebreak = /(?:[ \t]|\\\r?\n)*(?:#[^\n]*)?\r?\n/y;
+    const flushListOperator = (joiner: "|" | "&&" | "||", end: number, pipeAndEnd = end): void => {
+      linebreak.lastIndex = pipeAndEnd;
+      // An empty newline flush would clear the feed from the closed subshell.
+      const continues = closed !== null && linebreak.test(cmd);
+      flush(joiner, continues);
+      i = continues ? pipeAndEnd : end;
     };
 
     while (i < n) {
@@ -867,7 +882,8 @@ function run(text: string, shared: Shared, startScope: number, heredocBody = fal
           i = second + 1;
         }
       } else if (ch === "\n" || (ch === "\r" && cmd[i + 1] === "\n")) {
-        flush("\n");
+        if (continuesSubshell && !/[^ \t]/.test(cur)) cur = "";
+        else flush("\n");
         i += ch === "\r" ? 2 : 1;
         if (heredocs.length > 0) readHeredocBodies(heredocs.splice(0));
       } else if ((ch === ";" || ch === "&" || ch === "|") && inWordBraces()) {
@@ -880,8 +896,7 @@ function run(text: string, shared: Shared, startScope: number, heredocBody = fal
       } else if (ch === "&") {
         // `&&` and a lone `&` separate commands; `>&`, `<&`, `&>` do not.
         if (cmd[next] === "&") {
-          flush("&&");
-          i = next + 1;
+          flushListOperator("&&", next + 1);
         } else if (prev === ">" || prev === "<" || cmd[next] === ">") {
           cur += ch;
           i++;
@@ -890,11 +905,9 @@ function run(text: string, shared: Shared, startScope: number, heredocBody = fal
           i++;
         }
       } else if (ch === "|" && cmd[next] === "|") {
-        flush("||");
-        i = next + 1;
+        flushListOperator("||", next + 1);
       } else if (ch === "|" && prev !== ">") {
-        flush("|");
-        i++;
+        flushListOperator("|", i + 1, cmd[next] === "&" ? next + 1 : i + 1);
       } else if (ch === "(") {
         const name = prev === "=" ? shared.arrayAssignment?.(cur) : undefined;
         if (name !== undefined) {

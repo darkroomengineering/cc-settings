@@ -10,7 +10,7 @@ import {
   ghBodyCommands,
   main,
 } from "../src/hooks/visual-proof.ts";
-import { shellWords } from "../src/lib/hook-command.ts";
+import { scanShell, shellWords } from "../src/lib/hook-command.ts";
 import { captureIO, HookBlocked } from "../src/lib/hook-runtime.ts";
 
 let root: string;
@@ -293,6 +293,22 @@ describe("GitHub bodies", () => {
     expect(await run(`echo x | { { cd brace-docs; }; (${gh}); }`, notARepo)).toContain('"Delve"');
     expect(await run(`{ cd brace-docs; }; ${gh}`, notARepo)).toContain('"Delve"');
   });
+
+  test.each([
+    ["|", "\n", "|", "body.md"],
+    ["|&", " # continue\n\n", "|", "body.md"],
+    ["&&", "\n", "&&", "sub/body.md"],
+    ["||", "\n\r\n", "||", "sub/body.md"],
+  ] as const)(
+    "continues a subshell list after %s and a newline",
+    (operator, linebreak, joiner, file) => {
+      const command = `(echo x; ) ${operator}${linebreak}{ cd sub; cat body.md; }; gh pr create -F body.md`;
+      expect(scanShell(command).segments[0]?.joiner).toBe(joiner);
+      expect(ghBodyCommands(command, notARepo).map((entry) => entry.bodyFilePath)).toEqual([
+        join(notARepo, file),
+      ]);
+    },
+  );
 
   test("tracks copies and moves into directories created in the same call", async () => {
     await writeFile(join(notARepo, "draft.md"), "Clean.");
