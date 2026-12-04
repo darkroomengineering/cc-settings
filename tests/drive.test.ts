@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, test } from "bun:test";
+import { afterEach, beforeEach, expect, mock, test } from "bun:test";
 import { createHash } from "node:crypto";
 import {
   existsSync,
@@ -86,6 +86,194 @@ function androidFixture(): string {
   file("android/gradlew", "");
   return file("android/mobile/camera/src/main/Record.kt", "class Record");
 }
+
+function fakeChild(chunks: string[], exit?: number) {
+  const status = Promise.withResolvers<number>();
+  let closeOutput = () => {};
+  const stdout = new ReadableStream<Uint8Array>({
+    start(controller) {
+      for (const chunk of chunks) controller.enqueue(new TextEncoder().encode(chunk));
+      if (exit !== undefined) {
+        controller.close();
+        status.resolve(exit);
+      } else {
+        closeOutput = () => controller.close();
+      }
+    },
+    cancel() {
+      closeOutput = () => {};
+      status.resolve(137);
+    },
+  });
+  return {
+    stdout,
+    stderr: new ReadableStream<Uint8Array>({ start: (controller) => controller.close() }),
+    exited: status.promise,
+    kill: mock((signal: string) => {
+      expect(signal).toBe("SIGKILL");
+      closeOutput();
+      status.resolve(137);
+    }),
+  };
+}
+
+function iosWaitFixture() {
+  iosFixture();
+  cli(["init"]);
+  cli(["device", "ios", udid]);
+}
+
+test("wait delegates a selector and the default timeout to the selected iOS simulator", async () => {
+  iosWaitFixture();
+  const selector = 'text="Turn off date stamp"';
+  const spawn = mock((args: string[], dir: string) => {
+    expect(dir).toBe(cwd);
+    expect(args.slice(0, 3)).toEqual(["agent-device", "wait", selector]);
+    expect(Number(args[3])).toBeGreaterThan(29_000);
+    expect(Number(args[3])).toBeLessThanOrEqual(30_000);
+    expect(args.slice(4)).toEqual(["--platform", "ios", "--udid", udid, "--json"]);
+    return fakeChild([], 0);
+  });
+  await drive(["wait", selector], { cwd, home, spawn });
+  expect(spawn).toHaveBeenCalledTimes(1);
+});
+
+test("wait kills an unresponsive agent-device process at the deadline", async () => {
+  iosWaitFixture();
+  const child = fakeChild([]);
+  const spawn = mock(() => child);
+  await expect(
+    drive(["wait", 'id="ready"', "--timeout", "25ms"], { cwd, home, spawn }),
+  ).rejects.toThrow('timed out after 25ms waiting for id="ready"');
+  expect(spawn).toHaveBeenCalledTimes(1);
+  expect(child.kill).toHaveBeenCalledTimes(1);
+});
+
+test("wait reports the Drive timeout when agent-device returns a selector timeout first", async () => {
+  iosWaitFixture();
+  const output = JSON.stringify({
+    success: false,
+    error: { message: "selector absent", details: { reason: "wait_target_absent" } },
+  });
+  await expect(
+    drive(["wait", 'id="ready"', "--timeout", "2s"], {
+      cwd,
+      home,
+      spawn: () => fakeChild([output], 1),
+    }),
+  ).rejects.toThrow('timed out after 2s waiting for id="ready"');
+});
+
+test("wait gone delegates strict absence to the selected Android AVD's serial", async () => {
+  iosFixture();
+  androidFixture();
+  cli(["init"]);
+  cli(["device", "android", "Pixel_Test"]);
+  const selector = 'id="recording-indicator"';
+  const spawn = mock((args: string[]) => {
+    expect(args.slice(0, 4)).toEqual(["agent-device", "wait", "absent", selector]);
+    expect(Number(args[4])).toBeGreaterThan(1000);
+    expect(Number(args[4])).toBeLessThanOrEqual(2000);
+    expect(args.slice(5)).toEqual(["--platform", "android", "--serial", "emulator-5554", "--json"]);
+    return fakeChild([], 0);
+  });
+  await drive(["wait", "gone", selector, "--platform", "android", "--timeout", "2"], {
+    cwd,
+    home,
+    spawn,
+    run: ([, ...args]) => {
+      if (args[0] === "devices") return "emulator-5554\tdevice";
+      expect(args).toEqual(["-s", "emulator-5554", "emu", "avd", "name"]);
+      return "Pixel_Test\nOK";
+    },
+  });
+  expect(spawn).toHaveBeenCalledTimes(1);
+});
+
+test("wait log matches a complete iOS log line across chunks and kills the stream", async () => {
+  iosWaitFixture();
+  const child = fakeChild(["noise\ncapture ", "42 finished\nmore noise\n"]);
+  const print = mock(() => {});
+  await drive(["wait", "log", "capture \\d+ finished"], {
+    cwd,
+    home,
+    print,
+    spawn: (argv) => {
+      expect(argv).toEqual([
+        "xcrun",
+        "simctl",
+        "spawn",
+        udid,
+        "log",
+        "stream",
+        "--level",
+        "info",
+        "--style",
+        "compact",
+        "--predicate",
+        'subsystem == "dev.test.capture"',
+      ]);
+      return child;
+    },
+  });
+  expect(print).toHaveBeenCalledWith("capture 42 finished");
+  expect(child.kill).toHaveBeenCalledTimes(1);
+});
+
+test("wait log starts at the Android emulator clock and kills all PID streams on timeout", async () => {
+  androidFixture();
+  cli(["init"]);
+  cli(["device", "android", "emulator-5554"]);
+  const children = [fakeChild(["unrelated\n"]), fakeChild([])];
+  const start = "1780000000.123456789";
+  const spawn = mock((argv: string[]) => {
+    const pid = argv[7];
+    const child = children[Number(pid) - 42];
+    if (pid === undefined || !child) throw new Error(`unexpected PID: ${pid}`);
+    expect(argv.slice(1)).toEqual([
+      "-s",
+      "emulator-5554",
+      "logcat",
+      "-T",
+      start,
+      "--pid",
+      pid,
+      "-v",
+      "epoch",
+    ]);
+    return child;
+  });
+  await expect(
+    drive(["wait", "log", "ready", "--timeout", "50ms"], {
+      cwd,
+      home,
+      spawn,
+      run: ([, ...args], dir, timeout) => {
+        expect(dir).toBe(cwd);
+        expect(timeout).toBeGreaterThan(0);
+        expect(timeout).toBeLessThanOrEqual(50);
+        if (args[0] === "devices") return "emulator-5554\tdevice";
+        if (args.includes("date")) {
+          expect(args).toEqual(["-s", "emulator-5554", "shell", "date", "+%s.%N"]);
+          return start;
+        }
+        expect(args).toEqual(["-s", "emulator-5554", "shell", "pidof", "dev.test.camera"]);
+        return "42 43";
+      },
+    }),
+  ).rejects.toThrow("timed out after 50ms waiting for log /ready/");
+  expect(spawn).toHaveBeenCalledTimes(2);
+  for (const child of children) expect(child.kill).toHaveBeenCalledTimes(1);
+});
+
+test("a backtracking log pattern cannot block the stream deadline", async () => {
+  iosWaitFixture();
+  const child = fakeChild([`${"a".repeat(10_000)}!\n`]);
+  await expect(
+    drive(["wait", "log", "^(a+)+$", "--timeout", "50ms"], { cwd, home, spawn: () => child }),
+  ).rejects.toThrow("timed out after 50ms waiting for log /^(a+)+$/");
+  expect(child.kill).toHaveBeenCalledTimes(1);
+});
 
 test("init detects XcodeGen, the Swift log subsystem, and the Gradle Kotlin app without writes in dry-run", () => {
   iosFixture();
