@@ -575,12 +575,12 @@ describe("TS safety-net — a git subcommand is read without its quotes", () => 
   }
   for (const cmd of [
     'git "log" --oneline',
-    'git commit -m "stash clear"',
+    'git commit -m "docs: explain stash clear"',
     'echo "git stash clear"',
     'git "status"',
     'git checkout -b "my branch"',
     'git stash push -m "clear"',
-    'git commit -m "--merge"',
+    'git commit -m "docs: explain merge options" -m "--merge"',
     'git -c "user.name=stash clear" status',
     'git -C "/tmp/x stash" status',
     'git checkout "main"',
@@ -1018,7 +1018,18 @@ describe("TS safety-net — process kills by PID → ALLOW", () => {
 describe("TS safety-net — edge cases → ALLOW", () => {
   test("empty", () => expectAllow(""));
   test("ls -la", () => expectAllow("ls -la"));
-  test("npm install", () => expectAllow("npm install"));
+});
+
+describe("TS safety-net — edge cases → BLOCK", () => {
+  test("npm install", async () => {
+    const { exitCode, stdout } = await runSafetyNet("npm install");
+    expect(exitCode).toBe(2);
+    expect(JSON.parse(stdout)).toMatchObject({
+      decision: "block",
+      reason:
+        "[Safety Net] Use bun install (or bun add <package> to add dependencies) instead of npm install",
+    });
+  });
 });
 
 describe("TS safety-net — issue #74 adversarial bypasses", () => {
@@ -1536,14 +1547,14 @@ describe("TS safety-net — dotenvx commands that keep secrets hidden → ALLOW"
     ["set", "dotenvx set API_KEY value"],
     ["encrypt", "dotenvx encrypt"],
     ["encrypt with -f", "dotenvx encrypt -f .env.production"],
-    ["npx run", "npx dotenvx run -- next dev"],
-    ["npx -y run", "npx -y dotenvx run -- next dev"],
+    ["bunx run", "bunx dotenvx run -- next dev"],
+    ["bunx --bun run", "bunx --bun dotenvx run -- next dev"],
     ["bunx set", "bunx dotenvx set API_KEY value"],
     ["bun x encrypt", "bun x dotenvx encrypt"],
     ["pnpm dlx run", "pnpm dlx dotenvx run -- node app.js"],
     ["run whose child names get", "dotenvx run -- git get"],
     ["version", "dotenvx --version"],
-    ["unrelated tool with get", "npx some-tool get API_KEY"],
+    ["unrelated tool with get", "bunx some-tool get API_KEY"],
     ["bun test", "bun test"],
     ["flags then run then a child", "dotenvx -ql info run -- node app.js"],
     ["log-level flag, run, child naming get", "dotenvx --log-level debug run -- git get"],
@@ -1559,7 +1570,7 @@ describe("TS safety-net — dotenvx commands that keep secrets hidden → ALLOW"
     ["run whose child script is named decrypt", "dotenvx run -- npm run decrypt"],
     ["enc alias", "dotenvx enc"],
     ["--log-level before run", "dotenvx --log-level debug run -- node app.js"],
-    ["npx -c running dotenvx run", "npx -c 'dotenvx run -- node app.js'"],
+    ["sh -c running dotenvx run", "sh -c 'dotenvx run -- node app.js'"],
     ["upper-case run", "DOTENVX run -- node app.js"],
   ] as const) {
     test(name, () => expectAllow(cmd));
@@ -1645,16 +1656,16 @@ describe("TS safety-net — git without hook skips → ALLOW", () => {
   for (const [name, cmd] of [
     ["push -n is a dry run", "git push -n origin feature"],
     ["push --dry-run", "git push --dry-run"],
-    ["plain commit", 'git commit -m "x"'],
-    ["commit -am", 'git commit -am "x"'],
-    ["commit message mentioning the flag", 'git commit -m "document --no-verify handling"'],
-    ["commit -m value starting with n", 'git commit -m "nothing"'],
+    ["plain commit", 'git commit -m "fix: x"'],
+    ["commit -am", 'git commit -am "fix: x"'],
+    ["commit message mentioning the flag", 'git commit -m "docs: document --no-verify handling"'],
+    ["commit -m value starting with n", 'git commit -m "fix: x" -m "nothing"'],
     ["commit --amend --no-edit", "git commit --amend --no-edit"],
     ["merge --no-edit", "git merge --no-edit feature"],
     ["merge -n is --no-stat", "git merge -n feature"],
-    ["HUSKY=1", 'HUSKY=1 git commit -m "x"'],
+    ["HUSKY=1", 'HUSKY=1 git commit -m "fix: x"'],
     ["HUSKY=0 on another command", "HUSKY=0 bun run build"],
-    ["unrelated -c", 'git -c user.name=x commit -m "y"'],
+    ["unrelated -c", 'git -c user.name=x commit -m "fix: y"'],
     ["plain push", "git push origin feature"],
     ["status", "git status"],
   ] as const) {
@@ -2110,8 +2121,8 @@ describe("TS safety-net — hook skips, more forms", () => {
     ["git config --get", "git config --get core.hooksPath"],
     ["git config --unset", "git config --unset core.hooksPath"],
     ["git config other key", "git config user.name x"],
-    ["HUSKY=1", `HUSKY=1 ${COMMIT} -m x`],
-    ["--no-verify as a message value", `${COMMIT} -m --no-verify`],
+    ["HUSKY=1", `HUSKY=1 ${COMMIT} -m "fix: x"`],
+    ["--no-verify as a message value", `${COMMIT} -m "docs: describe hooks" -m --no-verify`],
   ] as const) {
     test(`allow: ${name}`, () => expectAllow(cmd));
   }
@@ -2421,7 +2432,7 @@ describe("TS safety-net — comments", () => {
   }
   for (const [name, cmd] of [
     ["# inside double quotes", 'echo "a # not a comment" && ls'],
-    ["# in a commit message", 'git commit -m "fix #12"'],
+    ["# in a commit message", 'git commit -m "fix: handle #12"'],
     ["# inside a word", "echo a#b"],
     ["$# is not a comment", "echo $# args"],
   ] as const) {
@@ -4021,7 +4032,7 @@ describe("TS safety-net — updates of main or master", () => {
     for (const cmd of [
       "git l?g -n 5",
       "git pu?h origin fix/x",
-      "git c?mmit -m x",
+      'git c?mmit -m "fix: x"',
       "git st?sh list",
       "git [",
       // A command word the hook cannot read is not read as git with a glob subcommand.
@@ -4082,7 +4093,7 @@ describe("TS safety-net — updates of main or master", () => {
       test(`ask: ${cmd.slice(0, 60)}`, () => expectAsk(cmd, feature));
     }
     for (const cmd of [
-      'git commit -m "fix (a|b)"',
+      'git commit -m "fix: handle (a|b)"',
       'git commit -m "fix(safety-net): x (OSS-295)"',
       'git log --grep="(a|b)"',
       "git log --oneline -5",
@@ -4865,7 +4876,7 @@ describe("TS safety-net — updates of main or master", () => {
       `${HEREDOC}git status # '`,
       "$TOOL; git push origin fix/x",
       `true ${"git status ".repeat(8)}`,
-      "env -vu FOO git commit -m x",
+      'env -vu FOO git commit -m "fix: x"',
     ]) {
       test(`allow: ${JSON.stringify(cmd.slice(0, 90))}`, () => expectAllow(cmd, feature));
     }

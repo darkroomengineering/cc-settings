@@ -2,7 +2,8 @@
 // No network, no real cache I/O.
 
 import { describe, expect, test } from "bun:test";
-import { isStale, KnowledgeIndexSchema, parseIndexMarkdown } from "../src/lib/knowledge-index.ts";
+import { isStale, parseIndexMarkdown } from "../src/lib/knowledge-index.ts";
+import { KnowledgeIndexSchema } from "../src/schemas/knowledge-index.ts";
 
 // ── parseIndexMarkdown ──────────────────────────────────────────────────────────
 

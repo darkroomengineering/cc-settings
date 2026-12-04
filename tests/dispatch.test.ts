@@ -379,7 +379,13 @@ describe("runHandlers: matcher filtering", () => {
 describe("the handler table agrees with config/40-hooks.json", () => {
   interface Group {
     matcher?: string;
-    hooks: { command: string; timeout?: number; async?: boolean; onFailure?: string }[];
+    hooks: {
+      command: string;
+      if?: string;
+      timeout?: number;
+      async?: boolean;
+      onFailure?: string;
+    }[];
   }
 
   async function dispatchGroups(): Promise<Map<string, Group[]>> {
@@ -446,6 +452,14 @@ describe("the handler table agrees with config/40-hooks.json", () => {
             : [];
       expect([tool, failures]).toEqual([tool, expected]);
     }
+  });
+
+  test("only the PostToolUse Bash dispatcher entry has the git filter", async () => {
+    const groups = (await dispatchGroups()).get("PostToolUse") ?? [];
+    expect(groups.map((group) => [group.matcher, group.hooks[0]?.if])).toEqual([
+      ["Write|Edit|Agent|Task|EnterWorktree", undefined],
+      ["Bash", "Bash(git *)"],
+    ]);
   });
 
   test("safety-net is the one fail-closed handler, and runs first", () => {

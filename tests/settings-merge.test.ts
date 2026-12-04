@@ -2,11 +2,12 @@
 // Each test constructs minimal settings blobs, calls the strategy directly,
 // and asserts on the result — no file I/O needed.
 
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { composeSettings } from "../src/lib/compose-settings.ts";
+import * as prompts from "../src/lib/prompts.ts";
 import type { MergeAccounting, MergeOptions, StrategyContext } from "../src/lib/settings-merge.ts";
 import {
   autoModeStrategy,
@@ -1560,6 +1561,77 @@ describe("mergeSettings — new PreToolUse dispatcher entry", () => {
       expect(pre.length).toBe(teamPre.length);
       expect(accounting?.hooksPruned).toBe(0);
       expect(accounting?.hooksSuperseded).toBe(0);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("mergeSettings — filtered PostToolUse dispatcher", () => {
+  test.each([false, true])("handles the old dispatcher when adoption is %s", async (adopt) => {
+    const hook = {
+      type: "command",
+      command: 'bun "$HOME/.claude/src/hooks/dispatch.ts" PostToolUse',
+    };
+    const old = { matcher: "Write|Edit|Bash|Agent|Task|EnterWorktree", hooks: [hook] };
+    const split = [
+      { matcher: "Write|Edit|Agent|Task|EnterWorktree", hooks: [hook] },
+      { matcher: "Bash", hooks: [{ ...hook, if: "Bash(git *)" }] },
+    ];
+    const shared = { matcher: "Read", hooks: [{ ...hook, command: "echo shared" }] };
+    const ctx = makeCtx({ interactive: true });
+    const prompt = spyOn(prompts, "promptYn").mockResolvedValue(adopt);
+    try {
+      const result = await hooksStrategy(
+        "hooks",
+        { PostToolUse: [shared, ...split] },
+        { PostToolUse: [shared, old] },
+        ctx,
+      );
+      expect(prompt).toHaveBeenCalledTimes(1);
+      expect(prompt).toHaveBeenCalledWith("Adopt these?", true);
+      expect(result).toEqual({
+        keep: true,
+        value: { PostToolUse: [shared, ...(adopt ? split : [old])] },
+      });
+      expect(ctx.accounting.hooksSuperseded).toBe(adopt ? 1 : 0);
+      expect(ctx.accounting.hooksDeclined).toBe(adopt ? 0 : 2);
+    } finally {
+      prompt.mockRestore();
+    }
+  });
+
+  test("an installed combined dispatcher upgrades to the two shipped entries exactly once", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "cc-merge-post-dispatch-"));
+    try {
+      const repo = join(import.meta.dir, "..");
+      const team = await composeSettings(repo);
+      const hooks = team.hooks as Record<
+        string,
+        { matcher?: string; hooks: { command: string; if?: string }[] }[]
+      >;
+      const post = hooks.PostToolUse ?? [];
+      const dispatches = post.filter((g) =>
+        g.hooks[0]?.command.endsWith('dispatch.ts" PostToolUse'),
+      );
+      expect(dispatches.map((g) => [g.matcher, g.hooks[0]?.if])).toEqual([
+        ["Write|Edit|Agent|Task|EnterWorktree", undefined],
+        ["Bash", "Bash(git *)"],
+      ]);
+      const userPath = join(dir, "settings.json");
+      const oldDispatch = {
+        matcher: "Write|Edit|Bash|Agent|Task|EnterWorktree",
+        hooks: dispatches[0]?.hooks,
+      };
+      const prior = [oldDispatch, ...post.filter((g) => !dispatches.includes(g))];
+      await writeFile(userPath, JSON.stringify({ hooks: { ...hooks, PostToolUse: prior } }));
+
+      const accounting = await mergeSettings(userPath, team, userPath, { sourceDir: repo });
+      expect((await Bun.file(userPath).json()).hooks.PostToolUse).toEqual(post);
+      expect(accounting?.hooksSuperseded).toBe(1);
+
+      await mergeSettings(userPath, team, userPath, { sourceDir: repo });
+      expect((await Bun.file(userPath).json()).hooks.PostToolUse).toEqual(post);
     } finally {
       await rm(dir, { recursive: true, force: true });
     }

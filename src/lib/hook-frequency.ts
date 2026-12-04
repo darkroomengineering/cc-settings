@@ -11,6 +11,7 @@
 import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
+import { parseShellCommand, scanShell, shellWords, splitPipes } from "./hook-command.ts";
 
 // ── Hook entries ─────────────────────────────────────────────────────────────
 
@@ -90,22 +91,39 @@ export function matchesTool(matcher: string | null, tool: string): boolean {
   }
 }
 
-function globToRegExp(glob: string): RegExp {
-  const body = glob.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*");
-  return new RegExp(`^${body}$`, "s");
+function bashPattern(glob: string): { regex: RegExp; matchesExpansion: boolean } {
+  const barePrefix = glob.endsWith(" *") && glob.indexOf("*") === glob.length - 1;
+  const prefix = barePrefix ? glob.slice(0, -2) : glob;
+  const body = prefix.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*");
+  return {
+    regex: new RegExp(`^${body}${barePrefix ? "(?: .*)?" : ""}$`, "s"),
+    matchesExpansion: /\s/.test(prefix),
+  };
 }
 
-/** Evaluate an `if` filter such as `Bash(gh*pr create*) Bash(gh*pr ready*)`
- *  (space-separated rules, any match passes). Only Bash rules can be judged
- *  from a transcript; a rule for another tool matches that tool by name. */
+/** Estimate `if` firings. Claude Code checks Bash subcommands individually
+ *  and runs the hook when it cannot split the command. */
 export function matchesFilter(filter: string | null, tool: string, command: string): boolean {
   if (filter === null) return true;
-  for (const rule of filter.match(/[\w]+\([^)]*\)/g) ?? []) {
-    const m = rule.match(/^(\w+)\((.*)\)$/);
-    if (!m || m[1] !== tool) continue;
-    if (tool !== "Bash" || globToRegExp(m[2] ?? "").test(command.trim())) return true;
-  }
-  return false;
+  const patterns = [...filter.matchAll(/(\w+)\(([^)]*)\)/g)]
+    .filter((rule) => rule[1] === tool)
+    .map((rule) => bashPattern(rule[2] ?? ""));
+  if (patterns.length === 0 || tool !== "Bash") return patterns.length > 0;
+
+  const scan = scanShell(command, { resolveCommandLookups: false });
+  if (scan.unterminated || scan.readings) return true;
+  const matchesExpansion = patterns.some((pattern) => pattern.matchesExpansion);
+  return scan.segments.some(({ clean }) =>
+    splitPipes(clean).some((stage) => {
+      const { lead } = parseShellCommand(stage);
+      const normalized = lead.words.join(" ");
+      if (patterns.some(({ regex }) => regex.test(normalized))) return true;
+      if (!matchesExpansion) return false;
+      const expanded: boolean[] = [];
+      shellWords(stage, undefined, expanded);
+      return expanded.some(Boolean);
+    }),
+  );
 }
 
 // ── Transcript counts ────────────────────────────────────────────────────────

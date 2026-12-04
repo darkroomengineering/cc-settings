@@ -809,6 +809,8 @@ describe("install E2E — uninstall ownership", () => {
             "skills/research-sources/references/x.md",
             "skills/research-sources/references/youtube.md",
             "src/lib/rsrc.ts",
+            "src/lib/hooks-block.ts",
+            "src/schemas/knowledge-index.ts",
           ].sort(),
         );
         for (const path of newlyManaged) delete sentinel.managed_files[path];

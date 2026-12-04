@@ -122,7 +122,7 @@ function buildCases(work: string, sample: string, transcript: string): Record<st
     "check-docs-before-install": [pre("Bash", { command: "bun add zod" })],
     "dispatch PostToolUse": [
       post("Edit", edit, { cwdWork: true }),
-      post("Bash", { command: "ls src" }),
+      post("Bash", { command: "git status" }),
       post("Agent", { subagent_type: "explore", prompt: "map the repo" }),
     ],
     "post-failure": [

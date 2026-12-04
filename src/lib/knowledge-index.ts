@@ -16,9 +16,16 @@
 // the same way in ~/.claude/tmp/linear-map.json. Anyone without read access to
 // the repo gets a failed fetch, no cache and no feature.
 
-import { z } from "zod";
+import type {
+  KnowledgeIndex,
+  KnowledgeNote,
+  LinearMap,
+  LinearMapCache,
+} from "../schemas/knowledge-index.ts";
 import { readState, writeState } from "./hook-runtime.ts";
 import { hasCommand } from "./platform.ts";
+
+export type { KnowledgeIndex, KnowledgeNote, LinearMap } from "../schemas/knowledge-index.ts";
 
 // Generated/meta files in the corpus that are not knowledge notes. Defined here
 // (the lower-level lib) so team-knowledge.ts and lint-knowledge.ts can import it
@@ -28,56 +35,6 @@ export const NON_NOTE_FILES = new Set(["README.md", "INDEX.md", "CONTRIBUTING.md
 const KNOWLEDGE_INDEX_TTL_MS = 6 * 60 * 60 * 1000; // 6 hours
 const CACHE_FILE = "knowledge-index.json";
 const KNOWLEDGE_REPO = process.env.KNOWLEDGE_REPO ?? "darkroomengineering/team-knowledge";
-
-// ── Schema ─────────────────────────────────────────────────────────────────────
-
-export const KnowledgeNoteSchema = z.object({
-  name: z.string(),
-  kind: z.string(),
-  tags: z.array(z.string()),
-  // Optional so a cache written before scope existed still parses.
-  scope: z.array(z.string()).optional(),
-  // Frameworks the rule depends on; hidden in Nulla projects.
-  stack: z.array(z.string()).optional(),
-  hook: z.string(),
-});
-
-export type KnowledgeNote = z.infer<typeof KnowledgeNoteSchema>;
-
-export const KnowledgeIndexSchema = z.object({
-  notes: z.array(KnowledgeNoteSchema),
-  checkedAt: z.string(),
-});
-
-export type KnowledgeIndex = z.infer<typeof KnowledgeIndexSchema>;
-
-// A map entry is validated tightly because its values reach the model through
-// the SessionStart line: no newlines, no free text beyond a short project name.
-export const LinearEntrySchema = z.object({
-  team: z.string().regex(/^[A-Za-z0-9]{1,16}$/),
-  project: z.string().regex(/^[A-Za-z0-9._-]{1,64}$/),
-  projectName: z
-    .string()
-    .regex(/^[^\r\n]{1,80}$/)
-    .optional(),
-});
-
-export type LinearEntry = z.infer<typeof LinearEntrySchema>;
-
-/** `owner/repo` -> Linear entry, or null for a repo that deliberately has no Linear. */
-export const LinearMapSchema = z.record(
-  z.string().regex(/^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/),
-  LinearEntrySchema.nullable(),
-);
-
-export type LinearMap = z.infer<typeof LinearMapSchema>;
-
-export const LinearMapCacheSchema = z.object({
-  map: LinearMapSchema,
-  checkedAt: z.string(),
-});
-
-export type LinearMapCache = z.infer<typeof LinearMapCacheSchema>;
 
 // ── Pure helpers ───────────────────────────────────────────────────────────────
 
@@ -156,6 +113,8 @@ export function isStale(checkedAt: string | undefined): boolean {
  *  absent, so the next refresh re-fetches from INDEX.md. */
 export async function readKnowledgeIndex(): Promise<KnowledgeIndex | null> {
   const raw = await readState<unknown>(CACHE_FILE, null);
+  if (raw === null) return null;
+  const { KnowledgeIndexSchema } = await import("../schemas/knowledge-index.ts");
   const parsed = KnowledgeIndexSchema.safeParse(raw);
   return parsed.success ? parsed.data : null;
 }
@@ -222,6 +181,8 @@ const LINEAR_MAP_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 
 async function readLinearCache(): Promise<LinearMapCache | null> {
   const raw = await readState<unknown>(LINEAR_CACHE_FILE, null);
+  if (raw === null) return null;
+  const { LinearMapCacheSchema } = await import("../schemas/knowledge-index.ts");
   const parsed = LinearMapCacheSchema.safeParse(raw);
   return parsed.success ? parsed.data : null;
 }
@@ -246,6 +207,7 @@ export async function refreshLinearMap(): Promise<LinearMapCache | null> {
   try {
     const text = await fetchCorpusFile("linear-map.json");
     if (text === null) return existing;
+    const { LinearMapSchema } = await import("../schemas/knowledge-index.ts");
     const parsed = LinearMapSchema.safeParse(JSON.parse(text));
     if (!parsed.success || Object.keys(parsed.data).length === 0) return existing;
 

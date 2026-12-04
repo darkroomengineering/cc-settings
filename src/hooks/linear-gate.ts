@@ -17,7 +17,6 @@
 import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { isAbsolute, join } from "node:path";
-import { z } from "zod";
 import { runGit } from "../lib/git.ts";
 import { parseShellCommand, scanShell, splitPipes } from "../lib/hook-command.ts";
 import { type HookIO, processIO, runHook } from "../lib/hook-runtime.ts";
@@ -25,14 +24,6 @@ import { type LinearMap, readLinearMap } from "../lib/knowledge-index.ts";
 import { githubSlugFrom } from "../lib/team-knowledge.ts";
 
 export const SKIP_VAR = "CC_SKIP_LINEAR";
-
-const TeamsFileSchema = z.record(
-  z.string(),
-  z
-    .object({ team: z.string().min(1), project: z.string().optional() })
-    .passthrough()
-    .nullable(),
-);
 
 export interface LinearTarget {
   team: string;
@@ -166,6 +157,14 @@ export interface GateDeps {
 async function readTeamsFile(): Promise<Record<string, LinearTarget | null> | null> {
   try {
     const raw = JSON.parse(await readFile(join(homedir(), ".claude", "linear-teams.json"), "utf8"));
+    const { z } = await import("zod");
+    const TeamsFileSchema = z.record(
+      z.string(),
+      z
+        .object({ team: z.string().min(1), project: z.string().optional() })
+        .passthrough()
+        .nullable(),
+    );
     const parsed = TeamsFileSchema.safeParse(raw);
     return parsed.success ? parsed.data : null;
   } catch {
