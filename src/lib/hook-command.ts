@@ -983,12 +983,14 @@ function decodeAnsiC(body: string): string {
  *  separated and prefixed with OP. `quoted`, when given, gets one entry per
  *  word: whether a quote or a backslash was in it. `expanded` records whether
  *  the word contains a shell expansion beginning with a dollar sign.
- *  `offsets` locates those expansions and an unquoted leading tilde. */
+ *  `offsets` locates those expansions and an unquoted leading tilde.
+ *  `expansionQuotes` records whether each expansion is double-quoted. */
 export function shellWords(
   stage: string,
   quoted?: boolean[],
   expanded?: boolean[],
   offsets?: number[][],
+  expansionQuotes?: (Map<number, boolean> | undefined)[],
 ): string[] {
   const text = joinContinuations(stage);
   const words: string[] = [];
@@ -997,6 +999,7 @@ export function shellWords(
   let quoting = false;
   let expansion = false;
   let positions: number[] | undefined;
+  let quotes: Map<number, boolean> | undefined;
   // Where in `cur` a `$` the shell expands sits, and whether a quote or a
   // backslash has come since the last character. The quotes are removed, so
   // a name they ended (`$S'ash'`, `"$S"ash`) is braced to keep it apart from
@@ -1005,7 +1008,7 @@ export function shellWords(
   let cut = false;
   let braces = 0; // open `${`: a `#` inside is text, not a comment
   const lastBrace = text.lastIndexOf("}");
-  const add = (s: string, expands = false, next = ""): void => {
+  const add = (s: string, expands = false, next = "", doubleQuoted = false): void => {
     if (cut && /^\w/.test(s)) {
       const name = /\$([A-Za-z_]\w*)$/.exec(cur);
       if (name && name.index === live) cur = `${cur.slice(0, live)}\${${name[1]}}`;
@@ -1013,11 +1016,15 @@ export function shellWords(
     if (s) cut = false;
     if (expands) {
       live = cur.length;
-      if ((expanded || offsets) && /[\w{([*@$?!#-]/.test(next)) {
+      if ((expanded || offsets || expansionQuotes) && /[\w{([*@$?!#-]/.test(next)) {
         expansion = true;
         if (offsets) {
           positions ??= [];
           positions.push(live);
+        }
+        if (expansionQuotes) {
+          quotes ??= new Map();
+          quotes.set(live, doubleQuoted);
         }
       }
     }
@@ -1030,12 +1037,14 @@ export function shellWords(
       quoted?.push(quoting);
       expanded?.push(expansion);
       offsets?.push(positions ?? []);
+      expansionQuotes?.push(quotes);
     }
     cur = "";
     active = false;
     quoting = false;
     expansion = false;
     positions = undefined;
+    quotes = undefined;
     live = -1;
     cut = false;
   };
@@ -1073,7 +1082,7 @@ export function shellWords(
       while (i < text.length && text[i] !== '"') {
         const escaped = text[i] === "\\" && /["\\$`]/.test(text[i + 1] ?? "");
         if (escaped) i++;
-        add(text[i] ?? "", !escaped && text[i] === "$", text[i + 1]);
+        add(text[i] ?? "", !escaped && text[i] === "$", text[i + 1], true);
         i++;
       }
       cut = true;
@@ -1089,6 +1098,7 @@ export function shellWords(
       quoted?.push(false);
       expanded?.push(false);
       offsets?.push([]);
+      expansionQuotes?.push(undefined);
       i += op.length - 1;
     } else {
       if (offsets && !active && ch === "~" && /[/ \t\n]|^$/.test(text[i + 1] ?? ""))
@@ -1324,6 +1334,7 @@ function commandBasename(word: string): string {
 export function parseShellCommand(
   stage: string,
   offsets?: { args: number[][]; writes: number[][] },
+  expansions?: { args: (Map<number, boolean> | undefined)[] },
 ): ParsedShellCommand {
   const words: string[] = [];
   const reads: string[] = [];
@@ -1336,7 +1347,9 @@ export function parseShellCommand(
   const expanded: boolean[] = [];
   const rawOffsets = offsets && [];
   const wordOffsets: number[][] = [];
-  const raw = shellWords(stage, rawQuoted, rawExpanded, rawOffsets);
+  const rawQuotes = expansions && [];
+  const wordQuotes: (Map<number, boolean> | undefined)[] = [];
+  const raw = shellWords(stage, rawQuoted, rawExpanded, rawOffsets, rawQuotes);
   for (let i = 0; i < raw.length; i++) {
     const w = raw[i] as string;
     if (!w.startsWith(OP)) {
@@ -1344,6 +1357,7 @@ export function parseShellCommand(
       quoted.push(rawQuoted[i] ?? false);
       expanded.push(rawExpanded[i] ?? false);
       if (offsets) wordOffsets.push(rawOffsets?.[i] ?? []);
+      if (expansions) wordQuotes.push(rawQuotes?.[i]);
       continue;
     }
     const op = w.slice(1).replace(/^(?:\d+|&)/, "");
@@ -1450,6 +1464,7 @@ export function parseShellCommand(
             ...parts.map(() => expanded[i] || (separate && expanded[i + 1]) || false),
           );
           if (offsets) wordOffsets.splice(i, separate ? 2 : 1, ...parts.map(() => []));
+          if (expansions) wordQuotes.splice(i, separate ? 2 : 1, ...parts.map(() => undefined));
           resplit = true;
           continue;
         }
@@ -1476,9 +1491,11 @@ export function parseShellCommand(
       words.splice(i, words.length - i, "sh", "-c", script);
       expanded.splice(i, expanded.length - i, false, false, false);
       if (offsets) wordOffsets.splice(i, wordOffsets.length - i, [], [], []);
+      if (expansions) wordQuotes.splice(i, wordQuotes.length - i, undefined, undefined, undefined);
     }
   }
   if (offsets) offsets.args = wordOffsets.slice(i + 1, words.length);
+  if (expansions) expansions.args = wordQuotes.slice(i + 1, words.length);
   return {
     env,
     word: i < words.length ? commandBasename(words[i] as string) : "",
@@ -1495,6 +1512,45 @@ export function parseShellCommand(
     resplit,
     lead: lead ?? { words: [], env: { ...env }, quoted: false },
   };
+}
+
+export function expandShellParameter(
+  word: string,
+  lookup: (name: string, assignsDefault: boolean) => string | undefined | null,
+  onExpansion?: (value: string, start: number, end: number) => void,
+): string | null {
+  const reference = /\$\{([A-Za-z_]\w*)([^{}]*)\}|\$([A-Za-z_]\w*)/g;
+  if (/[$`]/.test(word.replace(reference, ""))) return null;
+  let unresolved = false;
+  const out = word.replace(reference, (raw, braced, modifier = "", bare, start: number) => {
+    const value = lookup(braced ?? bare, modifier.startsWith(":="));
+    const defaultWord = /^:[-=]([^$`]*)$/.exec(modifier)?.[1];
+    let expanded: string | undefined;
+    if (value !== null) {
+      if (defaultWord !== undefined) expanded = value || defaultWord;
+      else if (modifier === "") expanded = value ?? "";
+      else if (value !== undefined) {
+        const removal = /^([#%])([A-Za-z0-9_./-]*)$/.exec(modifier);
+        const slice = /^:([0-9]+):([0-9]+)$/.exec(modifier);
+        if (removal) {
+          const literal = removal[2] ?? "";
+          expanded =
+            removal[1] === "#" && value.startsWith(literal)
+              ? value.slice(literal.length)
+              : removal[1] === "%" && value.endsWith(literal)
+                ? value.slice(0, value.length - literal.length)
+                : value;
+        } else if (slice) {
+          const offset = Number(slice[1]);
+          expanded = value.slice(offset, offset + Number(slice[2]));
+        }
+      }
+    }
+    if (expanded === undefined) unresolved = true;
+    else onExpansion?.(expanded, start, start + raw.length);
+    return expanded ?? raw;
+  });
+  return unresolved ? null : out;
 }
 
 export const SHELLS = new Set(["bash", "sh", "zsh", "dash", "ksh", "csh", "tcsh", "fish"]);

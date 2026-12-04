@@ -43,6 +43,7 @@ async function runSafetyNet(
   cwd?: string,
   env: EnvOverrides = {},
   payloadCwd?: string,
+  allowedChecks: string[] = [],
 ): Promise<{ decision: Decision; exitCode: number; stdout: string }> {
   const merged: EnvOverrides = {
     ...process.env,
@@ -53,7 +54,8 @@ async function runSafetyNet(
     GIT_CONFIG_NOSYSTEM: "1",
     ...env,
   };
-  const proc = Bun.spawn(["bun", SAFETY_NET_TS], {
+  const flags = allowedChecks.length ? [`--safety-net-allow=${allowedChecks.join(",")}`] : [];
+  const proc = Bun.spawn(["bun", SAFETY_NET_TS, ...flags], {
     cwd,
     env: Object.fromEntries(Object.entries(merged).filter(([, v]) => v !== undefined)) as Record<
       string,
@@ -502,9 +504,154 @@ describe("TS safety-net — git destructive → BLOCK", () => {
     ["git push --force", "git push --force"],
     ["git push -f origin main", "git push -f origin main"],
     ["git stash clear", "git stash clear"],
+    ["git reset --merge", "git reset --merge"],
+    ["git push --force origin main", "git push --force origin main"],
     ["git restore src/file.ts", "git restore src/file.ts"],
   ] as const) {
     test(name, () => expectBlock(cmd));
+  }
+});
+
+describe("TS safety-net — Git argument spellings", () => {
+  test("OSS-310 mirror abbreviations cannot use the main-push override", async () => {
+    for (const flag of ["--mir", "--mirr", "--mirro", "--mirror"]) {
+      const result = await runSafetyNet(
+        `git push ${flag} https://github.com/darkroomengineering/test.git`,
+        FAKE_HOME,
+        {},
+        undefined,
+        ["git-push-main"],
+      );
+      expect(result.decision).toBe("block");
+    }
+  });
+
+  test("OSS-310 checks an expanded commit verb's subject", async () => {
+    const plain = await runSafetyNet("git commit --message='invalid subject'", FAKE_HOME);
+    expect(plain.decision).toBe("block");
+    const expanded = await runSafetyNet(
+      `S=xcommit; git \${S#x} --message='invalid subject'`,
+      FAKE_HOME,
+    );
+    expect(expanded.decision).toBe(plain.decision);
+    expect(JSON.parse(expanded.stdout).reason).toContain("conventional prefix");
+  });
+
+  test("OSS-310 scans the index for an expanded commit verb", async () => {
+    const repo = mkdtempSync(join(tmpdir(), "cc-safety-expanded-commit-"));
+    try {
+      expect(spawnSync("git", ["init", "-q"], { cwd: repo }).status).toBe(0);
+      writeFileSync(join(repo, ".env"), "");
+      expect(spawnSync("git", ["add", "-f", "--", ".env"], { cwd: repo }).status).toBe(0);
+      const expanded = await runSafetyNet(
+        `S=xcommit; git \${S#x} --message='fix: test the index'`,
+        repo,
+      );
+      expect(expanded.decision).toBe("block");
+      expect(JSON.parse(expanded.stdout).reason).toContain("Staged dotenv file");
+    } finally {
+      rmSync(repo, { recursive: true, force: true });
+    }
+  });
+
+  for (const [cmd, plain] of [
+    [`A='alias.x=stash clear'; git -c "$A" x`, "git stash clear"],
+    [`A=clear; git -c alias.x=stash x "$A"`, "git stash clear"],
+    ["git -c $'alias.x=stash\\nclear' x", "git stash clear"],
+    ["git -c $'alias.x=stash\\rclear' x", "git stash clear"],
+    ["F=' --worktree'; git restore --staged path$F", "git restore --worktree path"],
+    ["export A='stash clear'; git -c alias.x=status --config-env=alias.x=A x", "git stash clear"],
+    ["A='stash clear' git --config-env alias.x=A x", "git stash clear"],
+    ["F='story --worktree'; git restore --staged $F", "git restore --worktree story"],
+    [
+      `F='story file'; W=' --worktree'; git restore --staged "$F"$W`,
+      "git restore --worktree story",
+    ],
+    ["declare S=stash; git $S clear", "git stash clear"],
+    ["typeset S=stash; git $S clear", "git stash clear"],
+    ["f() { local S=stash; git $S clear; }; f", "git stash clear"],
+    ["readonly S=stash; git $S clear", "git stash clear"],
+    ["export S=stash; git $S clear", "git stash clear"],
+    [`S=xstash; git \${S#x} clear`, "git stash clear"],
+    [`S=stashy; git \${S%y} clear`, "git stash clear"],
+    [`S=stashzz; git \${S:0:5} clear`, "git stash clear"],
+    [`git \${S:-stash} clear`, "git stash clear"],
+    [`git \${S:=stash} clear`, "git stash clear"],
+    ["F=--merge; git reset $F", "git reset --merge"],
+    ["F=--force; git push $F origin main", "git push --force origin main"],
+    ["git -c alias.x='stash clear' x", "git stash clear"],
+    ["git -c alias.x='!git stash clear' x", "git stash clear"],
+    ["git -c alias.x='push --force' x origin main", "git push --force origin main"],
+    ["git -c 'alias.x=reset --merge' x", "git reset --merge"],
+    ["git reset --me", "git reset --merge"],
+    ["git reset --mer", "git reset --merge"],
+    ["git reset --merg", "git reset --merge"],
+    ["git reset --m", "git reset --merge"],
+    ["git push --force-w origin main", "git push --force-with-lease origin main"],
+    ["git push --force-with origin main", "git push --force-with-lease origin main"],
+    ["git push --forc origin main", "git push --force origin main"],
+    ["git checkout --pathspec-from-f=paths", "git checkout --pathspec-from-file=paths"],
+    ["git restore --staged --work file", "git restore --staged --worktree file"],
+    ["git send-pack --forc origin main", "git send-pack --force origin main"],
+  ] as const) {
+    test(`${cmd} matches ${plain}`, async () => {
+      const expected = await runSafetyNet(plain);
+      expect(expected.decision).toBe("block");
+      expect((await runSafetyNet(cmd)).decision).toBe(expected.decision);
+    });
+  }
+
+  for (const cmd of [
+    `git \${S:-status}`,
+    "git $OSS_310_VERB",
+    "readonly S=stash; unset S; git $S clear",
+    "git reset $OSS_310_FLAG",
+    'git stash cl"$OSS_310_VERB"',
+    "git restore --staged path$OSS_310_SUFFIX",
+    "git restore --staged --source $OSS_310_SOURCE file",
+    "F=' one two'; git restore --staged path$F",
+    "git -c alias.x=status --config-env alias.x=OSS_310_ALIAS x",
+    "git --config-env=alias.x=OSS_310_ALIAS x",
+    "S=stash; true || declare S=status; git $S clear",
+    "S=stash; false && declare S=status; git $S clear",
+    "S=stash; if false; then declare S=status; fi; git $S clear",
+    "S=stash; case active in inactive) declare S=status;; esac; git $S clear",
+    'read A; git -c "$A" x',
+    'read A; git -c alias.x=stash x "$A"',
+    'git -c "$OSS_310_ALIAS" x',
+    `S=stash; git \${S^} clear`,
+    "S=$(get-subcommand); git $S clear",
+    "git $(get-subcommand) clear",
+    "read S; git $S clear",
+    `F=--merge; git reset \${F^}`,
+    "F=$(get-options); git reset $F",
+    "read F; git reset $F",
+  ]) {
+    test(`asks for unread Git arguments: ${cmd}`, () => expectAsk(cmd));
+  }
+
+  for (const parameter of ["$1", "${9}", "$@", "$*", "$#"]) {
+    test(`asks for an unbound Git shell alias parameter ${parameter}`, () =>
+      expectAsk(`git -c 'alias.x=!printf %s "${parameter}"' x status`));
+  }
+
+  for (const cmd of [
+    `F='story --worktree'; git restore --staged "$F"`,
+    `F='story --worktree'; git restore --staged path/"$F"`,
+    `S='stash clear'; git "$S"`,
+    `S=; git \${S:-status}`,
+    `unset S; git \${S:-status}`,
+    `S=stash; unset -v -- S; git \${S:-status} clear`,
+    "unset F; git reset --mixed $F",
+    "git restore --staged -- path$OSS_310_SUFFIX",
+    `git restore --staged path"$OSS_310_SUFFIX"`,
+    "git --config-env=alias.x=OSS_310_ALIAS -c alias.x=status x",
+    "git -c alias.x=status x",
+    "git -c alias.status='stash clear' status",
+    "git reset --mixed",
+    "git push --follow-tags",
+  ]) {
+    test(`allows ${cmd}`, () => expectAllow(cmd));
   }
 });
 
@@ -3006,6 +3153,8 @@ describe("TS safety-net — updates of main or master", () => {
       "$GIT push origin main",
       // The remote decides whether the push is local; an unreadable one is not.
       "git push $REMOTE fix/x",
+      "git push --dry-run origin $B",
+      "git push origin --delete $B",
       // A git subcommand the hook cannot read may have changed the push config.
       "git $X status; git push origin fix/x",
     ]) {
@@ -3019,8 +3168,8 @@ describe("TS safety-net — updates of main or master", () => {
       "git push -u origin $(git branch --show-current)",
       'git push -u origin "$(git rev-parse --abbrev-ref HEAD)"',
       "git push origin `git symbolic-ref --short HEAD`",
-      "git push --dry-run origin $B",
-      "git push origin --delete $B",
+      "B=fix/x; git push --dry-run origin $B",
+      "B=fix/x; git push origin --delete $B",
       "docker push $IMAGE",
       "B=main; echo $B",
     ]) {
@@ -3771,19 +3920,25 @@ describe("TS safety-net — updates of main or master", () => {
       "git $P origin main",
       "git $(echo push) origin main",
       "git $(cat verb.txt) origin HEAD:master",
-    ]) {
-      test(`ask: ${cmd}`, () => expectAsk(cmd, feature));
-    }
-    // A subcommand the hook cannot read may be a bare push of the current branch.
-    for (const cmd of ["git $SUB", "git $SUB origin HEAD", "git $(echo status)"]) {
-      test(`ask from a main checkout: ${cmd}`, () => expectAsk(cmd, onMain));
-    }
-    for (const cmd of [
       "git $SUB",
       "git $SUB --oneline -5",
       "git $SUB -n 5",
       "git $SUB origin fix/x",
       "git $SUB origin HEAD",
+    ]) {
+      test(`ask: ${cmd}`, () => expectAsk(cmd, feature));
+    }
+    // A subcommand the hook cannot read may be a bare push of the current branch.
+    for (const cmd of [
+      "git $SUB",
+      "git $SUB origin HEAD",
+      "git $(echo status)",
+      "git $SUB origin fix/x",
+      "git $SUB -n 5 fix/x",
+    ]) {
+      test(`ask from a main checkout: ${cmd}`, () => expectAsk(cmd, onMain));
+    }
+    for (const cmd of [
       "git $(echo status)",
       "git $(echo log) -n 5",
       "SUB=log; git $SUB -n 5",
@@ -3792,13 +3947,7 @@ describe("TS safety-net — updates of main or master", () => {
     ]) {
       test(`allow: ${cmd}`, () => expectAllow(cmd, feature));
     }
-    for (const cmd of [
-      "SUB=status; git $SUB",
-      "SUB=log; git $SUB -n 5",
-      "git $SUB origin fix/x",
-      "git $SUB -n 5 fix/x",
-      "$G status",
-    ]) {
+    for (const cmd of ["SUB=status; git $SUB", "SUB=log; git $SUB -n 5", "$G status"]) {
       test(`allow from a main checkout: ${cmd}`, () => expectAllow(cmd, onMain));
     }
   });

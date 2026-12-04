@@ -45,6 +45,7 @@ import { basename, dirname, isAbsolute, join, posix, relative, resolve, sep } fr
 import {
   continuationAt,
   decodeBacktick,
+  expandShellParameter,
   heredocLine,
   isHeredocEnd,
   joinContinuations,
@@ -932,7 +933,7 @@ function scanTrackedChanges(scan: GitScan, paths: string[]): void {
 }
 
 function checkGitCommitPolicy(c: Command, ctx: ShellCtx, cmd: string): void {
-  const args = trustedSubcommandReading(c.args, ctx) ?? c.args;
+  const args = c.args;
   const globals = readGitGlobals(args);
   const sub = args[globals.sub];
   if (sub !== "add" && sub !== "commit") return;
@@ -1048,10 +1049,44 @@ function analyzeGitAfterVerb(afterVerb: string, cmd: string, segment: string): v
 // variable the hook trusts is filled in (`S=stash; git $S clear`).
 function checkGitWords(c: Command, ctx: ShellCtx, cmd: string, segment: string): void {
   const forceKey = (): string => forceCheckKey(segment, c.args);
-  for (const args of [c.args, trustedSubcommandReading(c.args, ctx) ?? []]) {
+  for (const args of [c.args, trustedSubcommandReading(c.args, ctx, c.expansionQuotes) ?? []]) {
     const at = readGitGlobals(args).sub;
     checkGitSubcommand(args[at] ?? "", args.slice(at + 1), cmd, forceKey);
   }
+}
+
+const GIT_RISK_OPTIONS: Record<string, readonly string[]> = {
+  checkout: ["--pathspec-from-file"],
+  restore: ["--worktree"],
+  reset: ["--merge"],
+  push: [
+    "--force",
+    "--force-with-lease",
+    "--mirror",
+    "--all",
+    "--branches",
+    "--recurse-submodules",
+  ],
+  "send-pack": ["--force", "--force-with-lease", "--all", "--mirror", "--stdin"],
+};
+
+function gitRiskOption(sub: string, word: string): string {
+  if (!word.startsWith("--") || !Object.hasOwn(GIT_RISK_OPTIONS, sub)) return word;
+  const equals = word.indexOf("=");
+  const name = equals < 0 ? word : word.slice(0, equals);
+  if (name === "--") return word;
+  const value = equals < 0 ? "" : word.slice(equals);
+  const options = GIT_RISK_OPTIONS[sub];
+  if (!options || options.includes(name)) return word;
+  if (sub === "restore" && "--staged".startsWith(name) && !"--source".startsWith(name))
+    return `--staged${value}`;
+  const option = options.find((candidate) => candidate.startsWith(name));
+  return option ? `${option}${value}` : word;
+}
+
+function gitRiskWords(sub: string, words: string[]): string[] {
+  const end = words.indexOf("--");
+  return words.map((word, i) => (end < 0 || i < end ? gitRiskOption(sub, word) : word));
 }
 
 // `words` are the arguments after the subcommand. `forceKey` names the push
@@ -1062,6 +1097,7 @@ function checkGitSubcommand(
   cmd: string,
   forceKey: () => string,
 ): void {
+  words = gitRiskWords(sub, words);
   switch (sub) {
     case "checkout": {
       // ALLOW: branch creation/orphan
@@ -1380,6 +1416,7 @@ interface ShellCtx {
   /** Plain shell variables (`GH_REPO=x;`): children never see them, but a later
    *  `export GH_REPO` promotes them. */
   vars: Record<string, string>;
+  unsetVars: Set<string>;
   /** Names `export NAME` marked with no value yet; a later `NAME=x` reaches children. */
   exported: Set<string>;
   /** Directory the command runs in; null once a `cd` target cannot be read. */
@@ -1405,6 +1442,7 @@ interface ShellCtx {
   /** What a variable assigned from a substitution, or read from a here-string,
    *  may hold. An added reading only: the variable itself stays unread. */
   guesses: Map<string, string>;
+  gitDeclarations: Map<string, string>;
   /** Every text an `alias NAME=TEXT` on the line may have given NAME: a command
    *  word of that name may run any of them. Null once NAME has more texts than
    *  the hook reads. */
@@ -1417,6 +1455,7 @@ interface ShellCtx {
 interface OpaqueVars {
   all: boolean;
   names: Set<string>;
+  defaultAssignments: Map<string, number>;
   /** Characters IFS is set to somewhere on the line: words may split on them. */
   ifs: string;
   /** IFS is set to something the hook cannot read (`read IFS`, `printf -v IFS`). */
@@ -1428,11 +1467,18 @@ interface OpaqueVars {
 // its builtins (`cd`, `export`) and variable names exactly.
 interface Command extends ParsedShellCommand {
   typed: string;
+  expansionQuotes: (Map<number, boolean> | undefined)[];
 }
 
-function parseCommand(stage: string): Command {
-  const c = parseShellCommand(stage);
-  return { ...c, word: c.word.toLowerCase(), typed: c.word };
+function parseCommand(stage: string, readExpansions = false): Command {
+  const expansions = readExpansions ? { args: [] as Command["expansionQuotes"] } : undefined;
+  const c = parseShellCommand(stage, undefined, expansions);
+  return {
+    ...c,
+    word: c.word.toLowerCase(),
+    typed: c.word,
+    expansionQuotes: expansions?.args ?? [],
+  };
 }
 
 function shellQuote(word: string): string {
@@ -1443,11 +1489,27 @@ function shellQuote(word: string): string {
 // wrapper state of `c`.
 function reparse(words: string[], c: Command): Command {
   const again = parseCommand(words.map(shellQuote).join(" "));
+  let suffix = 0;
+  while (
+    suffix < Math.min(c.args.length, again.args.length) &&
+    c.args.at(-1 - suffix) === again.args.at(-1 - suffix)
+  ) {
+    suffix++;
+  }
+  const expansionQuotes = again.args.map((_, i) => {
+    const fromEnd = again.args.length - i;
+    return fromEnd <= suffix ? c.expansionQuotes.at(-fromEnd) : undefined;
+  });
   return {
     ...c,
     word: again.word,
     typed: again.typed,
     args: again.args,
+    expansionQuotes,
+    expandedArgs: again.args.map((_, i) => {
+      const fromEnd = again.args.length - i;
+      return fromEnd <= suffix && (c.expandedArgs.at(-fromEnd) ?? false);
+    }),
     lead: again.lead,
     env: { ...c.env, ...again.env },
     viaXargs: c.viaXargs || again.viaXargs,
@@ -1496,6 +1558,7 @@ function rootCtx(): ShellCtx {
   return {
     env: {},
     vars: {},
+    unsetVars: new Set(),
     exported: new Set(),
     dir: baseDir ?? safeCwd(),
     elseDirs: [],
@@ -1503,10 +1566,17 @@ function rootCtx(): ShellCtx {
     unterminated: false,
     repo: { heads: new Map(), configChanged: new Set(), changed: false },
     gitAdds: [],
-    opaque: { all: false, names: new Set(), ifs: "", ifsUnread: false },
+    opaque: {
+      all: false,
+      names: new Set(),
+      defaultAssignments: new Map(),
+      ifs: "",
+      ifsUnread: false,
+    },
     after: null,
     chained: new Set(),
     guesses: new Map(),
+    gitDeclarations: new Map(),
     aliases: new Map(),
   };
 }
@@ -1516,12 +1586,14 @@ function cloneCtx(ctx: ShellCtx): ShellCtx {
     ...ctx,
     env: { ...ctx.env },
     vars: { ...ctx.vars },
+    unsetVars: new Set(ctx.unsetVars),
     exported: new Set(ctx.exported),
     elseDirs: [...ctx.elseDirs],
     chainDirs: [],
     after: null,
     chained: new Set(),
     guesses: new Map(ctx.guesses),
+    gitDeclarations: new Map(ctx.gitDeclarations),
     aliases: new Map(ctx.aliases),
   };
 }
@@ -1537,7 +1609,11 @@ function forkCtx(ctx: ShellCtx): ShellCtx {
       configChanged: new Set(ctx.repo.configChanged),
       changed: ctx.repo.changed,
     },
-    opaque: { ...ctx.opaque, names: new Set(ctx.opaque.names) },
+    opaque: {
+      ...ctx.opaque,
+      names: new Set(ctx.opaque.names),
+      defaultAssignments: new Map(ctx.opaque.defaultAssignments),
+    },
   };
 }
 
@@ -1549,6 +1625,7 @@ const FUNCTION_DEF_RE =
 const GROUP_AFTER_JOIN_RE = /(?:&&|\|\|)[ \t\n]*\{/;
 const ARRAY_ASSIGN_RE = /(?:^|[ \t\n;&|({])([A-Za-z_]\w*)\+?=\(/g;
 const DEFAULT_ASSIGN_RE = /\$\{([A-Za-z_]\w*):{0,2}=/g;
+const SCALAR_DECLARATIONS = new Set(["declare", "local", "typeset", "readonly"]);
 const VAR_SETTERS = new Set([
   "read",
   "declare",
@@ -1562,7 +1639,16 @@ const VAR_SETTERS = new Set([
   "let",
 ]);
 
-function markOpaqueVars(cmd: string, scan: ShellScan, opaque: OpaqueVars): void {
+function literalUnsetNames(c: Command): string[] | undefined {
+  if (c.lead.words[0] !== "unset") return undefined;
+  let start = c.args[0] === "-v" ? 1 : 0;
+  if (c.args[start] === "--") start++;
+  const names = c.args.slice(start);
+  return names.every((arg) => /^[A-Za-z_]\w*$/.test(arg)) ? names : undefined;
+}
+
+function markOpaqueVars(cmd: string, scan: ShellScan, opaque: OpaqueVars): Set<ShellSegment> {
+  const conditional = new Set<ShellSegment>();
   // IFS decides how every unquoted variable splits into words, so setting it
   // leaves no variable trusted. `value` is what it is set to, when that is on
   // the line as text.
@@ -1579,16 +1665,22 @@ function markOpaqueVars(cmd: string, scan: ShellScan, opaque: OpaqueVars): void 
     if (name === "IFS") setsIfs(text?.match(/^IFS\+?=(.*)$/s)?.[1]);
   };
   // A function body, or a `{ }` group after `&&` or `||`, may never run.
-  if (FUNCTION_DEF_RE.test(cmd) || GROUP_AFTER_JOIN_RE.test(cmd)) opaque.all = true;
+  const conditionalGroup = GROUP_AFTER_JOIN_RE.test(cmd);
+  if (FUNCTION_DEF_RE.test(cmd) || conditionalGroup) opaque.all = true;
   for (const m of cmd.matchAll(ARRAY_ASSIGN_RE)) mark(m[1]);
-  for (const m of cmd.matchAll(DEFAULT_ASSIGN_RE)) mark(m[1]);
+  for (const [, name = ""] of cmd.matchAll(DEFAULT_ASSIGN_RE)) {
+    opaque.defaultAssignments.set(name, (opaque.defaultAssignments.get(name) ?? 0) + 1);
+    if (name === "IFS") setsIfs(undefined);
+  }
   // Open `if`, loop and `case` blocks: an assignment inside one may not run.
   let depth = 0;
   for (const seg of scan.segments) {
-    for (const stage of splitPipes(seg.clean)) {
+    const stages = splitPipes(seg.clean);
+    for (const stage of stages) {
       const c = parseCommand(stage);
       if (BLOCK_OPEN_RE.test(stage)) depth++;
       else if (BLOCK_CLOSE_RE.test(stage)) depth--;
+      if (depth > 0 || conditionalGroup) conditional.add(seg);
       if (depth < 0 || c.word === "eval" || c.word === "source" || c.word === ".") {
         opaque.all = true;
       }
@@ -1613,7 +1705,13 @@ function markOpaqueVars(cmd: string, scan: ShellScan, opaque: OpaqueVars): void 
       if (/^[A-Za-z_]\w*(?:\+=|\[)/.test(c.typed)) mark(c.typed);
       if (c.word === "for" || c.word === "select") mark(c.args[0]);
       if (c.word === "read") mark("REPLY");
-      if (VAR_SETTERS.has(c.word) || (depth > 0 && c.word === "export")) c.args.forEach(mark);
+      const unset = literalUnsetNames(c);
+      if (
+        (VAR_SETTERS.has(c.word) && !(unset && stages.length === 1 && !unset.includes("IFS"))) ||
+        (depth > 0 && c.word === "export")
+      ) {
+        c.args.forEach(mark);
+      }
       if (c.word === "printf" || c.word === "print") {
         const at = c.args.indexOf("-v");
         mark(at >= 0 ? c.args[at + 1] : c.args.find((t) => /^-v./.test(t))?.slice(2));
@@ -1621,10 +1719,12 @@ function markOpaqueVars(cmd: string, scan: ShellScan, opaque: OpaqueVars): void 
     }
   }
   if (depth !== 0) opaque.all = true;
+  return conditional;
 }
 
 function knownVar(name: string, ctx: ShellCtx): string | undefined {
-  if (ctx.opaque.all || ctx.opaque.names.has(name)) return undefined;
+  if (ctx.opaque.all || ctx.opaque.names.has(name) || ctx.opaque.defaultAssignments.has(name))
+    return undefined;
   return ctx.vars[name] ?? ctx.env[name];
 }
 
@@ -1640,8 +1740,12 @@ function expandVars(word: string, ctx: ShellCtx): string {
 // Unquoted text splits on whitespace and on every character IFS is set to on
 // the line.
 function splitWords(text: string, ctx: ShellCtx): string[] {
+  return text.split(fieldSeparator(ctx)).filter(Boolean);
+}
+
+function fieldSeparator(ctx: ShellCtx): RegExp {
   const extra = ctx.opaque.ifs.replace(/[\\\]^-]/g, "\\$&");
-  return text.split(new RegExp(`[ \t\n${extra}]+`)).filter(Boolean);
+  return new RegExp(`[ \t\n${extra}]+`);
 }
 
 // A command word with its variables filled in; null when one of them is not
@@ -1847,7 +1951,10 @@ function stageForms(c: Command, ctx: ShellCtx, seg: ShellSegment): Command[] {
     if (form.word !== "git") continue;
     // bash matches a glob after it fills in variables and substitutions
     // (`S=st; git ${S}a?h clear`).
-    for (const filled of [form.args, ...subcommandReadings(form.args, ctx, seg)]) {
+    for (const filled of [
+      form.args,
+      ...subcommandReadings(form.args, ctx, seg, form.expansionQuotes),
+    ]) {
       for (const args of globSubcommandReadings(filled)) {
         forms.push(reparse(["git", ...args], form));
         // bash expands a brace list before it fills in variables, so a
@@ -1964,8 +2071,21 @@ function commandForms(c: Command, ctx: ShellCtx, seg: ShellSegment): Command[] {
   return forms;
 }
 
-function trackState(c: Command, ctx: ShellCtx, seg: ShellSegment): void {
+function trackState(c: Command, ctx: ShellCtx, seg: ShellSegment, conditional: boolean): void {
+  const unset = literalUnsetNames(c);
+  if (VAR_SETTERS.has(c.typed) || c.typed === "print" || c.typed === "printf") {
+    for (const arg of c.args) {
+      const name = /^[A-Za-z_]\w*/.exec(arg)?.[0];
+      if (!name) continue;
+      // An unset can fail when the declaration made the variable readonly.
+      if (unset && ctx.gitDeclarations.has(name)) ctx.opaque.names.add(name);
+      ctx.gitDeclarations.delete(name);
+    }
+    if (c.typed === "read") ctx.gitDeclarations.delete("REPLY");
+  }
   const assigned = (name: string, value: string): void => {
+    ctx.gitDeclarations.delete(name);
+    ctx.unsetVars.delete(name);
     // A name assigned after `||` may keep its earlier value.
     if (ctx.after === "&&") ctx.chained.add(name);
     else if (ctx.after === "||") ctx.opaque.names.add(name);
@@ -1992,6 +2112,19 @@ function trackState(c: Command, ctx: ShellCtx, seg: ShellSegment): void {
         ctx.env[name] = value;
       } else ctx.vars[name] = value;
     }
+  } else if (unset) {
+    for (const name of unset) {
+      if (conditional || ctx.after === "||") {
+        ctx.opaque.names.add(name);
+        continue;
+      }
+      if (ctx.after === "&&") ctx.chained.add(name);
+      delete ctx.vars[name];
+      delete ctx.env[name];
+      ctx.exported.delete(name);
+      ctx.guesses.delete(name);
+      ctx.unsetVars.add(name);
+    }
   } else if (c.typed === "export") {
     for (const t of c.args) {
       const m = t.match(/^([A-Za-z_][A-Za-z0-9_]*)(?:=(.*))?$/s);
@@ -1999,8 +2132,16 @@ function trackState(c: Command, ctx: ShellCtx, seg: ShellSegment): void {
       const name = m[1] as string;
       if (m[2] !== undefined) assigned(name, m[2]);
       const value = m[2] ?? ctx.vars[name];
-      if (value !== undefined) ctx.env[name] = value;
-      else ctx.exported.add(name);
+      if (value !== undefined) {
+        ctx.env[name] = value;
+        delete ctx.vars[name];
+      } else ctx.exported.add(name);
+    }
+  } else if (SCALAR_DECLARATIONS.has(c.typed) && c.args.every((arg) => !/^[-+]/.test(arg))) {
+    for (const arg of c.args) {
+      const assignment = /^([A-Za-z_]\w*)=(.*)$/s.exec(arg);
+      if (assignment && !conditional && ctx.after !== "&&" && ctx.after !== "||")
+        ctx.gitDeclarations.set(assignment[1] as string, assignment[2] ?? "");
     }
   } else if (c.typed === "read" && c.hereStrings[0] !== undefined) {
     // `read -r G <<< 'git push'`: the here-string is what the names may hold.
@@ -2330,7 +2471,7 @@ function hasShortNoVerify(token: string): boolean {
 function checkGitHookSkips(c: Command, ctx: ShellCtx, seg: ShellSegment, cmd: string): void {
   // A command word the hook cannot read (`$G commit`) may be git.
   if (c.word !== "git" && !c.typed.includes("$")) return;
-  const readings = c.word === "git" ? subcommandReadings(c.args, ctx, seg) : [];
+  const readings = c.word === "git" ? subcommandReadings(c.args, ctx, seg, c.expansionQuotes) : [];
   for (const args of [c.args, ...readings]) checkHookSkipArgs(args, c, ctx, cmd);
 }
 
@@ -2440,6 +2581,7 @@ interface RefUpdate {
   /** Refspecs as written; null when git picks them (`git push`, `git push origin`). */
   refspecs: string[] | null;
   everyBranch: boolean;
+  mirror: boolean;
   /** `--force`, `-f` or `--force-with-lease`. */
   forced: boolean;
   /** `send-pack --stdin` reads its refs from stdin. */
@@ -2455,18 +2597,26 @@ interface GitGlobals {
   dirs: string[];
   otherRepo: boolean;
   configKeys: string[];
+  aliases?: Map<string, string | { env: string }>;
 }
 
-function readGitGlobals(args: string[]): GitGlobals {
+function readGitGlobals(args: string[], readAliases = false): GitGlobals {
   const g: GitGlobals = { sub: 0, dirs: [], otherRepo: false, configKeys: [] };
   let i = 0;
   while (i < args.length && (args[i] as string).startsWith("-")) {
     const t = args[i] as string;
     const next = args[i + 1] ?? "";
     if (t === "-C") g.dirs.push(next);
-    else if (t === "-c" || t === "--config-env") g.configKeys.push(next.split("=")[0] as string);
-    else if (t.startsWith("--config-env=")) {
-      g.configKeys.push(t.slice("--config-env=".length).split("=")[0] as string);
+    else if (t === "-c" || t === "--config-env" || t.startsWith("--config-env=")) {
+      const entry = t.startsWith("--config-env=") ? t.slice("--config-env=".length) : next;
+      const equals = entry.indexOf("=");
+      const key = equals < 0 ? entry : entry.slice(0, equals);
+      g.configKeys.push(key);
+      if (readAliases && key.toLowerCase().startsWith("alias.")) {
+        const value = equals < 0 ? "" : entry.slice(equals + 1);
+        g.aliases ??= new Map();
+        g.aliases.set(key.slice(6).toLowerCase(), t === "-c" ? value : { env: value });
+      }
     } else if (/^--(?:git-dir|work-tree)(?:=|$)/.test(t)) g.otherRepo = true;
     i += t === "-c" || t === "--config-env" || GIT_VALUE_OPTS.has(t) ? 2 : 1;
   }
@@ -2479,16 +2629,26 @@ function readGitGlobals(args: string[]): GitGlobals {
 // trusts is filled in. Any other word is read as nothing, which leaves the next
 // word as the subcommand (`git $UNSET push`), as `push`, and as each guess the
 // line holds: a variable's guess, or a substitution's printed text.
-function subcommandReadings(args: string[], ctx: ShellCtx, seg: ShellSegment): string[][] {
+function hasQuotedExpansion(quotes: Command["expansionQuotes"][number]): boolean {
+  return quotes !== undefined && [...quotes.values()].includes(true);
+}
+
+function subcommandReadings(
+  args: string[],
+  ctx: ShellCtx,
+  seg: ShellSegment,
+  quotes?: Command["expansionQuotes"],
+): string[][] {
   const at = readGitGlobals(args).sub;
   const word = args[at];
   if (word === undefined || !/[$`]/.test(word)) return [];
+  const quoted = hasQuotedExpansion(quotes?.[at]);
   const put = (text: string): string[] => [
     ...args.slice(0, at),
-    ...splitWords(text, ctx),
+    ...(quoted ? [text] : splitWords(text, ctx)),
     ...args.slice(at + 1),
   ];
-  const trusted = trustedSubcommandReading(args, ctx);
+  const trusted = trustedSubcommandReading(args, ctx, quotes);
   if (trusted) return [trusted];
   const guessed = word.replace(VAR_REF_RE, (m, braced, bare) => {
     const name = (braced ?? bare) as string;
@@ -2507,13 +2667,164 @@ function subcommandReadings(args: string[], ctx: ShellCtx, seg: ShellSegment): s
 
 // The arguments with variables in the subcommand word filled in; null when the
 // word holds none, or one the hook does not trust.
-function trustedSubcommandReading(args: string[], ctx: ShellCtx): string[] | null {
+function trustedSubcommandReading(
+  args: string[],
+  ctx: ShellCtx,
+  quotes?: Command["expansionQuotes"],
+): string[] | null {
   const at = readGitGlobals(args).sub;
   const word = args[at];
   if (word === undefined || !/[$`]/.test(word)) return null;
   const trusted = expandVars(word, ctx);
   if (/[$`]/.test(trusted)) return null;
-  return [...args.slice(0, at), ...splitWords(trusted, ctx), ...args.slice(at + 1)];
+  const words = hasQuotedExpansion(quotes?.[at]) ? [trusted] : splitWords(trusted, ctx);
+  return [...args.slice(0, at), ...words, ...args.slice(at + 1)];
+}
+
+function expandGitWord(
+  word: string,
+  quotes: ReadonlyMap<number, boolean> | undefined,
+  lookup: Parameters<typeof expandShellParameter>[1],
+  ctx: ShellCtx,
+): string[] | null {
+  if (!quotes?.size) return null;
+  const separator = fieldSeparator(ctx);
+  const fields: string[] = [];
+  let field = "";
+  let end = 0;
+  let quoted = false;
+  let unread = false;
+  const push = (): void => {
+    if (field || quoted) fields.push(field);
+    field = "";
+    quoted = false;
+  };
+  const expanded = expandShellParameter(word, lookup, (value, from, to) => {
+    if (!quotes.has(from)) {
+      unread = true;
+      return;
+    }
+    field += word.slice(end, from);
+    end = to;
+    if (quotes.get(from)) {
+      field += value;
+      quoted = true;
+    } else {
+      if (ctx.opaque.ifsUnread) unread = true;
+      const [first = "", ...rest] = value.split(separator);
+      field += first;
+      for (const piece of rest) {
+        push();
+        field = piece;
+      }
+    }
+  });
+  if (expanded === null || unread) return null;
+  field += word.slice(end);
+  push();
+  return fields;
+}
+
+function gitShellParameter(
+  name: string,
+  ctx: ShellCtx,
+  assignsDefault: boolean,
+): string | undefined | null {
+  // The shell parameter expander uses undefined for a known unset variable.
+  const defaults = ctx.opaque.defaultAssignments.get(name);
+  if (defaults !== undefined && !(assignsDefault && defaults === 1)) return null;
+  const declared = ctx.gitDeclarations.get(name);
+  if (declared !== undefined) return /[$`]/.test(declared) ? null : declared;
+  if (ctx.opaque.all || ctx.opaque.names.has(name)) return null;
+  if (ctx.unsetVars.has(name)) return undefined;
+  const stored = Object.hasOwn(ctx.vars, name)
+    ? ctx.vars[name]
+    : Object.hasOwn(ctx.env, name)
+      ? ctx.env[name]
+      : undefined;
+  return stored === undefined || /[$`]/.test(stored) ? null : stored;
+}
+
+function expandedGitArgs(c: Command, ctx: ShellCtx, seg: ShellSegment): string[] | null {
+  if (!c.expandedArgs.some(Boolean)) return null;
+  const args: string[] = [];
+  let sub: string | undefined;
+  let value = false;
+  let configValue = false;
+  let inlineAlias = false;
+  let changed = false;
+  for (const [i, word] of c.args.entries()) {
+    const guarded = sub === undefined || GUARDED_GIT_SUBCOMMANDS.includes(sub);
+    const quotes = c.expansionQuotes[i];
+    const canSplit = !quotes?.size || [...quotes.values()].includes(false);
+    const canBeFlag = /^[-$`]/.test(word) && !/^--[^$=]+=/.test(word);
+    const nestedCommand = sub === "stash" || sub === "submodule" || sub === "subtree";
+    let words = [word];
+    const operationWord =
+      configValue ||
+      inlineAlias ||
+      (guarded && !value && (sub === undefined || canBeFlag || nestedCommand));
+    if (c.expandedArgs[i] && (operationWord || (guarded && canSplit))) {
+      const script = word === SUBSTITUTION && seg.subs.length === 1 ? seg.subs[0] : undefined;
+      const literal =
+        script === undefined ? undefined : /^echo[ \t]+([A-Za-z][\w-]*)[ \t]*$/.exec(script)?.[1];
+      const branch =
+        script !== undefined && CURRENT_BRANCH_SUB_RE.test(script) ? branchIn(ctx.dir, ctx) : null;
+      const lookup = (name: string, assignsDefault: boolean) =>
+        gitShellParameter(name, ctx, assignsDefault);
+      const known = literal ?? branch;
+      let expanded =
+        known === null
+          ? expandGitWord(word, quotes, lookup, ctx)
+          : canSplit
+            ? ctx.opaque.ifsUnread
+              ? null
+              : splitWords(known, ctx)
+            : [known];
+      if (expanded === null) {
+        pendingAsks.push(UNREAD_COMMAND_ASK);
+        // A literal default may still expose a block when the variable is unset.
+        if (/\$\{[A-Za-z_]\w*:[-=]/.test(word)) {
+          expanded = expandGitWord(
+            word,
+            quotes,
+            (name, assignsDefault) => lookup(name, assignsDefault) ?? undefined,
+            ctx,
+          );
+        }
+      }
+      if (expanded !== null) {
+        if (!operationWord && expanded.length > 1) pendingAsks.push(UNREAD_COMMAND_ASK);
+        changed ||= expanded.length !== 1 || expanded[0] !== word;
+        words = expanded;
+      }
+    }
+    args.push(...words);
+    for (const arg of words) {
+      if (arg === "--" && sub !== undefined && !value && !inlineAlias) {
+        args.push(...c.args.slice(i + 1));
+        return changed ? args : null;
+      }
+      if (value) {
+        value = false;
+        configValue = false;
+      } else if (sub === undefined) {
+        if (!arg.startsWith("-")) {
+          sub = arg;
+          inlineAlias = gitAlias(readGitGlobals(args, true), sub) !== undefined;
+        } else {
+          configValue = arg === "-c" || arg === "--config-env";
+          value = GIT_VALUE_OPTS.has(arg) || configValue;
+        }
+      } else if (sub === "commit") value = COMMIT_VALUE_FLAGS.has(arg);
+      else if (sub === "push" || sub === "send-pack") {
+        value = REF_UPDATE_VALUE_OPTS[sub].has(gitRiskOption(sub, arg));
+      } else {
+        value = arg === "--pathspec-from-file" || (sub === "restore" && arg === "--source");
+      }
+    }
+  }
+  return changed ? args : null;
 }
 
 // Null when the args are not a ref update, or one that changes nothing
@@ -2536,6 +2847,7 @@ function readRefUpdate(args: string[]): (RefUpdate & { globals: GitGlobals }) | 
   const subtree = verb === "subtree push";
   const positional: string[] = [];
   let everyBranch = false;
+  let mirror = false;
   let tagsOnly = false;
   let forced = false;
   let fromStdin = false;
@@ -2543,12 +2855,14 @@ function readRefUpdate(args: string[]): (RefUpdate & { globals: GitGlobals }) | 
   let optionsEnded = false;
   let repoRemote: string | undefined;
   for (let j = i + 1; j < args.length; j++) {
-    const t = args[j] as string;
+    const word = args[j] as string;
+    const t = optionsEnded ? word : gitRiskOption(verb, word);
     if (optionsEnded || !t.startsWith("-")) positional.push(t);
     else if (t === "--") optionsEnded = true;
     // For `git subtree`, `-d` is --debug.
     else if (!subtree && /^(?:-n|--dry-run|-d|--delete)$/.test(t)) return null;
-    else if (t === "--all" || t === "--branches" || t === "--mirror") everyBranch = true;
+    else if (t === "--mirror") mirror = true;
+    else if (t === "--all" || t === "--branches") everyBranch = true;
     else if (t === "--tags") tagsOnly = true;
     else if (t === "--stdin") fromStdin = true;
     else if (t === "--force" || t.startsWith("--force-with-lease")) forced = true;
@@ -2569,11 +2883,11 @@ function readRefUpdate(args: string[]): (RefUpdate & { globals: GitGlobals }) | 
     refspecs = refs.slice(0, 1);
   } else if (verb === "send-pack") {
     // Without refs, send-pack updates every ref both sides have.
-    refspecs = refs.length > 0 || everyBranch || fromStdin ? refs : [":"];
+    refspecs = refs.length > 0 || everyBranch || mirror || fromStdin ? refs : [":"];
   } else {
     refspecs = refs.length > 0 ? refs : tagsOnly ? [] : null;
   }
-  return { verb, remote, refspecs, everyBranch, forced, fromStdin, submodules, globals };
+  return { verb, remote, refspecs, everyBranch, mirror, forced, fromStdin, submodules, globals };
 }
 
 // `git config` values a push depends on, by canonical key (section and name
@@ -2754,9 +3068,9 @@ function mayBeWord(word: string | undefined, names: string[]): boolean {
   return braced === null || braced.some((w) => names.includes(w));
 }
 
-function trackRepo(c: ParsedShellCommand, ctx: ShellCtx): void {
+function trackRepo(c: Command, ctx: ShellCtx): void {
   if (c.word !== "git") return;
-  const words = trustedSubcommandReading(c.args, ctx) ?? c.args;
+  const words = trustedSubcommandReading(c.args, ctx, c.expansionQuotes) ?? c.args;
   const globals = readGitGlobals(words);
   const sub = words[globals.sub];
   // A subcommand the hook cannot read may be `remote` or `config`.
@@ -3068,21 +3382,38 @@ function checkGitPush(
   let unknown = input.unknown;
   const typed = [...c.args, ...input.words];
   const braced: string[] = [];
-  for (const arg of typed) {
+  const quotes: Command["expansionQuotes"] = [];
+  for (const [i, arg] of typed.entries()) {
+    if (hasQuotedExpansion(c.expansionQuotes[i])) {
+      braced.push(arg);
+      quotes.push(c.expansionQuotes[i]);
+      continue;
+    }
     const words = braceExpand(arg);
     if (words === null) unknown = true;
     braced.push(...(words ?? [arg]));
+    for (let j = 0; j < (words?.length ?? 1); j++) quotes.push(undefined);
   }
-  const split = braced.flatMap((arg) => {
+  const splitQuotes: Command["expansionQuotes"] = [];
+  const split = braced.flatMap((arg, i) => {
+    if (quotes[i]) {
+      splitQuotes.push(quotes[i]);
+      return [arg];
+    }
     const filled = arg.replace(VAR_REF_RE, (m, bracedName, bare) => {
       const name = (bracedName ?? bare) as string;
       return ctx.guesses.get(name) ?? knownVar(name, ctx) ?? m;
     });
-    return filled === arg ? [arg] : splitWords(filled, ctx);
+    const words = filled === arg ? [arg] : splitWords(filled, ctx);
+    for (const _ of words) splitQuotes.push(undefined);
+    return words;
   });
   const readings = [typed, braced, split];
   if (c.word === "git") {
-    readings.push(...readings.flatMap((args) => subcommandReadings(args, ctx, seg)));
+    const allQuotes = [c.expansionQuotes, quotes, splitQuotes];
+    readings.push(
+      ...readings.flatMap((args, i) => subcommandReadings(args, ctx, seg, allQuotes[i])),
+    );
   }
   const read = new Set<string>();
   for (const args of readings) {
@@ -3135,7 +3466,7 @@ function checkRefUpdate(
     const value = r === null ? undefined : config()?.get(`remote.${r}.mirror`)?.at(-1);
     return value !== undefined && !/^(?:false|no|off|0)$/i.test(value);
   };
-  const mirrorForced = args.includes("--mirror") || mirrored();
+  const mirrorForced = u.mirror || mirrored();
   let toMain = u.everyBranch || mirrorForced;
   let forcedSpec = false;
   // A refspec without a destination goes where the remote's `push` lines map
@@ -3186,7 +3517,9 @@ function checkRefUpdate(
   }
   // The generic force check can yield only after this contextual reading
   // proves every destination is outside main and master.
-  const plainForce = args.some((arg) => arg === "--force" || /^-[a-zA-Z]*f[a-zA-Z]*$/.test(arg));
+  const plainForce = gitRiskWords(u.verb, args.slice(u.globals.sub + 1)).some(
+    (arg) => arg === "--force" || /^-[a-zA-Z]*f[a-zA-Z]*$/.test(arg),
+  );
   if (allowedChecks.has("git-force-push") && plainForce && (unknown || u.submodules)) {
     block(
       `git ${u.verb} --force has an unresolved destination and may overwrite main or master`,
@@ -4465,6 +4798,80 @@ function destructiveWithMoreWords(c: Command): boolean {
   return GUARDED_GIT_SUBCOMMANDS.includes(sub) && sub !== "push" && sub !== "send-pack";
 }
 
+let gitBuiltins: Set<string> | undefined;
+
+function splitGitAlias(alias: string): string[] | null {
+  const words: string[] = [];
+  const tokens = /[ \t\r\n]*((?:[^ \t\r\n'"\\]|\\[\s\S]|'[^']*'|"(?:[^"\\]|\\[\s\S])*")+)/y;
+  let end = 0;
+  for (let token = tokens.exec(alias); token; token = tokens.exec(alias)) {
+    const word = token[1] ?? "";
+    words.push(
+      word.replace(
+        /'([^']*)'|"((?:[^"\\]|\\[\s\S])*)"|\\([\s\S])/g,
+        (_, single, double, escaped) => single ?? escaped ?? double.replace(/\\([\s\S])/g, "$1"),
+      ),
+    );
+    end = tokens.lastIndex;
+  }
+  return /^[ \t\r\n]*$/.test(alias.slice(end)) ? words : null;
+}
+
+function gitAlias(globals: GitGlobals, sub: string): string | { env: string } | undefined {
+  const alias = globals.aliases?.get(sub.toLowerCase());
+  if (alias === undefined) return undefined;
+  if (!gitBuiltins) {
+    const result = spawnSync("git", ["--list-cmds=builtins"], {
+      encoding: "utf8",
+      timeout: SECRET_SCAN_MS,
+      stdio: ["ignore", "pipe", "ignore"],
+    });
+    if (result.status === 0) gitBuiltins = new Set(result.stdout.split("\n"));
+  }
+  return gitBuiltins?.has(sub) ? undefined : alias;
+}
+
+function checkInlineGitAlias(c: Command, ctx: ShellCtx, depth: number, cmd: string): void {
+  const globals = readGitGlobals(c.args, true);
+  const definition = gitAlias(globals, c.args[globals.sub] ?? "");
+  if (definition === undefined) return;
+  const env = { ...ctx.env, ...c.env };
+  let alias: string;
+  if (typeof definition === "string") alias = definition;
+  else {
+    const name = definition.env;
+    const opaque =
+      ctx.opaque.all || ctx.opaque.names.has(name) || ctx.opaque.defaultAssignments.has(name);
+    const value = Object.hasOwn(env, name) ? env[name] : undefined;
+    if (value === undefined || /[$`]/.test(value) || (opaque && !Object.hasOwn(c.env, name))) {
+      pendingAsks.push(UNREAD_COMMAND_ASK);
+      return;
+    }
+    alias = value;
+  }
+  if (depth >= MAX_DEPTH) block("git alias nesting too deep to analyze", cmd);
+
+  const tail = c.args.slice(globals.sub + 1);
+  const inner = forkCtx({ ...ctx, env });
+  if (alias.startsWith("!")) {
+    const script = joinContinuations(alias.slice(1));
+    if (/\$(?:[1-9@*#]|\{[#!]?(?:[1-9][0-9]*|[@*#]))/.test(script)) {
+      pendingAsks.push(UNREAD_COMMAND_ASK);
+    }
+    const dir = gitRepoDir(c, globals, ctx, env);
+    inner.dir = dir === null ? null : (repoLocation(dir)?.top ?? dir);
+    inner.elseDirs = [];
+    analyzeCommand([script, ...tail.map(shellQuote)].join(" "), depth + 1, inner);
+  } else {
+    const words = splitGitAlias(alias);
+    if (!words?.length) return;
+    inner.dir = changeDirs(ctx.dir, c.chdirs);
+    inner.elseDirs = [];
+    const argv = [...c.args.slice(0, globals.sub), ...words, ...tail];
+    analyzeCommand(["git", ...argv.map(shellQuote)].join(" "), depth + 1, inner);
+  }
+}
+
 // `HUSKY=0 bash -c '...'`: the script runs with the assignments in front.
 function unwrapShellStage(
   c: Command,
@@ -4595,9 +5002,10 @@ function analyzeSegment(
   chained: boolean,
   plainCdPrefix: boolean,
   fed: boolean,
+  conditional = false,
 ): void {
   const text = seg.clean;
-  const stages = splitPipes(text).map(parseCommand);
+  const stages = splitPipes(text).map((stage) => parseCommand(stage, true));
   const rmDirs = !chained
     ? undefined
     : plainCdPrefix && stages.length === 1
@@ -4632,6 +5040,7 @@ function analyzeSegment(
         word: lead.toLowerCase(),
         typed: lead,
         args: leadArgs,
+        expansionQuotes: [],
         chdirs: [],
         viaXargs: false,
         xargsReshapes: false,
@@ -4656,7 +5065,17 @@ function analyzeSegment(
         checkSecretReaders(c, at, text);
         checkGhWrites(c, at, text);
         checkGitHookSkips(c, at, seg, text);
-        if (c.word === "git") checkGitCommitPolicy(c, at, text);
+        if (c.word === "git") {
+          const args = expandedGitArgs(c, at, seg);
+          const effective = args ? { ...c, args, expandedArgs: [], expansionQuotes: [] } : c;
+          checkGitCommitPolicy(effective, at, text);
+          checkInlineGitAlias(effective, at, depth, text);
+          if (args) {
+            checkGitWords(effective, at, text, seg.clean);
+            checkGitHookSkips(effective, at, seg, text);
+            checkMainPush(effective, at, stages[i - 1], seg, text);
+          }
+        }
         checkMainPush(c, at, stages[i - 1], seg, text);
         unwrapShellStage(c, stages[i - 1], seg, at, depth);
         if (forms.length === 1) trackRepo(c, at);
@@ -4679,7 +5098,7 @@ function analyzeSegment(
     // Pipeline stages and background commands run in subshells, so only a
     // lone foreground command changes state.
     if (stages.length === 1 && seg.joiner !== "&") {
-      trackState(typed, ctx, seg);
+      trackState(typed, ctx, seg, conditional);
       // Another form may define an alias (`{alias,p=...}`, `=alias p=...`).
       for (const c of forms) if (c !== typed) trackAliases(c, ctx, 0);
     }
@@ -4722,7 +5141,7 @@ function analyzeReading(cmd: string, scan: ShellScan, depth: number, inherited: 
     ...inherited,
     unterminated: scan.unterminated || inherited.unterminated,
   });
-  markOpaqueVars(cmd, scan, base.opaque);
+  const conditional = markOpaqueVars(cmd, scan, base.opaque);
   // Each subshell scope starts from a copy of its parent's state when its
   // first command is reached, and never writes back.
   const scopes = new Map<number, ShellCtx>([[0, base]]);
@@ -4781,6 +5200,7 @@ function analyzeReading(cmd: string, scan: ShellScan, depth: number, inherited: 
       chained,
       plainCdPrefix,
       fedByDownload(scanned.feed) || fedByDownload(first?.feed),
+      conditional.has(scanned),
     );
     // The parser strips wrappers and quotes, which can hide a non-cd command.
     plainCdPrefix &&=
