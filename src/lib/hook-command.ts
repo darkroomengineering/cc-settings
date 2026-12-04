@@ -1497,6 +1497,43 @@ export function parseShellCommand(
   };
 }
 
+export function expandShellParameter(
+  word: string,
+  lookup: (name: string, assignsDefault: boolean) => string | undefined | null,
+): string | null {
+  const reference = /\$\{([A-Za-z_]\w*)([^{}]*)\}|\$([A-Za-z_]\w*)/g;
+  if (/[$`]/.test(word.replace(reference, ""))) return null;
+  let unresolved = false;
+  const out = word.replace(reference, (raw, braced, modifier = "", bare) => {
+    const value = lookup(braced ?? bare, modifier.startsWith(":="));
+    const defaultWord = /^:[-=]([^$`]*)$/.exec(modifier)?.[1];
+    let expanded: string | undefined;
+    if (value !== null) {
+      if (defaultWord !== undefined) expanded = value || defaultWord;
+      else if (modifier === "") expanded = value ?? "";
+      else if (value !== undefined) {
+        const removal = /^([#%])([A-Za-z0-9_./-]*)$/.exec(modifier);
+        const slice = /^:([0-9]+):([0-9]+)$/.exec(modifier);
+        if (removal) {
+          const literal = removal[2] ?? "";
+          expanded =
+            removal[1] === "#" && value.startsWith(literal)
+              ? value.slice(literal.length)
+              : removal[1] === "%" && value.endsWith(literal)
+                ? value.slice(0, value.length - literal.length)
+                : value;
+        } else if (slice) {
+          const offset = Number(slice[1]);
+          expanded = value.slice(offset, offset + Number(slice[2]));
+        }
+      }
+    }
+    if (expanded === undefined) unresolved = true;
+    return expanded ?? raw;
+  });
+  return unresolved ? null : out;
+}
+
 export const SHELLS = new Set(["bash", "sh", "zsh", "dash", "ksh", "csh", "tcsh", "fish"]);
 
 // The script a shell's `-c` runs: the first operand after the options, as in
