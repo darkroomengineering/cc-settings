@@ -563,12 +563,29 @@ const PACKAGE_MANAGER_VALUE_FLAGS = new Set([
   "-C",
 ]);
 const NPX_EXCEPTIONS = new Set(["expo", "react-doctor", "deslop"]);
+const NPX_PACKAGE_FLAG = /^(?:--package(?:=(.*))?|-p)$/s;
 
-function checkNpx(args: string[], runner: string, cmd: string): void {
-  const pkg = args.find((arg) => !/^(?:--|-[yq]|--(?:yes|no|no-install|quiet))$/.test(arg));
-  if (pkg && !NPX_EXCEPTIONS.has(pkg) && !/^(?:-[hv]|--help|--version)$/.test(pkg)) {
-    block(`Use bunx <package> instead of ${runner} <package>`, cmd);
+function checkNpx(args: string[], runner: string, cmd: string, packages: string[] = []): void {
+  const reason = `Use bunx <package> instead of ${runner} <package>`;
+  let options = true;
+  let commandFound = false;
+  for (let at = 0; at < args.length; at++) {
+    const arg = args[at] as string;
+    if (options && arg === "--") {
+      options = false;
+      continue;
+    }
+    const pkg = options ? NPX_PACKAGE_FLAG.exec(arg) : null;
+    if (pkg) {
+      packages.push(pkg[1] ?? args[++at] ?? "");
+      continue;
+    }
+    if (commandFound || (options && /^(?:-[yq]|--(?:yes|no|no-install|quiet))$/.test(arg)))
+      continue;
+    if (!NPX_EXCEPTIONS.has(arg) && !/^(?:-[hv]|--help|--version)$/.test(arg)) block(reason, cmd);
+    commandFound = true;
   }
+  if (packages.some((pkg) => !NPX_EXCEPTIONS.has(pkg))) block(reason, cmd);
 }
 
 function checkPackageManager(c: Command, cmd: string): void {
@@ -578,8 +595,12 @@ function checkPackageManager(c: Command, cmd: string): void {
   }
   if (c.word !== "npm" && c.word !== "pnpm" && c.word !== "yarn") return;
   let at = 0;
+  const packages: string[] = [];
   while (c.args[at]?.startsWith("-")) {
-    at += PACKAGE_MANAGER_VALUE_FLAGS.has(c.args[at] as string) ? 2 : 1;
+    const arg = c.args[at++] as string;
+    const pkg = c.word === "npm" ? NPX_PACKAGE_FLAG.exec(arg) : null;
+    if (pkg) packages.push(pkg[1] ?? c.args[at++] ?? "");
+    else if (PACKAGE_MANAGER_VALUE_FLAGS.has(arg)) at++;
   }
   if (c.word === "yarn") {
     const group = c.args[at];
@@ -593,7 +614,7 @@ function checkPackageManager(c: Command, cmd: string): void {
   const action = c.args[at];
   // `npm exec` and its alias `npm x` are npx under another name.
   if (c.word === "npm" && (action === "exec" || action === "x")) {
-    checkNpx(c.args.slice(at + 1), `npm ${action}`, cmd);
+    checkNpx(c.args.slice(at + 1), `npm ${action}`, cmd, packages);
     return;
   }
   const replacement =
@@ -607,19 +628,40 @@ function checkPackageManager(c: Command, cmd: string): void {
   if (replacement) block(`Use ${replacement} instead of ${c.word} ${action}`, cmd);
 }
 
-function checkGitAdd(args: string[], cmd: string): void {
+function checkGitAdd(args: string[], cwd: string | null, cmd: string) {
   let options = true;
+  const paths: string[] = [];
+  const top = cwd === null ? undefined : repoLocation(cwd)?.top;
+  let preview = false;
+  let trackedOnly = false;
+  let force = false;
   for (let at = 0; at < args.length; at++) {
     const arg = args[at] as string;
-    if (options && arg === "--") options = false;
+    if (options && arg === "--") {
+      options = false;
+      continue;
+    }
     if (options && arg === "--pathspec-from-file") {
       at++;
       continue;
     }
-    if (arg === "." || (options && /^(?:--all|-[a-zA-Z]*A[a-zA-Z]*)$/.test(arg))) {
+    if (options && arg.startsWith("-")) {
+      if (/^(?:--all|-[a-zA-Z]*A[a-zA-Z]*)$/.test(arg))
+        block("Stage specific paths with git add -- <paths>", cmd);
+      preview ||= /^(?:--dry-run|--intent-to-add|-[a-zA-Z]*[nN][a-zA-Z]*)$/.test(arg);
+      trackedOnly ||= /^(?:--update|-[a-zA-Z]*u[a-zA-Z]*)$/.test(arg);
+      force ||= /^(?:--force|-[a-zA-Z]*f[a-zA-Z]*)$/.test(arg);
+      continue;
+    }
+    const path = arg.replace(/^(?::\/|:\(top\))/, "");
+    const normalized = posix.normalize(path).replace(/\/$/, "");
+    const absolute = cwd === null ? null : resolve(cwd, arg);
+    if (normalized === "." || (absolute !== null && (absolute === cwd || absolute === top))) {
       block("Stage specific paths with git add -- <paths>", cmd);
     }
+    paths.push(arg);
   }
+  return { paths: preview ? [] : paths, trackedOnly, force };
 }
 
 const CONVENTIONAL_SUBJECT =
@@ -644,22 +686,37 @@ function readCommitMessageFile(file: string, cwd: string | null): string | null 
   }
 }
 
-function checkCommitSubject(args: string[], cwd: string | null, ctx: ShellCtx, cmd: string): void {
+function checkCommitSubject(
+  args: string[],
+  cwd: string | null,
+  ctx: ShellCtx,
+  cmd: string,
+): { all: boolean; paths: string[] } {
   let message: string | null = null;
+  let all = false;
+  const paths: string[] = [];
   for (let at = 0; at < args.length; at++) {
     const arg = args[at] as string;
-    if (arg === "--") break;
-    if (arg === "--no-edit") return;
+    if (arg === "--") {
+      paths.push(...args.slice(at + 1));
+      break;
+    }
     if (arg.startsWith("--")) {
       const [flag = "", attached] = arg.split(/=(.*)/s, 2);
-      if (!COMMIT_VALUE_FLAGS.has(flag)) continue;
+      if (flag === "--all" || flag === "--no-all") all = flag === "--all";
+      if (
+        !COMMIT_VALUE_FLAGS.has(flag) &&
+        !/^(?:--cleanup|--fixup|--squash|--trailer|--pathspec-from-file)$/.test(flag)
+      )
+        continue;
       const value = attached ?? args[++at];
       if (message === null && value !== undefined) {
         if (flag === "--message") message = expandVars(value, ctx);
         if (flag === "--file") message = readCommitMessageFile(expandVars(value, ctx), cwd);
       }
-    } else if (arg.startsWith("-")) {
+    } else if (arg.startsWith("-") && arg !== "-") {
       const flagAt = arg.slice(1).search(/[mFCctuS]/) + 1;
+      if (arg.slice(1, flagAt || undefined).includes("a")) all = true;
       if (flagAt === 0 || "uS".includes(arg[flagAt] as string)) continue;
       const flag = arg[flagAt];
       const value = arg.slice(flagAt + 1) || args[++at];
@@ -667,14 +724,20 @@ function checkCommitSubject(args: string[], cwd: string | null, ctx: ShellCtx, c
         if (flag === "m") message = expandVars(value, ctx);
         if (flag === "F") message = readCommitMessageFile(expandVars(value, ctx), cwd);
       }
+    } else {
+      paths.push(arg);
     }
   }
-  const subject = message?.split(/\r?\n/, 1)[0];
-  if (subject === undefined || subject.startsWith("Merge ") || CONVENTIONAL_SUBJECT.test(subject)) {
-    return;
+  const subject = message?.replace(/^(?:[^\S\r\n]*\r?\n)+/, "").split(/\r?\n/, 1)[0];
+  if (
+    subject !== undefined &&
+    !subject.startsWith("Merge ") &&
+    !CONVENTIONAL_SUBJECT.test(subject) &&
+    !/^(?:\$|\x60)/.test(subject)
+  ) {
+    block("Start the commit message with a conventional prefix such as fix: or feat(scope):", cmd);
   }
-  if (/^(?:\$|\x60)/.test(subject)) return;
-  block("Start the commit message with a conventional prefix such as fix: or feat(scope):", cmd);
+  return { all, paths };
 }
 
 const STAGED_SECRET_PATTERNS: ReadonlyArray<readonly [string, RegExp]> = [
@@ -685,12 +748,23 @@ const STAGED_SECRET_PATTERNS: ReadonlyArray<readonly [string, RegExp]> = [
   ["sk- API key", /\bsk-(?:ant-[A-Za-z0-9_-]{16,}|[A-Za-z0-9_-]{20,})/],
 ];
 
-function stagedDiff(
-  args: string[],
-  globals: GitGlobals,
-  cwd: string,
-  env: ShellCtx["env"],
-): string {
+const SECRET_SCAN_BYTES = 1024 * 1024;
+const SECRET_SCAN_MS = 500;
+
+interface GitScan {
+  cwd: string;
+  options: string[];
+  env: NodeJS.ProcessEnv;
+}
+
+interface PendingGitAdd {
+  scan: GitScan;
+  paths: string[];
+  trackedOnly: boolean;
+  force: boolean;
+}
+
+function gitScan(args: string[], globals: GitGlobals, cwd: string, env: ShellCtx["env"]): GitScan {
   const options: string[] = [];
   for (let at = 0; at < globals.sub; at++) {
     const option = args[at] as string;
@@ -700,43 +774,79 @@ function stagedDiff(
     }
     if (GIT_VALUE_OPTS.has(option) || option === "-c" || option === "--config-env") at++;
   }
-  const gitEnv = { ...process.env };
+  const gitEnv: NodeJS.ProcessEnv = { ...process.env, GIT_OPTIONAL_LOCKS: "0" };
   for (const name of ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"]) {
     if (env[name] !== undefined) gitEnv[name] = env[name];
   }
-  try {
-    const result = spawnSync(
-      "git",
-      [
-        ...options,
-        "diff",
-        "--cached",
-        "--raw",
-        "-z",
-        "--patch",
-        "--unified=0",
-        "--no-color",
-        "--no-ext-diff",
-        "--no-textconv",
-        "--no-renames",
-        "--no-relative",
-        "--submodule=short",
-        "--",
-      ],
-      {
-        cwd,
-        env: gitEnv,
-        stdio: ["ignore", "pipe", "ignore"],
-        encoding: "utf8",
-        maxBuffer: 1024 * 1024,
-        timeout: 500,
-        killSignal: "SIGKILL",
-      },
-    );
-    return result.status === 0 && !result.error ? result.stdout : "";
-  } catch {
-    return "";
+  return { cwd, options, env: gitEnv };
+}
+
+function runGitScan(scan: GitScan, args: string[], maxBuffer = 16 * SECRET_SCAN_BYTES) {
+  return spawnSync("git", [...scan.options, ...args], {
+    cwd: scan.cwd,
+    env: scan.env,
+    stdio: ["ignore", "pipe", "ignore"],
+    encoding: "utf8",
+    maxBuffer,
+    timeout: SECRET_SCAN_MS,
+    killSignal: "SIGKILL",
+  });
+}
+
+function listScanFiles(scan: GitScan, args: string[]): string {
+  const result = runGitScan(scan, args);
+  if (result.status === 0 && !result.error) return result.stdout;
+  block("Unable to verify filenames for the commit");
+}
+
+function fileLabel(file: string): string {
+  return STAGED_SECRET_PATTERNS.some(([, pattern]) => pattern.test(file))
+    ? "[redacted path]"
+    : JSON.stringify(file);
+}
+
+function checkDotenvFilename(file: string): void {
+  const name = posix.basename(file);
+  if (name.startsWith(".env") && name !== ".env.example") {
+    block(`Staged dotenv file ${fileLabel(file)} must be removed from the index`);
   }
+}
+
+function checkSecretContent(text: string, file: string): void {
+  const match = STAGED_SECRET_PATTERNS.find(([, pattern]) => pattern.test(text));
+  if (match) block(`Staged ${match[0]} detected in ${fileLabel(file)}`);
+}
+
+function scanDiff(scan: GitScan, from: string[], paths: string[] = []): void {
+  const args = [
+    "--no-color",
+    "--no-ext-diff",
+    "--no-textconv",
+    "--no-renames",
+    "--no-relative",
+    "--submodule=short",
+    ...from,
+    "--",
+    ...paths,
+  ];
+  const names = listScanFiles(scan, [
+    "diff",
+    "--name-status",
+    "-z",
+    "--diff-filter=d",
+    ...args,
+  ]).split("\0");
+  for (let at = 1; at < names.length; at += 2) checkDotenvFilename(names[at] as string);
+
+  // SHORTCUT: secret content scan skips diffs over 1 MiB or 500 ms.
+  // ceiling: a secret inside a very large staged diff is not caught.
+  // upgrade: stream the diff when a large commit leaks a secret.
+  const patch = runGitScan(
+    scan,
+    ["diff", "--raw", "-z", "--patch", "--unified=0", ...args],
+    SECRET_SCAN_BYTES,
+  );
+  if (!patch.error && patch.status === 0) checkStagedSecrets(patch.stdout);
 }
 
 function checkStagedSecrets(diff: string): void {
@@ -744,18 +854,6 @@ function checkStagedSecrets(diff: string): void {
   if (boundary < 0) return;
   // With renames disabled, the NUL-delimited raw entries name each patch in order.
   const entries = diff.slice(0, boundary).split("\0");
-  const fileLabel = (file: string): string =>
-    STAGED_SECRET_PATTERNS.some(([, pattern]) => pattern.test(file))
-      ? "[redacted path]"
-      : JSON.stringify(file);
-  for (let at = 0; at < entries.length; at += 2) {
-    const file = entries[at + 1] ?? "";
-    const name = posix.basename(file);
-    if (!entries[at]?.endsWith(" D") && name.startsWith(".env") && name !== ".env.example") {
-      block(`Staged dotenv file ${fileLabel(file)} must be removed from the index`);
-    }
-  }
-
   let fileIndex = -1;
   let inHunk = false;
   for (const line of diff.slice(boundary + 2).split("\n")) {
@@ -765,25 +863,97 @@ function checkStagedSecrets(diff: string): void {
     } else if (line.startsWith("@@ ")) {
       inHunk = true;
     } else if (inHunk && line.startsWith("+")) {
-      const match = STAGED_SECRET_PATTERNS.find(([, pattern]) => pattern.test(line.slice(1)));
-      if (match) {
-        const file = entries[fileIndex * 2 + 1] ?? "unknown path";
-        block(`Staged ${match[0]} detected in ${fileLabel(file)}`);
-      }
+      checkSecretContent(line.slice(1), entries[fileIndex * 2 + 1] ?? "unknown path");
     }
   }
+}
+
+function readUntrackedContent(path: string): string | null {
+  try {
+    if (!lstatSync(path).isFile()) return null;
+    const fd = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW);
+    try {
+      const stat = fstatSync(fd);
+      if (!stat.isFile() || stat.size > SECRET_SCAN_BYTES) return null;
+      const buffer = Buffer.alloc(stat.size);
+      const size = readSync(fd, buffer, 0, buffer.length, 0);
+      return buffer.subarray(0, size).includes(0) ? null : buffer.toString("utf8", 0, size);
+    } finally {
+      closeSync(fd);
+    }
+  } catch {
+    return null;
+  }
+}
+
+function scanUntracked({ scan, paths, force }: PendingGitAdd): void {
+  const files = listScanFiles(scan, [
+    "ls-files",
+    "-o",
+    "-z",
+    ...(force ? [] : ["--exclude-standard"]),
+    "--",
+    ...paths,
+  ])
+    .split("\0")
+    .filter(Boolean);
+  for (const file of files) checkDotenvFilename(file);
+  const deadline = performance.now() + SECRET_SCAN_MS;
+  for (const file of files) {
+    if (performance.now() >= deadline) break;
+    const content = readUntrackedContent(resolve(scan.cwd, file));
+    if (content !== null) checkSecretContent(content, file);
+  }
+}
+
+function scanIndexPath(scan: GitScan): string | null {
+  const result = runGitScan(scan, ["rev-parse", "--path-format=absolute", "--git-path", "index"]);
+  if (!result.error && result.status === 0) return result.stdout.replace(/\n$/, "");
+  if (
+    !result.error &&
+    result.status === 128 &&
+    !scan.options.length &&
+    !scan.env.GIT_DIR &&
+    !scan.env.GIT_WORK_TREE &&
+    !repoLocation(scan.cwd)
+  )
+    return null;
+  block("Unable to verify filenames for the commit");
+}
+
+function scanTrackedChanges(scan: GitScan, paths: string[]): void {
+  const head = runGitScan(scan, ["rev-parse", "--verify", "--quiet", "HEAD"]);
+  // In an unborn branch, the cached diff already covers the index against the empty tree.
+  scanDiff(scan, !head.error && head.status === 1 ? [] : ["HEAD"], paths);
 }
 
 function checkGitCommitPolicy(c: Command, ctx: ShellCtx, cmd: string): void {
   const args = trustedSubcommandReading(c.args, ctx) ?? c.args;
   const globals = readGitGlobals(args);
   const sub = args[globals.sub];
-  if (sub === "add") checkGitAdd(args.slice(globals.sub + 1), cmd);
-  if (sub !== "commit") return;
-
+  if (sub !== "add" && sub !== "commit") return;
   const cwd = changeDirs(ctx.dir, [...c.chdirs, ...globals.dirs.filter(Boolean)]);
-  checkCommitSubject(args.slice(globals.sub + 1), cwd, ctx, cmd);
-  if (cwd !== null) checkStagedSecrets(stagedDiff(args, globals, cwd, { ...ctx.env, ...c.env }));
+  const rest = args.slice(globals.sub + 1);
+  if (sub === "add") {
+    const add = checkGitAdd(rest, cwd, cmd);
+    if (cwd !== null && add.paths.length > 0) {
+      ctx.gitAdds.push({ ...add, scan: gitScan(args, globals, cwd, { ...ctx.env, ...c.env }) });
+    }
+    return;
+  }
+
+  const { all, paths } = checkCommitSubject(rest, cwd, ctx, cmd);
+  if (cwd === null) return;
+  const scan = gitScan(args, globals, cwd, { ...ctx.env, ...c.env });
+  const index = scanIndexPath(scan);
+  if (index === null) return;
+  scanDiff(scan, ["--cached"]);
+  if (all || paths.length > 0) scanTrackedChanges(scan, all ? [] : paths);
+  for (const add of ctx.gitAdds) {
+    if (scanIndexPath(add.scan) !== index) continue;
+    scanTrackedChanges(add.scan, add.paths);
+    if (!add.trackedOnly) scanUntracked(add);
+  }
 }
 
 // --- Rule: git destructive ops --------------------------------------------
@@ -1219,6 +1389,8 @@ interface ShellCtx {
   unterminated: boolean;
   /** Shared by every scope of one line: repositories change on disk. */
   repo: RepoState;
+  /** Earlier explicit git adds may change the index seen by a commit. */
+  gitAdds: PendingGitAdd[];
   /** Shared by every scope of one line. */
   opaque: OpaqueVars;
   /** Operator in front of the command being read; null at the start of a scope. */
@@ -1325,6 +1497,7 @@ function rootCtx(): ShellCtx {
     chainDirs: [],
     unterminated: false,
     repo: { heads: new Map(), configChanged: new Set(), changed: false },
+    gitAdds: [],
     opaque: { all: false, names: new Set(), ifs: "", ifsUnread: false },
     after: null,
     chained: new Set(),
@@ -1353,6 +1526,7 @@ function cloneCtx(ctx: ShellCtx): ShellCtx {
 function forkCtx(ctx: ShellCtx): ShellCtx {
   return {
     ...cloneCtx(ctx),
+    gitAdds: [...ctx.gitAdds],
     repo: {
       heads: new Map(ctx.repo.heads),
       configChanged: new Set(ctx.repo.configChanged),
