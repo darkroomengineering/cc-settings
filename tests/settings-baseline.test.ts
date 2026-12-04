@@ -1,7 +1,5 @@
-// Settings baseline snapshot (Phase 1 of the three-way settings-merge design,
-// docs/settings-merge-three-way-design.md §1). Write-only in production —
-// these tests exist to prove the write/read round-trip works so the data is
-// trustworthy whenever a future three-way merge reads it.
+// The baseline round-trip preserves the restoration snapshot and team
+// provenance as distinct fields.
 
 import { describe, expect, test } from "bun:test";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
