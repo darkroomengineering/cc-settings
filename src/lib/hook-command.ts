@@ -323,9 +323,51 @@ interface Shared {
   text: string;
 }
 
-/** Bash deletes a backslash-newline pair before it splits words. */
-function joinContinuations(text: string): string {
-  return text.replace(/\\\r?\n/g, "");
+/** `text` as bash reads it before it splits words: a line continuation (an
+ *  unescaped backslash, then a newline) is removed outside single quotes, in
+ *  double quotes included, and kept as text inside `'...'`, `$'...'` and
+ *  comments. `\\` before a newline is an escaped backslash, so the newline
+ *  stays and ends the command. */
+export function joinContinuations(text: string): string {
+  if (!text.includes("\\")) return text;
+  const n = text.length;
+  let out = "";
+  let from = 0;
+  let quote = "";
+  for (let i = 0; i < n; ) {
+    const c = text[i] as string;
+    if (quote === "'") {
+      if (c === "'") quote = "";
+      i++;
+    } else if (c === "\\") {
+      const k = quote === "$'" ? 0 : continuationAt(text, i);
+      if (k > 0) {
+        out += text.slice(from, i);
+        i += k;
+        from = i;
+      } else {
+        i += 2;
+      }
+    } else if (quote === "$'") {
+      if (c === "'") quote = "";
+      i++;
+    } else if (quote === '"') {
+      if (c === '"') quote = "";
+      i++;
+    } else if (c === "'" || c === '"') {
+      quote = c;
+      i++;
+    } else if (c === "$" && text[i + 1] === "'") {
+      quote = "$'";
+      i += 2;
+    } else if (c === "#" && (i === 0 || /[\s;&|()<>]/.test(text[i - 1] as string))) {
+      const nl = text.indexOf("\n", i);
+      i = nl < 0 ? n : nl;
+    } else {
+      i++;
+    }
+  }
+  return from === 0 ? text : out + text.slice(from);
 }
 
 /** The length of the line continuation at `p` (a backslash, then a newline
