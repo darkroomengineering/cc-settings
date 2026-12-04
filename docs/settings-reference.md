@@ -36,24 +36,25 @@ cc-settings publishes its own extended schemas at `raw.githubusercontent.com/dar
 
 ### `env`
 
-cc-settings installs the values from `config/*.json` into the user settings `env` block.
+The full install writes these values from `config/*.json` into the user settings `env` block. The light install (`setup.sh --light`) sets none of them.
 
 | Variable | Value in config | What it does |
 |----------|-----------------|--------------|
 | `CC_CLAUDE_MD_CRITICAL_LINES` | `600` | The session-start hook reports a critical warning when the user’s `CLAUDE.md` exceeds this many lines. |
 | `CC_CLAUDE_MD_MONITOR_ENABLED` | `true` | Enables the session-start size check for the user’s `CLAUDE.md`. |
 | `CC_CLAUDE_MD_WARN_LINES` | `400` | The session-start hook warns when the user’s `CLAUDE.md` exceeds this many lines. |
-| `CC_MAX_UNREVIEWED` | `5` | Sets how many unreviewed agent results trigger a review reminder. |
-| `CC_MIN_REVIEW_SECONDS` | `60` | Warns when a commit follows the first agent spawn by less than this many seconds and the review queue reaches `CC_MAX_UNREVIEWED`. |
+| `CC_MAX_UNREVIEWED` | `5` | Sets how many agent spawns since the last successful commit or push trigger a review reminder; spawns count while the agents are still running. |
+| `CC_MIN_REVIEW_SECONDS` | `60` | After a successful commit, warns when the review queue holds at least `CC_MAX_UNREVIEWED` spawns and the oldest one is less than this many seconds old. |
 | `CC_SESSION_WORKTREE_CLEANUP_ENABLED` | `true` | Lets the session worktree hook track worktrees created during the session and clean up eligible ones at session end. |
 | `CLAUDE_CODE_ENABLE_FUNCTION_HOOKS` | `1` | Enables TypeScript function hooks such as those used by the compaction plugins. |
 | `CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS` | `1` | Enables experimental agent teams with shared tasks and teammate messaging. |
 | `CLAUDE_CODE_SCRIPT_CAPS` | `500` | Limits how many times hook scripts can run in a session. |
-| `CLAUDE_CODE_SESSION_ID` | | Claude Code supplies the session ID so the freeze script can scope its changes to the current session. |
 | `CLAUDE_CODE_SUBAGENT_MODEL` | `claude-sonnet-5-5` | Sets the default subagent model. An agent definition or an explicit model on the spawn can take precedence. |
 | `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB` | `1` | Strips credentials from subprocess environments. |
 | `ENABLE_TOOL_SEARCH` | `auto:2` | Defers MCP tool definitions when their token cost exceeds the configured share of the context window. |
 | `MCP_NEEDS_AUTH_PRUNE_KEEP` | `claude.ai Granola` | Lists comma-separated server names whose entries the MCP auth cache pruner keeps. |
+
+Claude Code also sets `CLAUDE_CODE_SESSION_ID` at runtime; the freeze script reads it to scope its lock to the current session.
 
 See the [Claude Code environment variables reference](https://code.claude.com/docs/en/env-vars) for other variables and how settings files apply them.
 

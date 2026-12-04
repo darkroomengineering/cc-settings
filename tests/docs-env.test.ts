@@ -18,22 +18,19 @@ const configured = readdirSync(CONFIG)
   });
 
 describe("docs/settings-reference.md environment table", () => {
-  test("lists every environment key in config fragments", () => {
-    const documented = new Set(rows.map((row) => row[1]));
-    const missing = configured
-      .filter(({ key }) => !documented.has(key))
-      .map(({ file, key }) => `config/${file}: ${key}`);
-    expect(missing).toEqual([]);
+  test("lists exactly the environment keys in config fragments", () => {
+    const documented = rows.map((row) => row[1]).sort();
+    expect(documented).toEqual(configured.map(({ key }) => key).sort());
   });
 
-  test("matches the config value wherever the table shows one", () => {
+  test("shows each key's config value", () => {
     const mismatches = configured.flatMap(({ file, key, value }) => {
       const expected = `\`${value}\``;
       return rows
         .filter((row) => row[1] === key)
         .map((row) => row[2]?.trim())
-        .filter((cell) => cell && cell !== expected)
-        .map((cell) => `config/${file}: ${key} expects ${expected}, found ${cell}`);
+        .filter((cell) => cell !== expected)
+        .map((cell) => `config/${file}: ${key} expects ${expected}, found ${cell || "nothing"}`);
     });
     expect(mismatches).toEqual([]);
   });
