@@ -502,9 +502,70 @@ describe("TS safety-net — git destructive → BLOCK", () => {
     ["git push --force", "git push --force"],
     ["git push -f origin main", "git push -f origin main"],
     ["git stash clear", "git stash clear"],
+    ["git reset --merge", "git reset --merge"],
+    ["git push --force origin main", "git push --force origin main"],
     ["git restore src/file.ts", "git restore src/file.ts"],
   ] as const) {
     test(name, () => expectBlock(cmd));
+  }
+});
+
+describe("TS safety-net — Git argument spellings", () => {
+  for (const [cmd, plain] of [
+    ["declare S=stash; git $S clear", "git stash clear"],
+    ["typeset S=stash; git $S clear", "git stash clear"],
+    ["f() { local S=stash; git $S clear; }; f", "git stash clear"],
+    ["readonly S=stash; git $S clear", "git stash clear"],
+    ["export S=stash; git $S clear", "git stash clear"],
+    [`S=xstash; git \${S#x} clear`, "git stash clear"],
+    [`S=stashy; git \${S%y} clear`, "git stash clear"],
+    [`S=stashzz; git \${S:0:5} clear`, "git stash clear"],
+    [`git \${S:-stash} clear`, "git stash clear"],
+    [`git \${S:=stash} clear`, "git stash clear"],
+    ["F=--merge; git reset $F", "git reset --merge"],
+    ["F=--force; git push $F origin main", "git push --force origin main"],
+    ["git -c alias.x='stash clear' x", "git stash clear"],
+    ["git -c alias.x='!git stash clear' x", "git stash clear"],
+    ["git -c alias.x='push --force' x origin main", "git push --force origin main"],
+    ["git -c 'alias.x=reset --merge' x", "git reset --merge"],
+    ["git reset --me", "git reset --merge"],
+    ["git reset --mer", "git reset --merge"],
+    ["git reset --merg", "git reset --merge"],
+    ["git reset --m", "git reset --merge"],
+    ["git push --force-w origin main", "git push --force-with-lease origin main"],
+    ["git push --force-with origin main", "git push --force-with-lease origin main"],
+    ["git push --forc origin main", "git push --force origin main"],
+    ["git checkout --pathspec-from-f=paths", "git checkout --pathspec-from-file=paths"],
+    ["git restore --staged --work file", "git restore --staged --worktree file"],
+    ["git send-pack --forc origin main", "git send-pack --force origin main"],
+  ] as const) {
+    test(`${cmd} matches ${plain}`, async () => {
+      const expected = await runSafetyNet(plain);
+      expect(expected.decision).toBe("block");
+      expect((await runSafetyNet(cmd)).decision).toBe(expected.decision);
+    });
+  }
+
+  for (const cmd of [
+    `S=stash; git \${S^} clear`,
+    "S=$(get-subcommand); git $S clear",
+    "git $(get-subcommand) clear",
+    "read S; git $S clear",
+    `F=--merge; git reset \${F^}`,
+    "F=$(get-options); git reset $F",
+    "read F; git reset $F",
+  ]) {
+    test(`asks for unread Git arguments: ${cmd}`, () => expectAsk(cmd));
+  }
+
+  for (const cmd of [
+    `git \${S:-status}`,
+    "git -c alias.x=status x",
+    "git -c alias.status='stash clear' status",
+    "git reset --mixed",
+    "git push --follow-tags",
+  ]) {
+    test(`allows ${cmd}`, () => expectAllow(cmd));
   }
 });
 
