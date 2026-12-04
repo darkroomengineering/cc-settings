@@ -165,6 +165,8 @@ describe("runCodexExec timeout", () => {
           if (error instanceof Error && "code" in error && error.code === "ESRCH") return;
           throw error;
         }
+        // On Linux an exited fixture stays visible as a zombie until its new parent reaps it.
+        if (/^\d+ \(.*\) Z /.test(await Bun.file(`/proc/${pid}/stat`).text().catch(() => ""))) return;
         await Bun.sleep(10);
       } while (performance.now() < deadline);
       throw new Error(`Fake Codex (PID ${pid}) survived the scenario timeout`);
