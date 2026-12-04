@@ -82,7 +82,8 @@ jobs:
         with:
           bun-version: ">=1.1.30"
       - run: bun install --frozen-lockfile
-      - run: bun test --parallel
+      # The parallel run skips *.acceptance.test.ts; the script runs those alone.
+      - run: bun run test
 
   schemas:
     # Fails if `bun run schemas:emit` or `bun run manifests:emit` would produce a
