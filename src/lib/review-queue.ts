@@ -15,27 +15,7 @@
 //
 // Pure logic only (no I/O) so it's unit-testable; tool-cadence.ts wraps it.
 
-import { z } from "zod";
 import { intEnv } from "./hook-config.ts";
-
-// Shape-validated the same way version-delta.ts / quota.ts schema-adjacent
-// state validate on read: review-queue.json is hand-editable and every
-// consumer (statusline.ts, tool-cadence.ts, session-start.ts, review-batch.ts)
-// must degrade to "absent"/default on corruption instead of feeding
-// NaN/garbage downstream — repo policy stated at version-delta.ts:250-256.
-const ReviewQueueStateSchema = z.object({
-  /** Agent tool calls since the last commit. */
-  awaiting: z.number().int().nonnegative(),
-  /** Epoch ms of the FIRST spawn since the last commit (oldest unreviewed work). */
-  firstSpawnAt: z.number().optional(),
-  /** Epoch ms of the last nudge — debounce so we don't nag on every spawn. */
-  firedAt: z.number().optional(),
-  /** Git HEAD SHA recorded at the last drain/observation. When HEAD advances
-   *  past this — a commit Claude didn't run (another terminal), a fast-forward
-   *  pull, or a pulled-down PR merge — the queue drains even without a local
-   *  `git commit` event. */
-  lastHead: z.string().optional(),
-});
 
 export type ReviewQueueState =
   | { kind: "empty"; lastHead?: string }
@@ -48,6 +28,25 @@ export type ReviewQueueState =
     };
 
 export function parseReviewQueueState(raw: unknown): ReviewQueueState {
+  const { z }: typeof import("zod") = require("zod");
+  // Shape-validated the same way version-delta.ts / quota.ts schema-adjacent
+  // state validate on read: review-queue.json is hand-editable and every
+  // consumer (statusline.ts, tool-cadence.ts, session-start.ts, review-batch.ts)
+  // must degrade to "absent"/default on corruption instead of feeding
+  // NaN/garbage downstream — repo policy stated at version-delta.ts:250-256.
+  const ReviewQueueStateSchema = z.object({
+    /** Agent tool calls since the last commit. */
+    awaiting: z.number().int().nonnegative(),
+    /** Epoch ms of the FIRST spawn since the last commit (oldest unreviewed work). */
+    firstSpawnAt: z.number().optional(),
+    /** Epoch ms of the last nudge — debounce so we don't nag on every spawn. */
+    firedAt: z.number().optional(),
+    /** Git HEAD SHA recorded at the last drain/observation. When HEAD advances
+     *  past this — a commit Claude didn't run (another terminal), a fast-forward
+     *  pull, or a pulled-down PR merge — the queue drains even without a local
+     *  `git commit` event. */
+    lastHead: z.string().optional(),
+  });
   const parsed = ReviewQueueStateSchema.safeParse(raw);
   const lastHead =
     typeof raw === "object" && raw !== null && "lastHead" in raw && typeof raw.lastHead === "string"

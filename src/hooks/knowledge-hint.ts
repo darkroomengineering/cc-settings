@@ -13,7 +13,6 @@
 
 import { closeSync, constants, fstatSync, openSync, readSync } from "node:fs";
 import { join } from "node:path";
-import { z } from "zod";
 import { type HookIO, processIO, readState, runHook, writeState } from "../lib/hook-runtime.ts";
 import { followsNullaFrom, rankNotes, repoNamesFrom } from "../lib/knowledge-hint.ts";
 import { type KnowledgeNote, readKnowledgeIndex } from "../lib/knowledge-index.ts";
@@ -22,10 +21,9 @@ import { isSafeSessionId } from "../lib/session-ledger.ts";
 const HINT_STATE_FILE = "knowledge-hints.json";
 const MAX_TRACKED_SESSIONS = 30;
 
-const HintStateSchema = z.object({
-  sessions: z.record(z.string(), z.array(z.string())),
-});
-type HintState = z.infer<typeof HintStateSchema>;
+interface HintState {
+  sessions: Record<string, string[]>;
+}
 
 type ToolInput = {
   command?: string;
@@ -169,7 +167,10 @@ export async function main(io: HookIO = processIO): Promise<void> {
   const sessionId = isSafeSessionId(input.session_id) ? input.session_id : "unknown";
 
   const state = await readState<HintState>(HINT_STATE_FILE, { sessions: {} });
-  const validated = HintStateSchema.safeParse(state);
+  const { z } = await import("zod");
+  const validated = z
+    .object({ sessions: z.record(z.string(), z.array(z.string())) })
+    .safeParse(state);
   const safeState: HintState = validated.success ? validated.data : { sessions: {} };
   const shown = new Set(safeState.sessions[sessionId] ?? []);
 

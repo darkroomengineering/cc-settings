@@ -21,11 +21,11 @@ import { Settings } from "../schemas/settings.ts";
 import { debug, info, success } from "./colors.ts";
 import {
   isManagedHookCommand,
-  iterCommandHooks,
   knownSafetyNetIds,
   MANAGED_BUN_PREFIX,
   parseHookCommand,
 } from "./hook-command.ts";
+import { iterCommandHooks } from "./hooks-block.ts";
 import { atomicWriteJson, readJsonOrNull } from "./json-io.ts";
 import {
   asRecord,

@@ -29,7 +29,7 @@ const RULE = "━━━━━━━━━━━━━━━━━━━━━━
 interface TrustedModules {
   audit: typeof import("../lib/audit-hooks.ts");
   fingerprint: typeof import("../lib/hooks-fingerprint.ts");
-  hookCommand: typeof import("../lib/hook-command.ts");
+  hooksBlock: typeof import("../lib/hooks-block.ts");
 }
 
 interface BootstrapResult {
@@ -170,7 +170,7 @@ function printRuntimeMismatch(result: BootstrapResult): void {
 // which are what the safety net receives, not from personal-overrides.json.
 async function liftedChecksNotice(modules: TrustedModules): Promise<string | null> {
   const settings: unknown = JSON.parse(await readFile(join(claudeDir, "settings.json"), "utf8"));
-  const lifted = modules.hookCommand.liftedSafetyNetChecks(settings);
+  const lifted = modules.hooksBlock.liftedSafetyNetChecks(settings);
   if (lifted.length === 0) return null;
   return `ℹ cc-settings: safety-net checks lifted by personal overrides: ${lifted.join(", ")}`;
 }
@@ -302,12 +302,12 @@ async function main(): Promise<void> {
     return;
   }
 
-  const [audit, fingerprint, hookCommand] = await Promise.all([
+  const [audit, fingerprint, hooksBlock] = await Promise.all([
     import("../lib/audit-hooks.ts"),
     import("../lib/hooks-fingerprint.ts"),
-    import("../lib/hook-command.ts"),
+    import("../lib/hooks-block.ts"),
   ]);
-  const modules: TrustedModules = { audit, fingerprint, hookCommand };
+  const modules: TrustedModules = { audit, fingerprint, hooksBlock };
   // Each check is independently fail-open: a crash in one must not silence
   // the others, and none may ever block session start.
   try {
