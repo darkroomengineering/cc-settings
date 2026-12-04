@@ -1081,6 +1081,7 @@ export function shellWords(stage: string, quoted?: boolean[]): string[] {
   let live = -1;
   let cut = false;
   let braces = 0; // open `${`: a `#` inside is text, not a comment
+  const lastBrace = text.lastIndexOf("}");
   const add = (s: string, expands = false): void => {
     if (cut && /^\w/.test(s)) {
       const name = /\$([A-Za-z_]\w*)$/.exec(cur);
@@ -1106,7 +1107,7 @@ export function shellWords(stage: string, quoted?: boolean[]): string[] {
     const ch = text[i] as string;
     if (/\s/.test(ch)) {
       push();
-    } else if (ch === "#" && !active && !(braces > 0 && text.includes("}", i))) {
+    } else if (ch === "#" && !active && !(braces > 0 && i <= lastBrace)) {
       break; // a comment: the rest of the line is not part of the command
     } else if (ch === "\\") {
       cut = true;
