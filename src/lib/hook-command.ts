@@ -171,6 +171,8 @@ export interface ShellScan {
   unterminated: boolean;
   /** An ANSI-C control escape, a NUL, or a CR-sensitive heredoc delimiter. */
   ambiguousForm: boolean;
+  /** The caller's maximum nesting was reached before the scan finished. */
+  nestingExceeded?: true;
   /** The command with each line continuation this reading removed: the text
    *  the shell parses, as far as the scan can tell. */
   text: string;
@@ -199,6 +201,9 @@ interface Shared {
   ambiguousForm: boolean;
   resolveCommandLookups: boolean;
   arrayAssignment?: (prefix: string) => string | undefined;
+  maxNesting?: number;
+  nestingExceeded?: true;
+  nesting: number;
   /** Read a `<<` in an arithmetic-looking place as a shift, not a heredoc,
    *  and a `$((` whose `))` is split by a line continuation as arithmetic. */
   shifts: boolean;
@@ -309,24 +314,30 @@ export function opensExpansion(text: string, at: number): boolean {
   return (dollars - (slashes % 2)) % 2 === 1;
 }
 
-function read(
-  text: string,
-  shifts: boolean,
-  resolveCommandLookups: boolean,
-  arrayAssignment?: Shared["arrayAssignment"],
-): Shared {
+type ScanOptions = Partial<
+  Pick<Shared, "resolveCommandLookups" | "arrayAssignment" | "maxNesting">
+>;
+const NESTING_LIMIT = Symbol();
+
+function read(text: string, shifts: boolean, options: ScanOptions): Shared {
   const shared: Shared = {
+    ...options,
     segments: [],
     scopeParents: [-1],
     unterminated: false,
     ambiguousForm: text.includes("\0"),
-    resolveCommandLookups,
-    arrayAssignment,
+    resolveCommandLookups: options.resolveCommandLookups ?? true,
+    nesting: 0,
     shifts,
     ambiguous: false,
     text,
   };
-  shared.text = run(text, shared, 0);
+  try {
+    shared.text = run(text, shared, 0);
+  } catch (err) {
+    if (err !== NESTING_LIMIT) throw err;
+    shared.nestingExceeded = true;
+  }
   return shared;
 }
 
@@ -334,20 +345,31 @@ function read(
 const BLOCK_OPEN = /^(?:\{(?:[ \t]+|$))+/;
 const BLOCK_CLOSE = /^\}(?:[ \t]|$)/;
 
-function toScan({ segments, scopeParents, unterminated, ambiguousForm, text }: Shared): ShellScan {
+function toScan({
+  segments,
+  scopeParents,
+  unterminated,
+  ambiguousForm,
+  nestingExceeded,
+  text,
+}: Shared): ShellScan {
+  if (nestingExceeded)
+    return {
+      segments: [],
+      scopeParents: [-1],
+      unterminated: true,
+      ambiguousForm,
+      nestingExceeded,
+      text,
+    };
   return { segments, scopeParents, unterminated, ambiguousForm, text };
 }
 
-export function scanShell(
-  cmd: string,
-  {
-    resolveCommandLookups = true,
-    arrayAssignment,
-  }: Pick<Partial<Shared>, "resolveCommandLookups" | "arrayAssignment"> = {},
-): ShellScan {
-  const shifted = read(cmd, true, resolveCommandLookups, arrayAssignment);
-  if (!shifted.ambiguous) return toScan(shifted);
-  const heredoc = read(cmd, false, resolveCommandLookups, arrayAssignment);
+export function scanShell(cmd: string, options: ScanOptions = {}): ShellScan {
+  const shifted = read(cmd, true, options);
+  if (!shifted.ambiguous || shifted.nestingExceeded) return toScan(shifted);
+  const heredoc = read(cmd, false, options);
+  if (heredoc.nestingExceeded) return toScan(heredoc);
   const known = new Set(heredoc.segments.map((s) => s.clean));
   // The second reading's commands get a scope of their own, so that a
   // consumer following `cd` or assignments in scope 0 does not carry state
@@ -445,7 +467,7 @@ const PLAIN_RUN = /[\w./:@%+,=-]+/y;
 
 // Scans `text` into shared.segments, starting in scope `startScope`. Returns
 // `text` with the line continuations it stepped over removed.
-function run(text: string, shared: Shared, startScope: number): string {
+function run(text: string, shared: Shared, startScope: number, heredocBody = false): string {
   // Bash removes a backslash-newline (a line continuation) where it reads it:
   // outside single quotes, comments and quoted heredoc bodies. The scanner
   // steps over each one it reaches and records it, and reads the characters
@@ -518,10 +540,13 @@ function run(text: string, shared: Shared, startScope: number): string {
   };
 
   const enterScope = (): void => {
+    if (shared.maxNesting !== undefined && ++shared.nesting > shared.maxNesting)
+      throw NESTING_LIMIT;
     shared.scopeParents.push(curScope);
     curScope = shared.scopeParents.length - 1;
   };
   const leaveScope = (): void => {
+    if (shared.maxNesting !== undefined) shared.nesting--;
     curScope = shared.scopeParents[curScope] as number;
   };
 
@@ -618,9 +643,40 @@ function run(text: string, shared: Shared, startScope: number): string {
   // `$(...)` in it runs. Scan it as the inside of a double-quoted string.
   function expansionsIn(body: string): void {
     if (!body.includes("$(") && !body.includes("`")) return;
-    const quoted = `"${body.replaceAll("\\", "\\\\").replaceAll('"', '\\"')}"`;
-    run(quoted, shared, curScope);
-    shared.segments.pop(); // the wrapper itself, not a command
+    run(body, shared, curScope, true);
+  }
+
+  function readExpandedText(subs: string[], heredoc: boolean): string {
+    let cur = heredoc ? "" : '"';
+    if (!heredoc) i++;
+    while (i < n) {
+      if (cmd[i] === "\\") i = skip(i);
+      if (i >= n) break;
+      const c = cmd[i] as string;
+      const next = c === "$" ? skip(i + 1) : i + 1;
+      if (c === "\\" && (!heredoc || /[\\$`]/.test(cmd[i + 1] ?? ""))) {
+        cur += cmd.slice(i, i + 2);
+        i += 2;
+      } else if (c === '"' && !heredoc) {
+        i++;
+        return cur + c;
+      } else if (c === "$" && cmd[next] === "(") {
+        const inner = skip(next + 1);
+        if (cmd[inner] === "(" && isArithmetic(inner)) cur += skipArithmetic();
+        else {
+          cur += SUBSTITUTION;
+          subs.push(readSubstitution(next));
+        }
+      } else if (c === "`") {
+        cur += SUBSTITUTION;
+        subs.push(readBacktick());
+      } else {
+        cur += c;
+        i++;
+      }
+    }
+    if (!heredoc) shared.unterminated = true;
+    return cur;
   }
 
   function readHeredocBodies(pending: Heredoc[]): void {
@@ -765,40 +821,7 @@ function run(text: string, shared: Shared, startScope: number): string {
           i = end + 1;
         }
       } else if (ch === '"') {
-        cur += ch;
-        i++;
-        let closed = false;
-        while (i < n) {
-          if (cmd[i] === "\\") i = skip(i);
-          if (i >= n) break;
-          const c = cmd[i] as string;
-          if (c === "\\") {
-            cur += cmd.slice(i, i + 2);
-            i += 2;
-          } else if (c === '"') {
-            cur += c;
-            i++;
-            closed = true;
-            break;
-          } else if (
-            c === "$" &&
-            cmd[after()] === "(" &&
-            cmd[skip(after() + 1)] === "(" &&
-            isArithmetic(skip(after() + 1))
-          ) {
-            cur += skipArithmetic();
-          } else if (c === "$" && cmd[after()] === "(") {
-            cur += SUBSTITUTION;
-            subs.push(readSubstitution(after()));
-          } else if (c === "`") {
-            cur += SUBSTITUTION;
-            subs.push(readBacktick());
-          } else {
-            cur += c;
-            i++;
-          }
-        }
-        if (!closed) shared.unterminated = true;
+        cur += readExpandedText(subs, false);
       } else if (ch === "$" && cmd[next] === "'") {
         cur += readAnsiC(next);
       } else if (
@@ -923,7 +946,8 @@ function run(text: string, shared: Shared, startScope: number): string {
     return n;
   }
 
-  scan(false);
+  if (heredocBody) readExpandedText([], true);
+  else scan(false);
   return textOf(0, n);
 }
 
@@ -1367,8 +1391,8 @@ function commandBasename(word: string): string {
 
 export function parseShellCommand(
   stage: string,
-  offsets?: { args: number[][]; writes: number[][] },
-  expansions?: { args: (Map<number, boolean> | undefined)[] },
+  offsets?: { args: number[][]; writes: number[][]; rawArgs?: (string | undefined)[] },
+  expansions?: { args: (Map<number, boolean> | undefined)[]; commandQuoted?: boolean },
 ): ParsedShellCommand {
   const words: string[] = [];
   const reads: string[] = [];
@@ -1383,7 +1407,9 @@ export function parseShellCommand(
   const wordOffsets: number[][] = [];
   const rawQuotes = expansions && [];
   const wordQuotes: (Map<number, boolean> | undefined)[] = [];
-  const raw = shellWords(stage, rawQuoted, rawExpanded, rawOffsets, rawQuotes);
+  const spans: { start: number; end: number }[] | undefined = offsets?.rawArgs && [];
+  const rawArgs: (string | undefined)[] = [];
+  const raw = shellWords(stage, rawQuoted, rawExpanded, rawOffsets, rawQuotes, spans);
   for (let i = 0; i < raw.length; i++) {
     const w = raw[i] as string;
     if (!w.startsWith(OP)) {
@@ -1391,6 +1417,8 @@ export function parseShellCommand(
       quoted.push(rawQuoted[i] ?? false);
       expanded.push(rawExpanded[i] ?? false);
       if (offsets) wordOffsets.push(rawOffsets?.[i] ?? []);
+      const span = spans?.[i];
+      if (span) rawArgs.push(stage.slice(span.start, span.end));
       if (expansions) wordQuotes.push(rawQuotes?.[i]);
       continue;
     }
@@ -1492,6 +1520,8 @@ export function parseShellCommand(
         if ((kind === "S" || kind === "split-string") && value !== undefined) {
           const parts = shellWords(value.replaceAll("\\_", " ")).filter((w) => !w.startsWith(OP));
           words.splice(i, separate ? 2 : 1, ...parts);
+          if (spans) rawArgs.splice(i, separate ? 2 : 1, ...parts.map(() => undefined));
+          if (expansions) quoted.splice(i, separate ? 2 : 1, ...parts.map(() => false));
           expanded.splice(
             i,
             separate ? 2 : 1,
@@ -1523,13 +1553,19 @@ export function parseShellCommand(
     // The command string runs as a script of its own, the way `sh -c` runs one.
     if (script !== undefined) {
       words.splice(i, words.length - i, "sh", "-c", script);
+      if (spans) rawArgs.splice(i, rawArgs.length - i, undefined, undefined, undefined);
+      if (expansions) quoted.splice(i, quoted.length - i, false, false, false);
       expanded.splice(i, expanded.length - i, false, false, false);
       if (offsets) wordOffsets.splice(i, wordOffsets.length - i, [], [], []);
       if (expansions) wordQuotes.splice(i, wordQuotes.length - i, undefined, undefined, undefined);
     }
   }
   if (offsets) offsets.args = wordOffsets.slice(i + 1, words.length);
-  if (expansions) expansions.args = wordQuotes.slice(i + 1, words.length);
+  if (offsets?.rawArgs) offsets.rawArgs = rawArgs.slice(i + 1);
+  if (expansions) {
+    expansions.args = wordQuotes.slice(i + 1, words.length);
+    expansions.commandQuoted = quoted[i] ?? false;
+  }
   return {
     env,
     word: i < words.length ? commandBasename(words[i] as string) : "",

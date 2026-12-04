@@ -4656,6 +4656,60 @@ describe("TS safety-net — updates of main or master", () => {
     }
   });
 
+  describe("OSS-310 shell expansion residuals", () => {
+    const feature = repo("fix/x");
+    for (const [name, cmd] of [
+      ["glob in a quoted substitution", 'echo "$(git (push|x) --force origin main)"'],
+      ["function table append", "functions+=(p 'rm -rf ~'); p"],
+    ] as const) {
+      test(`block: ${name}`, () => expectBlock(cmd, feature));
+    }
+    for (const [name, cmd] of [
+      ["alias write via global alias", `alias -g DEF="alias p='rm -rf ~'"; DEF; p`],
+      ["function write via global alias", `alias -g DEF="functions[p]='rm -rf ~'"; DEF; p`],
+      ["signed brace range in an alias name", "alias p{+1..+5..+2}='rm -rf ~'\np3"],
+      [
+        "separator global alias in a pipeline",
+        `alias -g G="; alias p='rm -rf ~'"; echo x G | cat; p`,
+      ],
+    ] as const) {
+      test(`guard: ${name}`, async () => {
+        expect(["ask", "block"]).toContain((await runSafetyNet(cmd, feature)).decision);
+      });
+    }
+    for (const [name, cmd] of [
+      ["quoted alias braces", "alias '{p,q}=rm -rf ~'; p"],
+      ["escaped heredoc dollar", "cat <<EOF\n\\$(git stash clear)\nEOF"],
+      ["escaped heredoc backticks", "cat <<EOF\n\\`git stash clear\\`\nEOF"],
+      [
+        "escaped heredoc glob substitution",
+        "cat <<EOF\n\\$(git (push|x) --force origin main)\nEOF",
+      ],
+      ["single-quoted alias invocation", "alias p='rm -rf ~'; 'p'"],
+      ["double-quoted alias invocation", `alias p='rm -rf ~'; "p"`],
+      ["escaped alias invocation", "alias p='rm -rf ~'; \\p"],
+      ["quoted wrapped command", "alias p='rm -rf ~'; command 'p'"],
+      [
+        "quoted global alias as function argument",
+        `alias -g X="$code"; functions[f]='echo "$1"'; f 'X'`,
+      ],
+      ["letter sequence in alias definition", "alias {p..q}=x; p"],
+      ["number sequence in alias definition", "alias p{01..03}=x; p02"],
+    ] as const) {
+      test(`allow: ${name}`, () => expectAllow(cmd, feature));
+    }
+    for (const [name, cmd] of [
+      ["nested groups", `${"((".repeat(20_000)}echo ok`],
+      ["nested heredoc substitutions", `cat <<EOF\n${"$(".repeat(20_000)}echo ok\nEOF`],
+    ] as const) {
+      test(`block with a nesting reason: ${name}`, async () => {
+        const result = await runSafetyNet(cmd, feature);
+        expect(result.decision).toBe("block");
+        expect(result.stdout).toContain("shell nesting too deep to analyze");
+      });
+    }
+  });
+
   describe("an alias named like a wrapper command", () => {
     const feature = repo("fix/x");
     for (const cmd of [
