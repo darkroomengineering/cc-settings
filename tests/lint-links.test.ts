@@ -134,6 +134,16 @@ describe("lintLinksDir", () => {
     ]);
   });
 
+  test("an unmatched backtick does not pair across a blank line and hide a path", async () => {
+    expect(await rules({ "a.md": "Stray ` here.\n\nSee `src/missing.ts`.\n" })).toEqual([
+      "missing-file",
+    ]);
+  });
+
+  test("a backtick after an escaped backslash opens a code span", async () => {
+    expect(await rules({ "a.md": "\\\\`[x](./missing.md)`\n" })).toEqual([]);
+  });
+
   test.each(["CHANGELOG.md", "skills/example/SKILL.md", ".claude/other.md"])(
     "checks Markdown links and anchors but ignores inline paths in %s",
     async (file) => {

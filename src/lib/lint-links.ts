@@ -58,7 +58,9 @@ const ROOT_DOCS = new Set([
   "README.md",
   "SECURITY.md",
 ]);
-const INLINE_CODE = /(?<![\\`])(`+)(?!`)([\s\S]*?)(?<!`)\1(?!`)/g;
+// A code span never crosses a blank line, and a backtick after an odd run of
+// backslashes is escaped text, not a span opener.
+const INLINE_CODE = /(?<!`)(?<!(?:^|[^\\])(?:\\\\)*\\)(`+)(?!`)((?:(?!\n[ \t]*\n)[\s\S])*?)(?<!`)\1(?!`)/g;
 const REPO_PATH = /^([\w.-]+(?:\/[\w.-]+)*\/?)(?::(\d+)(?:-(\d+))?)?$/;
 const PLACEHOLDER_SEGMENT = /^[A-Z][A-Z0-9_-]*$/;
 
@@ -172,6 +174,9 @@ export async function lintLinksDir(root: string): Promise<LinkResult> {
   paths.sort();
 
   const repoDirs = new Set(REPO_DIRS);
+  // SHORTCUT: root files come from the checkout, so deleting one also stops checks
+  // of references to it. ceiling: stale refs to a deleted root file pass. upgrade:
+  // read the base branch tree when a deleted root file leaves a stale reference.
   const rootFiles = new Set(ROOT_DOCS);
   for (const entry of await readdir(root, { withFileTypes: true })) {
     if (entry.isDirectory() && !SKIP_DIRS.has(entry.name)) {
