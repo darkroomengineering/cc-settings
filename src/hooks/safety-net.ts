@@ -33,6 +33,7 @@ import {
   continuationAt,
   decodeBacktick,
   heredocLine,
+  joinContinuations,
   opensExpansion,
   type ParsedShellCommand,
   PROCESS_SUBSTITUTION_RE,
@@ -3211,7 +3212,7 @@ function codeTexts(text: string, depth = 0): string[] | null {
 // text, and commas do not break words here (`cat .{env\\,sample,txt}` names
 // `.env,sample`).
 function braceView(text: string): { words: string[]; unread: boolean } {
-  const codes = codeTexts(text.replace(/\\\r?\n/g, ""));
+  const codes = codeTexts(joinContinuations(text));
   if (codes === null) return { words: [], unread: true };
   const budget = { chars: 0 };
   const raw: string[] = [];
@@ -3237,7 +3238,7 @@ function braceView(text: string): { words: string[]; unread: boolean } {
 // break words. braceView is the fourth.
 function flatWordLists(text: string): string[][] {
   // A backslash followed by a newline is a continuation, so it joins the word.
-  const spaced = text.replace(/\\\r?\n/g, "").replace(/\\_/g, " ");
+  const spaced = joinContinuations(text).replace(/\\_/g, " ");
   const breaks = /[\s;|&()<>`=,]+/;
   return [
     spaced.split(/[\s;|&()<>`"'\\=,]+/).filter(Boolean),
