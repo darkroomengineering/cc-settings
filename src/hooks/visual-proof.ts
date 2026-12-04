@@ -1,16 +1,6 @@
 #!/usr/bin/env bun
-// Visual Proof — PreToolUse hook. Blocks `gh pr create`, and `gh pr edit` with
-// a body, when the branch changes stylesheets or markup and the body carries
-// neither an image nor the "Screenshots: before/after needed" line that
-// rules/git.md asks for (agents cannot attach images through `gh`).
-//
-// It only judges a body it can read: `--body <literal>` or `--body-file <path>`.
-// `--fill`, `--web`, the editor, stdin, `$(...)` and variables pass unchecked.
-// Blocks rather than asks: the agent fixes it by editing the body.
-// Fail-open: any error, or any git failure, allows the call.
-
 import { readFile } from "node:fs/promises";
-import { resolve } from "node:path";
+import { isAbsolute, resolve } from "node:path";
 import { parseShellCommand, SUBSTITUTION, scanShell, splitPipes } from "../lib/hook-command.ts";
 import { type HookIO, processIO, runHook } from "../lib/hook-runtime.ts";
 
@@ -22,18 +12,23 @@ const SRC_ATTR_RE = /\bsrc\s*=\s*["']?([^"'\s>]*)/i;
 // Committed-file URLs 404 in the PR view until the branch is merged.
 const COMMITTED_IMAGE_HOST_RE = /^(?:https?:)?\/\/raw\.githubusercontent\.com\//i;
 const UNRESOLVED_RE = /\$(?:[A-Za-z_{]|\(PSUB)/;
-const BODYLESS_FLAGS = new Set([
-  "--fill",
-  "--fill-first",
-  "--fill-verbose",
-  "-f",
-  "--web",
-  "-w",
-  "--editor",
-  "-e",
-]);
-// `gh pr edit` flags that take a value, so the value is not read as the PR argument.
-const EDIT_VALUE_FLAGS = new Set([
+export const FILLER_PHRASES = [
+  "delve",
+  "game-changing",
+  "cutting-edge",
+  "next-level",
+  "blazing fast",
+  "take it to the next level",
+  "in today's fast-paced world",
+  "imagine a world where",
+] as const;
+
+const BODY_WORDING_RE = new RegExp(
+  `\u2014|(?<![\\p{L}\\p{N}_])(?:${FILLER_PHRASES.map((phrase) => phrase.replaceAll(" ", "\\s+")).join("|")})(?![\\p{L}\\p{N}_])`,
+  "iu",
+);
+const BODY_FILE_REASON = "[GitHub Body] Write the body to a file and pass --body-file <path>.";
+const VALUE_FLAGS = new Set([
   "--body",
   "-b",
   "--body-file",
@@ -53,29 +48,60 @@ const EDIT_VALUE_FLAGS = new Set([
   "--add-assignee",
   "--remove-assignee",
   "--add-project",
+  "--add-blocked-by",
+  "--add-blocking",
+  "--add-sub-issue",
+  "--remove-blocked-by",
+  "--remove-blocking",
   "--remove-project",
+  "--remove-sub-issue",
+  "--assignee",
+  "-a",
+  "--attach",
+  "--blocked-by",
+  "--blocking",
+  "--head",
+  "-H",
+  "--label",
+  "-l",
+  "--parent",
+  "--project",
+  "-p",
+  "--recover",
+  "--reviewer",
+  "-r",
+  "--template",
+  "-T",
+  "--type",
 ]);
 const IMAGE_URL_RE = /^(?:https?:)?\/\/[^/\s]+\.[^/\s]+\/\S+/i;
 const GIT_TIMEOUT_MS = 1000;
 const LISTED_FILES = 5;
 
-interface PrCommand {
+interface GhBodyCommand {
   args: string[];
   cwd: string;
+  stdinBody: boolean;
 }
 
 /** The value of the last `--long`/`-s` flag in `args`, in any of the
  *  `--long v`, `--long=v`, `-s v`, `-sv` forms. */
-export function flagValue(args: string[], long: string, short: string): string | undefined {
+export function flagValue(
+  args: string[],
+  long: string,
+  short: string,
+  shortBooleans?: RegExp,
+): string | undefined {
   let value: string | undefined;
   for (let i = 0; i < args.length; i++) {
-    const a = args[i] as string;
-    if (a === "--") break;
+    const arg = args[i] as string;
+    if (arg === "--") break;
+    const a = shortBooleans ? arg.replace(shortBooleans, "-") : arg;
     if (a === long || a === short) value = args[++i];
     else if (a.startsWith(`${long}=`)) value = a.slice(long.length + 1);
     else if (a.startsWith(short) && a.length > short.length && !a.startsWith("--")) {
       value = a.slice(short.length).replace(/^=/, "");
-    }
+    } else if (VALUE_FLAGS.has(a)) i++;
   }
   return value;
 }
@@ -84,17 +110,17 @@ function ghPositionals(args: string[]): string[] {
   const pos: string[] = [];
   for (let i = 0; i < args.length; i++) {
     const a = args[i] as string;
+    if (a === "--") break;
     if (a === "-R" || a === "--repo") i++;
     else if (!a.startsWith("-")) pos.push(a);
   }
   return pos;
 }
 
-/** Every `gh pr create` and `gh pr edit` in the command, with the directory a
- *  literal `cd` earlier in the command moved it to. */
-export function prCommands(command: string, cwd: string): PrCommand[] {
+/** GitHub body writers and the working directory established by a literal `cd`. */
+export function ghBodyCommands(command: string, cwd: string): GhBodyCommand[] {
   const scan = scanShell(command);
-  const found: PrCommand[] = [];
+  const found: GhBodyCommand[] = [];
   // Each reading of an ambiguous `<<` is walked on its own: a `cd` moves only
   // the commands that follow it in the same reading.
   for (const reading of scan.readings ?? [scan]) {
@@ -103,22 +129,32 @@ export function prCommands(command: string, cwd: string): PrCommand[] {
     let dir = cwd;
     for (const seg of reading.segments) {
       for (const stage of splitPipes(seg.clean)) {
-        const { word, args } = parseShellCommand(stage);
+        const { word, args, heredocWords, hereStrings } = parseShellCommand(stage);
         if (word === "cd" && seg.scope === 0 && args.length === 1) {
           const target = args[0] as string;
           dir =
             target === "-" || target.startsWith("~") || unresolved(target)
               ? ""
-              : resolve(dir, target);
+              : dir || isAbsolute(target)
+                ? resolve(dir, target)
+                : "";
         }
-        if (word !== "gh" || dir === "") continue;
+        if (word !== "gh") continue;
         const [group, sub] = ghPositionals(args);
-        if (group !== "pr") continue;
-        // An edit naming a PR can target any branch; the local diff says nothing about it.
-        if (sub !== "create" && !(sub === "edit" && !editTarget(args))) continue;
-        const same = (p: PrCommand): boolean =>
-          p.cwd === dir && p.args.join("\0") === args.join("\0");
-        if (!earlier.some(same)) found.push({ args, cwd: dir });
+        if (group !== "pr" && group !== "issue") continue;
+        if (
+          sub !== "create" &&
+          sub !== "edit" &&
+          sub !== "comment" &&
+          !(group === "pr" && sub === "review")
+        )
+          continue;
+        const stdinBody = heredocWords.length > 0 || hereStrings.length > 0;
+        const same = (entry: GhBodyCommand): boolean =>
+          entry.cwd === dir &&
+          entry.stdinBody === stdinBody &&
+          entry.args.join("\0") === args.join("\0");
+        if (!earlier.some(same)) found.push({ args, cwd: dir, stdinBody });
       }
     }
   }
@@ -131,7 +167,7 @@ export function editTarget(args: string[]): boolean {
   for (let i = 0; i < args.length; i++) {
     const a = args[i] as string;
     if (a === "--") return i + 1 < args.length;
-    if (EDIT_VALUE_FLAGS.has(a)) i++;
+    if (VALUE_FLAGS.has(a)) i++;
     else if (!a.startsWith("-") && ++seen > 2) return true;
   }
   return false;
@@ -141,17 +177,13 @@ function unresolved(text: string): boolean {
   return text.includes(SUBSTITUTION) || UNRESOLVED_RE.test(text);
 }
 
-/** The PR body the command writes, or null when it cannot be read here. */
-export async function prBody({ args, cwd }: PrCommand): Promise<string | null> {
-  if (args.some((a) => BODYLESS_FLAGS.has(a))) return null;
-  const file = flagValue(args, "--body-file", "-F");
-  if (file !== undefined) {
-    if (file === "-" || unresolved(file)) return null;
-    return readFile(resolve(cwd, file), "utf8").catch(() => null);
-  }
-  const body = flagValue(args, "--body", "-b");
-  if (body === undefined || unresolved(body)) return null;
-  return body;
+function bodyWording(body: string): string | null {
+  const match = BODY_WORDING_RE.exec(body.replaceAll("’", "'"));
+  if (!match) return null;
+  const line = body.slice(0, match.index).split(/\r\n?|\n/).length;
+  const phrase = body.slice(match.index, match.index + match[0].length).replace(/\s+/g, " ");
+  const problem = phrase === "\u2014" ? "an em dash" : `the filler phrase "${phrase}"`;
+  return `[GitHub Body] Remove ${problem} on line ${line}. See rules/writing.md.`;
 }
 
 export interface Proof {
@@ -220,12 +252,49 @@ function reason(files: string[], proof: Proof): string {
 /** The block reason for this command, or null to allow it. Never throws. */
 export async function verdict(command: string, cwd: string): Promise<string | null> {
   try {
-    for (const pr of prCommands(command, cwd)) {
-      const body = await prBody(pr);
+    for (const entry of ghBodyCommands(command, cwd)) {
+      const [group, sub] = ghPositionals(entry.args);
+      const { args } = entry;
+      const shortBodyAllowed = sub === "comment" || sub === "review";
+      const shortBooleans =
+        sub === "review"
+          ? /^-[acr]+/
+          : group === "pr" && sub === "create"
+            ? /^-[defw]+/
+            : /^-[ew]+/;
+      const inline = flagValue(args, "--body", "-b", shortBooleans);
+      const file = flagValue(args, "--body-file", "-F", shortBooleans);
+      if (
+        inline !== undefined &&
+        (!shortBodyAllowed ||
+          unresolved(inline) ||
+          /[\r\n]/.test(inline) ||
+          [...inline].length >= 200)
+      ) {
+        return BODY_FILE_REASON;
+      }
+      if (file === "-" || file?.includes("$(PSUB") || (entry.stdinBody && file === undefined)) {
+        return BODY_FILE_REASON;
+      }
+      const body =
+        file === undefined
+          ? (inline ?? null)
+          : file && !unresolved(file) && (entry.cwd || isAbsolute(file))
+            ? await readFile(resolve(entry.cwd, file), "utf8").catch(() => null)
+            : null;
       if (body === null) continue;
+      const wording = bodyWording(body);
+      if (wording) return wording;
+      // An edit naming a PR can target any branch; the local diff says nothing about it.
+      if (
+        group !== "pr" ||
+        !entry.cwd ||
+        (sub !== "create" && !(sub === "edit" && !editTarget(args)))
+      )
+        continue;
       const proof = bodyProof(body);
       if (proof.ok) continue;
-      const files = changedDesignFiles(pr.args, pr.cwd);
+      const files = changedDesignFiles(args, entry.cwd);
       if (files && files.length > 0) return reason(files, proof);
     }
   } catch {
