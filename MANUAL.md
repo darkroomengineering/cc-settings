@@ -141,8 +141,8 @@ when the first pass shows that depth is warranted.
 
 ### Audit a whole repository
 
-`audit` has twelve modes. It reads the repository and writes its full report under `docs/audits/`;
-optional GitHub issue filing is a separate external-state action:
+`audit` has twelve modes. It writes its full report under `<repo>/docs/audits/`.
+Filing a GitHub issue is a separate, optional action.
 
 - **Full:** "full audit" or "audit everything" runs every mode that applies to the repository in
   parallel (always codebase, threat model, and debt; performance, tests, docs, SEO, and motion when

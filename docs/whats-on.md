@@ -28,7 +28,7 @@ exact equivalent; use native `/status` for session state and `/hooks` for plugin
 It reads the USER-SCOPE INSTALLED state at `~/.claude` (settings.json,
 output-styles/, CLAUDE.md, AGENTS.md, rules/, agents/, skills/) — never the
 repo checkout — and never writes anything. That's a real caveat, not just
-phrasing: a project-level `.claude/settings.json`, `.claude/settings.local.json`,
+phrasing: project files `<project>/.claude/settings.json` and `<project>/.claude/settings.local.json`,
 managed policy, or a CLI flag can all override what's reported here without
 changing anything this report shows. The report detects and flags a
 project-level `.claude/settings.json` in your current directory (presence

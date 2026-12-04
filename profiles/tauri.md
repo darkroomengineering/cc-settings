@@ -20,7 +20,7 @@ Secure-by-default, minimal permissions, type-safe IPC. Priorities in order: secu
 
 ## Structure
 
-- `src/lib/commands.ts` holds typed `invoke` wrappers; components never call `invoke` with string names directly.
+- `<app>/src/lib/commands.ts` holds typed `invoke` wrappers. Components use these wrappers for IPC calls.
 - `src-tauri/src/commands/` holds one module per IPC area; register each in `tauri::generate_handler!`.
 - Commands return `Result<T, E>` where `E` is `String` or a `Serialize` error struct (`{ code, message }`).
 - Rust state lives in `tauri::State` behind a `Mutex`; map lock errors with `map_err(|e| e.to_string())`, never `unwrap()`.

@@ -363,5 +363,5 @@ Before shipping a feature agent, verify:
 - [ ] **Lists gotchas** that are non-obvious and project-specific
 - [ ] **Includes a workflow** with the standard pattern: explore, plan, implement, review, test
 - [ ] **Uses `allowedTools: [Agent, Read, Grep, Glob]`** -- read-only plus delegation
-- [ ] **Lives in `.claude/agents/`** within the project (not globally)
+- [ ] **Lives in `<project>/.claude/agents/`**
 - [ ] **Security review step** included for sensitive domains (auth, payments, PII)
