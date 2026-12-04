@@ -14,6 +14,7 @@ import {
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { isDeepStrictEqual, parseArgs } from "node:util";
+import { parentPort, Worker, workerData } from "node:worker_threads";
 import { z } from "zod";
 
 const platformSchema = z.enum(["ios", "android"]);
@@ -63,11 +64,19 @@ const selectionSchema = z.object({
 });
 const stateSchema = z.partialRecord(platformSchema, selectionSchema);
 
-type Runner = (argv: string[], cwd: string) => string;
+type Runner = (argv: string[], cwd: string, timeout?: number) => string;
+interface WaitProcess {
+  stdout: ReadableStream<Uint8Array>;
+  stderr: ReadableStream<Uint8Array>;
+  exited: Promise<number>;
+  kill: (signal: "SIGKILL") => void;
+}
+type Spawner = (argv: string[], cwd: string) => WaitProcess;
 interface Options {
   cwd?: string;
   home?: string;
   run?: Runner;
+  spawn?: Spawner;
   print?: (text: string) => void;
 }
 
@@ -76,8 +85,14 @@ const IOS_OUTPUT = join(".claude", "drive-build", "ios");
 const ignored = new Set(["build", "DerivedData", "Pods", "node_modules", "vendor"]);
 const buildFile = /^build\.gradle(?:\.kts)?$/;
 
-function runCommand(argv: string[], cwd: string): string {
-  const result = Bun.spawnSync(argv, { cwd, stdout: "pipe", stderr: "pipe" });
+function runCommand(argv: string[], cwd: string, timeout?: number): string {
+  const result = Bun.spawnSync(argv, {
+    cwd,
+    stdout: "pipe",
+    stderr: "pipe",
+    timeout,
+    killSignal: "SIGKILL",
+  });
   const stdout = result.stdout.toString().trimEnd();
   if (result.success) return stdout;
   const lines = (result.stderr.toString().trim() || stdout).split("\n").filter(Boolean);
@@ -86,6 +101,8 @@ function runCommand(argv: string[], cwd: string): string {
     `${basename(argv[0] ?? "command")} failed${detail ? `: ${detail.trim()}` : ` (exit ${result.exitCode})`}`,
   );
 }
+
+const spawnWait: Spawner = (argv, cwd) => Bun.spawn(argv, { cwd, stdout: "pipe", stderr: "pipe" });
 
 function parseJson(text: string): unknown {
   return JSON.parse(text);
@@ -525,6 +542,66 @@ function launch(
   return `agent-device open ${id} --platform android --serial ${serial} --foreground`;
 }
 
+function logCommands(
+  root: string,
+  config: Config,
+  platform: Platform,
+  device: string,
+  since: string | undefined,
+  debug: boolean,
+  run: Runner,
+): string[][] {
+  if (platform === "ios" && config.ios) {
+    const subsystem = config.ios.logSubsystem;
+    if (!subsystem) throw new Error(`set ios.logSubsystem in ${CONFIG} to select app logs`);
+    const predicate = `subsystem == "${subsystem.replaceAll("\\", "\\\\").replaceAll('"', '\\"')}"`;
+    return [
+      [
+        "xcrun",
+        "simctl",
+        "spawn",
+        device,
+        "log",
+        ...(since === undefined ? ["stream", "--level", "info"] : ["show", "--info"]),
+        ...(debug ? ["--debug"] : []),
+        "--style",
+        "compact",
+        "--predicate",
+        predicate,
+        ...(since === undefined ? [] : ["--last", since]),
+      ],
+    ];
+  }
+  if (!config.android) throw new Error("Android is not configured");
+  const serial = androidSerial(device, run, root, false);
+  const adb = [androidTool("adb"), "-s", serial];
+  const start = since === undefined ? run([...adb, "shell", "date", "+%s.%N"], root).trim() : "";
+  if (since === undefined && !/^\d+\.\d{9}$/.test(start))
+    throw new Error("could not read the Android emulator clock");
+  const id = config.android.applicationId;
+  let pids: string;
+  try {
+    pids = run([...adb, "shell", "pidof", id], root).trim();
+  } catch (error) {
+    if (error instanceof Error && error.message === "adb failed (exit 1)")
+      throw new Error(`${id} is not running; run drive launch android`);
+    throw error;
+  }
+  if (!/^\d+(?:\s+\d+)*$/.test(pids))
+    throw new Error(`${id} is not running; run drive launch android`);
+  return pids
+    .split(/\s+/)
+    .map((pid) => [
+      ...adb,
+      "logcat",
+      ...(since === undefined ? ["-T", start] : ["-d"]),
+      "--pid",
+      pid,
+      "-v",
+      "epoch",
+    ]);
+}
+
 function logs(
   root: string,
   config: Config,
@@ -539,45 +616,11 @@ function logs(
   const unit = duration?.[2];
   if (!duration || (unit !== "s" && unit !== "m" && unit !== "h" && unit !== "d"))
     throw new Error("--since expects a duration such as 5m");
-  if (platform === "ios" && config.ios) {
-    const subsystem = config.ios.logSubsystem;
-    if (!subsystem) throw new Error(`set ios.logSubsystem in ${CONFIG} to select app logs`);
-    const predicate = `subsystem == "${subsystem.replaceAll("\\", "\\\\").replaceAll('"', '\\"')}"`;
-    return simctl(
-      run,
-      root,
-      "spawn",
-      device,
-      "log",
-      "show",
-      "--info",
-      ...(debug ? ["--debug"] : []),
-      "--style",
-      "compact",
-      "--predicate",
-      predicate,
-      "--last",
-      since,
-    );
-  }
-  if (!config.android) throw new Error("Android is not configured");
-  const serial = androidSerial(device, run, root, false);
-  const adb = [androidTool("adb"), "-s", serial];
-  const id = config.android.applicationId;
-  let pids: string;
-  try {
-    pids = run([...adb, "shell", "pidof", id], root).trim();
-  } catch (error) {
-    if (error instanceof Error && error.message === "adb failed (exit 1)")
-      throw new Error(`${id} is not running; run drive launch android`);
-    throw error;
-  }
-  if (!/^\d+(?:\s+\d+)*$/.test(pids))
-    throw new Error(`${id} is not running; run drive launch android`);
   const cutoff = Date.now() / 1000 - Number(duration[1]) * units[unit];
-  const outputs = pids
-    .split(/\s+/)
-    .map((pid) => run([...adb, "logcat", "-d", "--pid", pid, "-v", "epoch"], root));
+  const outputs = logCommands(root, config, platform, device, since, debug, run).map((argv) =>
+    run(argv, root),
+  );
+  if (platform === "ios") return outputs.join("\n");
   const entries: { epoch: number; lines: string[] }[] = [];
   for (const output of outputs) {
     let entry: (typeof entries)[number] | undefined;
@@ -598,6 +641,160 @@ function logs(
     .join("\n");
 }
 
+async function matchingLog(child: WaitProcess, worker: Worker): Promise<string> {
+  const stderr = new Response(child.stderr).text().catch(() => "");
+  const reader = child.stdout.getReader();
+  const decoder = new TextDecoder();
+  const matchLines = (lines: string[]) => {
+    if (!lines.length) return;
+    return new Promise<string | undefined>((resolve, reject) => {
+      worker.once("message", resolve);
+      worker.once("error", reject);
+      worker.postMessage(lines);
+    }).finally(() => {
+      worker.removeAllListeners("message");
+      worker.removeAllListeners("error");
+    });
+  };
+  let pending = "";
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      const lines = (pending + decoder.decode(value, { stream: true })).split("\n");
+      pending = lines.pop() ?? "";
+      const match = await matchLines(lines);
+      if (match !== undefined) return match;
+    }
+    const last = pending + decoder.decode();
+    const match = last && (await matchLines([last]));
+    if (last && match !== undefined) return match;
+    const [exit, error] = await Promise.all([child.exited, stderr]);
+    throw new Error(`log stream ended (exit ${exit})${error.trim() ? `: ${error.trim()}` : ""}`);
+  } finally {
+    void reader.cancel().catch(() => {});
+  }
+}
+
+const waitError = z.object({
+  error: z.object({ message: z.string(), details: z.object({ reason: z.string() }).optional() }),
+});
+const waitTimeouts = new Set([
+  "wait_capture_stalled",
+  "wait_deadline_exceeded",
+  "wait_target_absent",
+  "wait_target_present",
+]);
+
+async function waitFor(
+  root: string,
+  config: Config,
+  platform: Platform,
+  selectedDevice: string | undefined,
+  [mode, target, extra]: string[],
+  duration: string,
+  { run, spawn, print }: { run: Runner; spawn: Spawner; print: (text: string) => void },
+): Promise<void> {
+  const gone = mode === "gone";
+  const log = mode === "log";
+  const condition = gone || log ? target : mode;
+  if (!condition || extra !== undefined || (!gone && !log && target !== undefined))
+    throw new Error(
+      "usage: drive wait <selector>|gone <selector>|log <pattern> [--platform ios|android] [--timeout 30s]",
+    );
+  const parts = duration.match(/^(\d+)(ms|s)?$/);
+  const timeout = Number(parts?.[1]) * (parts?.[2] === "ms" ? 1 : 1000);
+  if (!(timeout > 0 && timeout <= 2_147_483_647))
+    throw new Error("--timeout expects a positive duration such as 30s, 500ms or 30");
+  const pattern = log ? new RegExp(condition) : undefined;
+  const what = gone ? `${condition} to disappear` : log ? `log /${condition}/` : condition;
+  const timedOut = new Error(`timed out after ${duration} waiting for ${what}`);
+  const deadline = performance.now() + timeout;
+  const remaining = () => {
+    const ms = Math.ceil(deadline - performance.now());
+    if (ms <= 0) throw timedOut;
+    return ms;
+  };
+  const boundedRun: Runner = (argv, cwd) => {
+    try {
+      return run(argv, cwd, remaining());
+    } finally {
+      remaining();
+    }
+  };
+  const device = selectedDevice ?? defaultDevice(platform, boundedRun, root, print);
+  const children: WaitProcess[] = [];
+  const workers: Worker[] = [];
+  const start = (argv: string[]) => {
+    remaining();
+    const child = spawn(argv, root);
+    children.push(child);
+    return child;
+  };
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const delay = remaining();
+    const expired = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(timedOut), delay);
+    });
+    if (pattern) {
+      const commands = logCommands(root, config, platform, device, undefined, false, boundedRun);
+      const match = await Promise.race([
+        Promise.any(
+          commands.map(async (argv) => {
+            const child = start(argv);
+            // A backtracking RegExp must not block the deadline that kills the stream.
+            const worker = new Worker(import.meta.path, { workerData: pattern.source });
+            workers.push(worker);
+            worker.unref();
+            return matchingLog(child, worker);
+          }),
+        ).catch((error: AggregateError) => {
+          throw error.errors[0];
+        }),
+        expired,
+      ]);
+      remaining();
+      print(match);
+    } else {
+      const flags =
+        platform === "ios"
+          ? ["--platform", platform, "--udid", device]
+          : ["--platform", platform, "--serial", androidSerial(device, boundedRun, root, false)];
+      const child = start([
+        "agent-device",
+        "wait",
+        ...(gone ? ["absent"] : []),
+        condition,
+        String(remaining()),
+        ...flags,
+        "--json",
+      ]);
+      const [exit, stdout, stderr] = await Promise.race([
+        Promise.all([
+          child.exited,
+          new Response(child.stdout).text(),
+          new Response(child.stderr).text(),
+        ]),
+        expired,
+      ]);
+      remaining();
+      if (exit !== 0) {
+        const output = stdout.trim() || stderr.trim();
+        const error = output.startsWith("{")
+          ? waitError.safeParse(parseJson(output)).data?.error
+          : undefined;
+        if (error?.details && waitTimeouts.has(error.details.reason)) throw timedOut;
+        throw new Error(error?.message || output || `agent-device failed (exit ${exit})`);
+      }
+    }
+  } finally {
+    clearTimeout(timer);
+    for (const child of children) child.kill("SIGKILL");
+    for (const worker of workers) void worker.terminate();
+  }
+}
+
 function projectRoot(cwd: string, project?: string): string {
   if (project) return realpathSync(resolve(cwd, project));
   let dir = realpathSync(cwd);
@@ -607,8 +804,14 @@ function projectRoot(cwd: string, project?: string): string {
 
 export function drive(
   args: string[],
-  { cwd = process.cwd(), home = homedir(), run = runCommand, print = console.log }: Options = {},
-): void {
+  {
+    cwd = process.cwd(),
+    home = homedir(),
+    run = runCommand,
+    spawn = spawnWait,
+    print = console.log,
+  }: Options = {},
+): void | Promise<void> {
   const { positionals, values } = parseArgs({
     args,
     allowPositionals: true,
@@ -619,6 +822,8 @@ export function drive(
       since: { type: "string" },
       grep: { type: "string" },
       debug: { type: "boolean" },
+      platform: { type: "string" },
+      timeout: { type: "string" },
     },
   });
   const [command, platformArg, requestedDevice, extra] = positionals;
@@ -627,9 +832,12 @@ export function drive(
     command !== "device" &&
     command !== "build" &&
     command !== "launch" &&
-    command !== "logs"
+    command !== "logs" &&
+    command !== "wait"
   ) {
-    throw new Error("usage: drive <init|device|build|launch|logs> [ios|android] [--project DIR]");
+    throw new Error(
+      "usage: drive <init|device|build|launch|logs|wait> [ios|android] [--project DIR]",
+    );
   }
   if (
     (command !== "init" && (values.force || values["dry-run"])) ||
@@ -640,14 +848,25 @@ export function drive(
       "--force and --dry-run apply to init; --since, --grep and --debug apply to logs",
     );
   }
+  if (command !== "wait" && (values.platform !== undefined || values.timeout !== undefined))
+    throw new Error("--platform and --timeout apply to wait");
   if (
-    extra !== undefined ||
-    (command !== "device" && requestedDevice !== undefined) ||
-    (command === "init" && platformArg !== undefined)
+    command !== "wait" &&
+    (extra !== undefined ||
+      (command !== "device" && requestedDevice !== undefined) ||
+      (command === "init" && platformArg !== undefined))
   )
     throw new Error(`unexpected argument to drive ${command}`);
-  const platform = platformSchema.safeParse(platformArg).data;
-  if (!platform && (platformArg !== undefined || (command !== "init" && command !== "device"))) {
+  const platform = platformSchema.safeParse(
+    command === "wait" ? values.platform : platformArg,
+  ).data;
+  if (command === "wait" && values.platform !== undefined && !platform)
+    throw new Error("--platform expects ios or android");
+  if (
+    command !== "wait" &&
+    !platform &&
+    (platformArg !== undefined || (command !== "init" && command !== "device"))
+  ) {
     throw new Error(`usage: drive ${command} <ios|android>`);
   }
   const root =
@@ -678,6 +897,21 @@ export function drive(
   if (!config.ios && !config.android) throw new Error(`no platforms configured in ${path}`);
   const statePath = driveStatePath(root, home);
   const readState = () => (existsSync(statePath) ? stateSchema.parse(readJson(statePath)) : {});
+  if (command === "wait") {
+    if (!platform && config.ios && config.android)
+      throw new Error("choose --platform ios or android");
+    const target = platform ?? (config.ios ? "ios" : "android");
+    if (!config[target]) throw new Error(`${target} is not configured in ${CONFIG}`);
+    return waitFor(
+      root,
+      config,
+      target,
+      readState()[target]?.device,
+      positionals.slice(1),
+      values.timeout ?? "30s",
+      { run, spawn, print },
+    );
+  }
   const save = (p: Platform, selection: z.infer<typeof selectionSchema>) => {
     mkdirSync(dirname(statePath), { recursive: true });
     const temp = `${statePath}.${crypto.randomUUID()}.tmp`;
@@ -747,9 +981,22 @@ export function drive(
   }
 }
 
-if (import.meta.main) {
+if (parentPort && typeof workerData === "string") {
+  const pattern = new RegExp(workerData);
+  parentPort.on("message", (lines: string[]) => {
+    parentPort?.postMessage(
+      lines
+        .map((line) => line.replace(/\r$/, ""))
+        .find(
+          (line) =>
+            !/^(?:--------- |Filtering the log data using |Timestamp\s+Ty\s)/.test(line) &&
+            pattern.test(line),
+        ),
+    );
+  });
+} else if (import.meta.main) {
   try {
-    drive(process.argv.slice(2));
+    await drive(process.argv.slice(2));
   } catch (error) {
     const detail =
       error instanceof z.ZodError
