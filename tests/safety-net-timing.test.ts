@@ -49,8 +49,25 @@ const MAX_RUNS = 100;
 // Fast cases keep sampling until they have spent this long, so a scheduler stall
 // of a few milliseconds cannot be the whole reading.
 const SAMPLE_BUDGET_MS = 150;
-// A CPU reading below this is call and timer overhead, not the scan.
-const FLOOR_MS = 1;
+// The smallest nonzero step process.cpuUsage() reports. Windows counts CPU time
+// in ~15.6 ms scheduler ticks, so a fast run reads 0 and one tick reads as a
+// 15x ratio against a smaller floor.
+function cpuStepMs(): number {
+  let step = Number.POSITIVE_INFINITY;
+  for (let i = 0; i < 3; i++) {
+    const started = process.cpuUsage();
+    let spent = 0;
+    while (spent === 0) {
+      const cpu = process.cpuUsage(started);
+      spent = cpu.user + cpu.system;
+    }
+    step = Math.min(step, spent / 1000);
+  }
+  return step;
+}
+// A CPU reading below this is call and timer overhead or clock resolution, not
+// the scan.
+const FLOOR_MS = Math.max(1, cpuStepMs());
 // The hook's own timeout is 5 s of wall time. A run past it is a hang, whatever
 // the ratio.
 const HANG_MS = 5000;
