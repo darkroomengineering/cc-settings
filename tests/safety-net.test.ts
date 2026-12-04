@@ -43,6 +43,7 @@ async function runSafetyNet(
   cwd?: string,
   env: EnvOverrides = {},
   payloadCwd?: string,
+  allowedChecks: string[] = [],
 ): Promise<{ decision: Decision; exitCode: number; stdout: string }> {
   const merged: EnvOverrides = {
     ...process.env,
@@ -53,7 +54,8 @@ async function runSafetyNet(
     GIT_CONFIG_NOSYSTEM: "1",
     ...env,
   };
-  const proc = Bun.spawn(["bun", SAFETY_NET_TS], {
+  const flags = allowedChecks.length ? [`--safety-net-allow=${allowedChecks.join(",")}`] : [];
+  const proc = Bun.spawn(["bun", SAFETY_NET_TS, ...flags], {
     cwd,
     env: Object.fromEntries(Object.entries(merged).filter(([, v]) => v !== undefined)) as Record<
       string,
@@ -511,7 +513,56 @@ describe("TS safety-net — git destructive → BLOCK", () => {
 });
 
 describe("TS safety-net — Git argument spellings", () => {
+  test("OSS-310 mirror abbreviations cannot use the main-push override", async () => {
+    for (const flag of ["--mir", "--mirr", "--mirro", "--mirror"]) {
+      const result = await runSafetyNet(
+        `git push ${flag} https://github.com/darkroomengineering/test.git`,
+        FAKE_HOME,
+        {},
+        undefined,
+        ["git-push-main"],
+      );
+      expect(result.decision).toBe("block");
+    }
+  });
+
+  test("OSS-310 checks an expanded commit verb's subject", async () => {
+    const plain = await runSafetyNet("git commit --message='invalid subject'", FAKE_HOME);
+    expect(plain.decision).toBe("block");
+    const expanded = await runSafetyNet(
+      `S=xcommit; git \${S#x} --message='invalid subject'`,
+      FAKE_HOME,
+    );
+    expect(expanded.decision).toBe(plain.decision);
+    expect(JSON.parse(expanded.stdout).reason).toContain("conventional prefix");
+  });
+
+  test("OSS-310 scans the index for an expanded commit verb", async () => {
+    const repo = mkdtempSync(join(tmpdir(), "cc-safety-expanded-commit-"));
+    try {
+      expect(spawnSync("git", ["init", "-q"], { cwd: repo }).status).toBe(0);
+      writeFileSync(join(repo, ".env"), "");
+      expect(spawnSync("git", ["add", "-f", "--", ".env"], { cwd: repo }).status).toBe(0);
+      const expanded = await runSafetyNet(
+        `S=xcommit; git \${S#x} --message='fix: test the index'`,
+        repo,
+      );
+      expect(expanded.decision).toBe("block");
+      expect(JSON.parse(expanded.stdout).reason).toContain("Staged dotenv file");
+    } finally {
+      rmSync(repo, { recursive: true, force: true });
+    }
+  });
+
   for (const [cmd, plain] of [
+    [`A='alias.x=stash clear'; git -c "$A" x`, "git stash clear"],
+    [`A=clear; git -c alias.x=stash x "$A"`, "git stash clear"],
+    ["git -c $'alias.x=stash\\nclear' x", "git stash clear"],
+    ["F='story --worktree'; git restore --staged $F", "git restore --worktree story"],
+    [
+      `F='story file'; W=' --worktree'; git restore --staged "$F"$W`,
+      "git restore --worktree story",
+    ],
     ["declare S=stash; git $S clear", "git stash clear"],
     ["typeset S=stash; git $S clear", "git stash clear"],
     ["f() { local S=stash; git $S clear; }; f", "git stash clear"],
@@ -547,6 +598,13 @@ describe("TS safety-net — Git argument spellings", () => {
   }
 
   for (const cmd of [
+    "S=stash; true || declare S=status; git $S clear",
+    "S=stash; false && declare S=status; git $S clear",
+    "S=stash; if false; then declare S=status; fi; git $S clear",
+    "S=stash; case active in inactive) declare S=status;; esac; git $S clear",
+    'read A; git -c "$A" x',
+    'read A; git -c alias.x=stash x "$A"',
+    'git -c "$OSS_310_ALIAS" x',
     `S=stash; git \${S^} clear`,
     "S=$(get-subcommand); git $S clear",
     "git $(get-subcommand) clear",
@@ -559,6 +617,9 @@ describe("TS safety-net — Git argument spellings", () => {
   }
 
   for (const cmd of [
+    `F='story --worktree'; git restore --staged "$F"`,
+    `F='story --worktree'; git restore --staged path/"$F"`,
+    `S='stash clear'; git "$S"`,
     `git \${S:-status}`,
     "git -c alias.x=status x",
     "git -c alias.status='stash clear' status",
