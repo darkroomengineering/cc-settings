@@ -132,6 +132,8 @@ function tokenWeight(token: string, tagTokens: ReadonlySet<string>): number {
   return tagTokens.has(token) ? 3 : 2;
 }
 
+const ASCII_ONLY = /^\p{ASCII}*$/u;
+
 /** Whether `token` (or its naive singular, minus one trailing 's') appears as
  *  a whole word in `haystack`. Word boundary = string start/end or a
  *  non `[a-z0-9]` character on both sides. */
@@ -141,6 +143,11 @@ function tokenMatches(token: string, haystack: string): boolean {
     candidates.add(token.slice(0, -1));
   }
   for (const candidate of candidates) {
+    // Cheap exact prefilter: the regex below can only match where the literal
+    // candidate occurs. Restricted to ASCII candidates because the `i` flag
+    // folds some non-ASCII pairs (final vs medial sigma) that lowercasing
+    // leaves distinct.
+    if (ASCII_ONLY.test(candidate) && !haystack.includes(candidate)) continue;
     const escaped = candidate.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
     const rx = new RegExp(`(?:^|[^a-z0-9])${escaped}(?:$|[^a-z0-9])`, "i");
     // Pad haystack with sentinel boundaries so start/end matches work without
