@@ -221,4 +221,15 @@ describe("TS safety-net — operators inside ${...} stay bounded in time", () =>
     },
     TEST_TIMEOUT_MS,
   );
+
+  test(
+    "many words starting with # in one expansion",
+    async () => {
+      const sizes: Sizes = [43000, 172000];
+      const result = await scaling((n) => `echo \${x:-${"a #".repeat(n)}}`, sizes);
+      expectNearLinear(result, sizes);
+      expect(result.decisions).toEqual(["allow", "allow"]);
+    },
+    TEST_TIMEOUT_MS,
+  );
 });
