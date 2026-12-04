@@ -280,6 +280,56 @@ describe("GitHub bodies", () => {
     expect(await run(`(echo x) | (cd docs && ${gh})`, notARepo)).toContain("em dash");
   });
 
+  test("keeps cwd changes inside piped brace groups", async () => {
+    const docs = join(notARepo, "brace-docs");
+    await mkdir(docs);
+    await writeFile(join(docs, "draft.md"), "Delve into details.");
+    const gh = "gh issue create -F draft.md";
+    expect(await run(`echo x | { cd brace-docs; ${gh}; }`, notARepo)).toContain('"Delve"');
+    expect(await run(`{ cd brace-docs; ${gh}; } | cat`, notARepo)).toContain('"Delve"');
+    expect(await run(`echo x | { cd brace-docs; }; ${gh}`, notARepo)).toBeNull();
+    expect(await run(`{ cd brace-docs; } | cat; ${gh}`, notARepo)).toBeNull();
+    expect(await run(`echo x | { cd brace-docs | cat; ${gh}; }`, notARepo)).toBeNull();
+    expect(await run(`echo x | { { cd brace-docs; }; (${gh}); }`, notARepo)).toContain('"Delve"');
+    expect(await run(`{ cd brace-docs; }; ${gh}`, notARepo)).toContain('"Delve"');
+  });
+
+  test("tracks copies and moves into directories created in the same call", async () => {
+    await writeFile(join(notARepo, "draft.md"), "Clean.");
+    const separateWrite = "Write the body file in a separate Bash call";
+    expect(
+      await run("mkdir out && cp draft.md out && gh pr create -F out/draft.md", notARepo),
+    ).toContain(separateWrite);
+    expect(
+      await run("mkdir -p out/nested && mv draft.md out && gh pr create -F out/draft.md", notARepo),
+    ).toContain(separateWrite);
+    expect(
+      await run(
+        "sh -c 'mkdir -p out/nested' && cp draft.md out/nested && gh pr create -F out/nested/draft.md",
+        notARepo,
+      ),
+    ).toContain(separateWrite);
+  });
+
+  test("resolves body files and wrapped scripts from wrapper directories", async () => {
+    const docs = join(notARepo, "wrapper-docs");
+    await mkdir(docs);
+    await mkdir(join(docs, "nested"));
+    await writeFile(join(docs, "wrapped.md"), "Delve into details.");
+    const gh = "gh issue create -F wrapped.md";
+    expect(await run(`env -C wrapper-docs ${gh}`, notARepo)).toContain('"Delve"');
+    expect(
+      await run(`env -C wrapper-docs env -C nested sh -c 'cd .. && ${gh}'`, notARepo),
+    ).toContain('"Delve"');
+    expect(await run(`env -C wrapper-docs true; ${gh}`, notARepo)).toBeNull();
+    expect(
+      await run(
+        "env -C wrapper-docs cp wrapped.md new.md && gh issue create -F wrapper-docs/new.md",
+        notARepo,
+      ),
+    ).toContain("Write the body file in a separate Bash call");
+  });
+
   test("allows reading an existing body and writing to a different path", async () => {
     await bodyFile("read-only.md", "Uses the existing body.");
     expect(
@@ -441,6 +491,20 @@ describe("GitHub bodies", () => {
   ])("ignores wording in Markdown code: %s", async (body) => {
     const file = await bodyFile("code.md", body);
     expect(await run(`gh issue create -F "${file}"`, notARepo)).toBeNull();
+  });
+
+  test("checks indented list continuations and masks indented code", async () => {
+    const file = await bodyFile("list-continuation.md", "1. Summary.\n\n    Delve into details.");
+    const command = `gh issue create -F "${file}"`;
+    expect(await run(command, notARepo)).toContain('the filler phrase "Delve" on line 3');
+    await writeFile(file, "1. Summary.\n\n       Delve into details.");
+    expect(await run(command, notARepo)).toBeNull();
+    await writeFile(file, "1. Summary.\n\nOutside the list.\n\n    Delve into details.");
+    expect(await run(command, notARepo)).toBeNull();
+    await writeFile(file, "* * *\n\n    Delve into details.");
+    expect(await run(command, notARepo)).toBeNull();
+    await writeFile(file, "- 1. Summary.\n\n       Delve into details.");
+    expect(await run(command, notARepo)).toContain('the filler phrase "Delve" on line 3');
   });
 
   test.each([
