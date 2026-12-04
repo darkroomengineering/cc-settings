@@ -652,11 +652,12 @@ CRLF is treated as a continuation even where Bash splits the line.
 - **Aliases.** The hook does not load startup files or sourced scripts. It
   cannot track definitions made by indirect writers it does not recognize.
   It prompts when it finds a suffix alias invocation or cannot read a tracked
-  definition, remapping, or function invocation in full.
+  definition, remapping, or function invocation in full. Alias definitions
+  expand unquoted brace lists and bounded sequences of letters or numbers.
 - **Analysis bounds.** Many expansion caps produce an ask, so a forced push
-  beyond a cap may only prompt. Other caps block when analysis stops. Nested
-  shells and multiple possible directories can exhaust the hook timeout, which
-  blocks the command.
+  beyond a cap may only prompt. The shell scanner blocks commands that exceed
+  its nesting limit. Nested shells and multiple possible directories can
+  exhaust the hook timeout, which blocks the command.
 
 **Related secret-reading limits**
 
