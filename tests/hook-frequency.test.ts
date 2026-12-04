@@ -136,6 +136,31 @@ describe("matchers", () => {
     expect(matchesFilter(filter, "Bash", "ls")).toBe(false);
     expect(matchesFilter(filter, "Bash", "echo 'unclosed")).toBe(true);
   });
+
+  test("a single trailing wildcard also matches the bare prefix", () => {
+    expect(matchesFilter("Bash(git *)", "Bash", "git")).toBe(true);
+    expect(matchesFilter("Bash(git *)", "Bash", "gitk")).toBe(false);
+    expect(matchesFilter("Bash(git log *)", "Bash", "git log")).toBe(true);
+    expect(matchesFilter("Bash(* --help *)", "Bash", "git --help")).toBe(false);
+  });
+
+  test("Bash filters check commands inside substitutions", () => {
+    expect(matchesFilter("Bash(git *)", "Bash", 'echo "$(git)"')).toBe(true);
+    expect(matchesFilter("Bash(git *)", "Bash", "echo `git status`")).toBe(true);
+    expect(matchesFilter("Bash(git *)", "Bash", "echo $(date)")).toBe(false);
+    expect(matchesFilter("Bash(git *)", "Bash", "echo '$(git)'")).toBe(false);
+    expect(matchesFilter("Bash(git *)", "Bash", "$(command -v git) status")).toBe(false);
+  });
+
+  test("Bash filters specifying arguments fire on unresolved expansions", () => {
+    const filter = "Bash(git push *)";
+    expect(matchesFilter(filter, "Bash", "echo $(date)")).toBe(true);
+    expect(matchesFilter(filter, "Bash", "echo `date`")).toBe(true);
+    expect(matchesFilter(filter, "Bash", 'echo "$CMD"')).toBe(true);
+    expect(matchesFilter(filter, "Bash", "$(command -v date)")).toBe(true);
+    expect(matchesFilter(filter, "Bash", "echo '$(date)'")).toBe(false);
+    expect(matchesFilter(filter, "Bash", "echo '$CMD'")).toBe(false);
+  });
 });
 
 describe("countTranscript and firingsFor", () => {

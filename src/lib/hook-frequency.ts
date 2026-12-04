@@ -11,7 +11,7 @@
 import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { parseShellCommand, scanShell, splitPipes } from "./hook-command.ts";
+import { parseShellCommand, scanShell, shellWords, splitPipes } from "./hook-command.ts";
 
 // ── Hook entries ─────────────────────────────────────────────────────────────
 
@@ -91,9 +91,14 @@ export function matchesTool(matcher: string | null, tool: string): boolean {
   }
 }
 
-function globToRegExp(glob: string): RegExp {
-  const body = glob.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*");
-  return new RegExp(`^${body}$`, "s");
+function bashPattern(glob: string): { regex: RegExp; matchesExpansion: boolean } {
+  const barePrefix = glob.endsWith(" *") && glob.indexOf("*") === glob.length - 1;
+  const prefix = barePrefix ? glob.slice(0, -2) : glob;
+  const body = prefix.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*");
+  return {
+    regex: new RegExp(`^${body}${barePrefix ? "(?: .*)?" : ""}$`, "s"),
+    matchesExpansion: /\s/.test(prefix),
+  };
 }
 
 /** Estimate `if` firings. Claude Code checks Bash subcommands individually
@@ -102,16 +107,21 @@ export function matchesFilter(filter: string | null, tool: string, command: stri
   if (filter === null) return true;
   const patterns = [...filter.matchAll(/(\w+)\(([^)]*)\)/g)]
     .filter((rule) => rule[1] === tool)
-    .map((rule) => globToRegExp(rule[2] ?? ""));
+    .map((rule) => bashPattern(rule[2] ?? ""));
   if (patterns.length === 0 || tool !== "Bash") return patterns.length > 0;
 
-  const scan = scanShell(command);
+  const scan = scanShell(command, { resolveCommandLookups: false });
   if (scan.unterminated || scan.readings) return true;
+  const matchesExpansion = patterns.some((pattern) => pattern.matchesExpansion);
   return scan.segments.some(({ clean }) =>
     splitPipes(clean).some((stage) => {
       const { lead } = parseShellCommand(stage);
       const normalized = lead.words.join(" ");
-      return patterns.some((pattern) => pattern.test(normalized));
+      if (patterns.some(({ regex }) => regex.test(normalized))) return true;
+      if (!matchesExpansion) return false;
+      const expanded: boolean[] = [];
+      shellWords(stage, undefined, expanded);
+      return expanded.some(Boolean);
     }),
   );
 }

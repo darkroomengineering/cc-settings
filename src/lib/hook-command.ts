@@ -191,6 +191,7 @@ interface Shared {
   segments: ShellSegment[];
   scopeParents: number[];
   unterminated: boolean;
+  resolveCommandLookups: boolean;
   /** Read a `<<` in an arithmetic-looking place as a shift, not a heredoc,
    *  and a `$((` whose `))` is split by a line continuation as arithmetic. */
   shifts: boolean;
@@ -300,11 +301,12 @@ export function opensExpansion(text: string, at: number): boolean {
   return (dollars - (slashes % 2)) % 2 === 1;
 }
 
-function read(text: string, shifts: boolean): Shared {
+function read(text: string, shifts: boolean, resolveCommandLookups: boolean): Shared {
   const shared: Shared = {
     segments: [],
     scopeParents: [-1],
     unterminated: false,
+    resolveCommandLookups,
     shifts,
     ambiguous: false,
     text,
@@ -321,10 +323,10 @@ function toScan({ segments, scopeParents, unterminated, text }: Shared): ShellSc
   return { segments, scopeParents, unterminated, text };
 }
 
-export function scanShell(cmd: string): ShellScan {
-  const shifted = read(cmd, true);
+export function scanShell(cmd: string, { resolveCommandLookups = true } = {}): ShellScan {
+  const shifted = read(cmd, true, resolveCommandLookups);
   if (!shifted.ambiguous) return toScan(shifted);
-  const heredoc = read(cmd, false);
+  const heredoc = read(cmd, false, resolveCommandLookups);
   const known = new Set(heredoc.segments.map((s) => s.clean));
   // The second reading's commands get a scope of their own, so that a
   // consumer following `cd` or assignments in scope 0 does not carry state
@@ -640,7 +642,10 @@ function run(text: string, shared: Shared, startScope: number): string {
     const heredocs: Heredoc[] = [];
     // `$(which git) push`: a lookup in command position names the command.
     const substitute = (inner: string): void => {
-      const lookup = /^\s*$|\|\s*$/.test(cur) ? inner.match(COMMAND_LOOKUP_RE) : null;
+      const lookup =
+        shared.resolveCommandLookups && /^\s*$|\|\s*$/.test(cur)
+          ? inner.match(COMMAND_LOOKUP_RE)
+          : null;
       if (lookup) {
         cur += lookup[1];
       } else {
