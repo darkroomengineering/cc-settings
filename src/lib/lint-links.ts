@@ -176,8 +176,9 @@ export async function lintLinksDir(root: string): Promise<LinkResult> {
 
   const repoDirs = new Set(REPO_DIRS);
   // SHORTCUT: root files come from the checkout, so deleting one also stops checks
-  // of references to it. ceiling: stale refs to a deleted root file pass. upgrade:
-  // read the base branch tree when a deleted root file leaves a stale reference.
+  // of references to it.
+  // ceiling: stale references to a deleted root file pass.
+  // upgrade: read the base branch tree, when a deleted root file leaves a stale reference.
   const rootFiles = new Set(ROOT_DOCS);
   for (const entry of await readdir(root, { withFileTypes: true })) {
     if (entry.isDirectory() && !SKIP_DIRS.has(entry.name)) {
