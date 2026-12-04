@@ -60,6 +60,46 @@ describe("docs/hooks-reference.md hook tables", () => {
     );
   });
 
+  test("renders the wiring of each command, including repeated script IDs", () => {
+    const shell = entry({
+      id: "example run",
+      event: "PreToolUse",
+      matcher: "Bash|Edit",
+      filter: "Bash(bun add*) Bash(npm install*)",
+      command: 'bun "$HOME/.claude/src/scripts/example.ts" run',
+      async: true,
+      timeout: 12,
+      onFailure: "block",
+    });
+    const unfiltered = entry({
+      ...shell,
+      filter: null,
+      timeout: null,
+      async: false,
+      onFailure: null,
+    });
+    const template =
+      "<!-- BEGIN AUTOGEN:hooks PreToolUse:Bash|Edit -->\n<!-- END AUTOGEN:hooks PreToolUse:Bash|Edit -->";
+    const { text, problems } = renderHooksDoc(template, [shell, unfiltered], {
+      "PreToolUse example run": "Checks one tool | another.",
+    });
+    expect(problems).toEqual([]);
+    expect(text.split("\n").filter((line) => line.startsWith("| `PreToolUse`"))).toEqual([
+      "| `PreToolUse` | `Bash\\|Edit` | `Bash(bun add*) Bash(npm install*)` | Yes | 12 s | `src/scripts/example.ts` `run` | `block` | Checks one tool \\| another. |",
+      "| `PreToolUse` | `Bash\\|Edit` | None | No | Default | `src/scripts/example.ts` `run` | None | Checks one tool \\| another. |",
+    ]);
+  });
+
+  test("flags missing source paths and descriptions that span more than one line", () => {
+    const wired = entry({ command: "echo test" });
+    const template = "<!-- BEGIN AUTOGEN:hooks Stop -->\n<!-- END AUTOGEN:hooks Stop -->";
+    const { problems } = renderHooksDoc(template, [wired], { "Stop x": "First line\nSecond line" });
+    expect(problems).toEqual([
+      "Stop x has no TypeScript source path in its command",
+      "Stop x must have a one-line description in HOOK_DESCRIPTIONS",
+    ]);
+  });
+
   test("fails when the dispatcher region is gone while the config routes hooks through it", () => {
     const without = doc
       .replace("<!-- BEGIN AUTOGEN:hooks dispatcher -->", "")
@@ -187,7 +227,10 @@ describe("updateHooksDoc", () => {
   }
 
   test("does not write when a wired hook has no description", async () => {
-    const stale = doc.replace("| `notify.ts` | Sends desktop", "| `notify.ts` | Sends a desktop");
+    const stale = doc.replace(
+      "| `src/scripts/notify.ts` | None | Sends desktop",
+      "| `src/scripts/notify.ts` | None | Sends a desktop",
+    );
     const wired = [...entries, entry({ id: "new-hook", event: "Stop" })];
     const { problems, wrote, after } = await run(stale, false, wired);
     expect(problems.length).toBeGreaterThan(0);
@@ -196,7 +239,10 @@ describe("updateHooksDoc", () => {
   });
 
   test("rewrites a stale table, and --check reports it without writing", async () => {
-    const stale = doc.replace("| `notify.ts` | Sends desktop", "| `notify.ts` | Sends a desktop");
+    const stale = doc.replace(
+      "| `src/scripts/notify.ts` | None | Sends desktop",
+      "| `src/scripts/notify.ts` | None | Sends a desktop",
+    );
     expect(stale).not.toBe(doc);
     const checked = await run(stale, true);
     expect(checked).toMatchObject({ problems: [], stale: true, wrote: false, after: stale });
