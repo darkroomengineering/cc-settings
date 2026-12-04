@@ -56,7 +56,6 @@ try {
   const proc = Bun.spawnSync({
     cmd: ["bun", "test", ...INVARIANT_TESTS],
     cwd: root,
-    env: { ...process.env, CC_INVARIANTS_ONLY: "1" },
     stdout: "pipe",
     stderr: "pipe",
     timeout: 100_000,
