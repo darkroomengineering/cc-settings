@@ -8,6 +8,7 @@
 // The canonical definition is (scripts|hooks) ONLY. lib/ files are support
 // modules, not hooks — tightened to reduce the trusted surface.
 
+import { isUtf8 } from "node:buffer";
 import { basename } from "node:path";
 import { HooksBlock } from "../schemas/hooks.ts";
 
@@ -107,7 +108,7 @@ export const MANAGED_BUN_PREFIX = 'bun --no-env-file --config="$HOME/.claude/src
 // Used by audit-hooks.ts's compound-command classifier. safety-net.ts has its own
 // quote-aware scanner (scanShell, below) because it must not split inside
 // quotes, substitutions, or heredocs.
-export const SHELL_SEGMENT_SEP_RE = /\s*(?:;|&&|\|\||\r?\n|\r|\u2028|\u2029)\s*/;
+export const SHELL_SEGMENT_SEP_RE = /[ \t]*(?:;|&&|\|\||\r?\n|\r|\u2028|\u2029)[ \t]*/;
 
 export interface ParsedHookCommand {
   raw: string;
@@ -247,7 +248,7 @@ export const SUBSTITUTION = "$(SUB)";
 // A substitution that only looks a command up (`which git`, `command -v git`,
 // `type -p git`, `whence -p git`) expands to that command's path.
 const COMMAND_LOOKUP_RE =
-  /^\s*(?:(?:\S*\/)?which|command\s+-v|type\s+-[pP]|whence\s+-p)\s+([A-Za-z0-9_.+-]+)\s*$/;
+  /^[ \t\n]*(?:(?:[^ \t\n]*\/)?which|command[ \t]+-v|type[ \t]+-[pP]|whence[ \t]+-p)[ \t]+([A-Za-z0-9_.+-]+)[ \t\n]*$/;
 
 /** Stands in for a `<(...)` / `>(...)` process substitution; the digits index
  *  into the segment's `subs`. */
@@ -289,6 +290,8 @@ export interface ShellScan {
   scopeParents: number[];
   /** A quote or substitution never closed. */
   unterminated: boolean;
+  /** An ANSI-C control escape, a NUL, or a CR-sensitive heredoc delimiter. */
+  ambiguousForm: boolean;
   /** The command with each line continuation this reading removed: the text
    *  the shell parses, as far as the scan can tell. */
   text: string;
@@ -314,6 +317,7 @@ interface Shared {
   segments: ShellSegment[];
   scopeParents: number[];
   unterminated: boolean;
+  ambiguousForm: boolean;
   /** Read a `<<` in an arithmetic-looking place as a shift, not a heredoc,
    *  and a `$((` whose `))` is split by a line continuation as arithmetic. */
   shifts: boolean;
@@ -360,7 +364,7 @@ export function joinContinuations(text: string): string {
     } else if (c === "$" && text[i + 1] === "'") {
       quote = "$'";
       i += 2;
-    } else if (c === "#" && (i === 0 || /[\s;&|()<>]/.test(text[i - 1] as string))) {
+    } else if (c === "#" && (i === 0 || /[ \t\n;&|()<>]/.test(text[i - 1] as string))) {
       const nl = text.indexOf("\n", i);
       i = nl < 0 ? n : nl;
     } else {
@@ -373,9 +377,7 @@ export function joinContinuations(text: string): string {
 /** The length of the line continuation at `p` (a backslash, then a newline
  *  or CRLF), or 0. */
 export function continuationAt(text: string, p: number): number {
-  if (text[p] !== "\\") return 0;
-  if (text[p + 1] === "\n") return 2;
-  return text[p + 1] === "\r" && text[p + 2] === "\n" ? 3 : 0;
+  return text[p] === "\\" && text[p + 1] === "\n" ? 2 : 0;
 }
 
 /** The heredoc body line that starts at `from`, without its line break, the
@@ -395,14 +397,17 @@ export function heredocLine(
     const nl = text.indexOf("\n", p);
     const piece = text.slice(p, nl < 0 ? text.length : nl);
     p = nl < 0 ? text.length : nl + 1;
-    const pair = joins && nl >= 0 ? /(?<!\\)(?:\\\\)*(\\\r?)$/.exec(piece)?.[1] : undefined;
-    if (pair !== undefined) {
-      joined.push(nl - pair.length);
-      line += piece.slice(0, piece.length - pair.length);
+    if (joins && nl >= 0 && /(?<!\\)(?:\\\\)*\\$/.test(piece)) {
+      joined.push(nl - 1);
+      line += piece.slice(0, -1);
       continue;
     }
-    return { line: line + piece.replace(/\r$/, ""), next: p, joined };
+    return { line: line + piece, next: p, joined };
   }
+}
+
+export function isHeredocEnd(line: string, word: string, strip: boolean): boolean {
+  return (strip ? line.replace(/^\t+/, "") : line) === word;
 }
 
 /** The inside of a backtick substitution as the shell runs it. Before the
@@ -410,7 +415,7 @@ export function heredocLine(
  *  backslash, a backtick or `$` quotes that character, and a line
  *  continuation is removed, inside inner single quotes too. */
 export function decodeBacktick(raw: string): string {
-  return raw.replace(/\\(\r?\n|[\\`$])/g, (_m, c: string) => (c.endsWith("\n") ? "" : c));
+  return raw.replace(/\\(\n|[\\`$])/g, (_m, c: string) => (c === "\n" ? "" : c));
 }
 
 /** Whether the `{` at `at` opens a `${` the shell expands: the `$` before it
@@ -428,6 +433,7 @@ function read(text: string, shifts: boolean): Shared {
     segments: [],
     scopeParents: [-1],
     unterminated: false,
+    ambiguousForm: text.includes("\0"),
     shifts,
     ambiguous: false,
     text,
@@ -437,11 +443,11 @@ function read(text: string, shifts: boolean): Shared {
 }
 
 // A `{` or `}` that starts a command is a group's reserved word.
-const BLOCK_OPEN = /^(?:\{(?:\s+|$))+/;
-const BLOCK_CLOSE = /^\}(?:\s|$)/;
+const BLOCK_OPEN = /^(?:\{(?:[ \t]+|$))+/;
+const BLOCK_CLOSE = /^\}(?:[ \t]|$)/;
 
-function toScan({ segments, scopeParents, unterminated, text }: Shared): ShellScan {
-  return { segments, scopeParents, unterminated, text };
+function toScan({ segments, scopeParents, unterminated, ambiguousForm, text }: Shared): ShellScan {
+  return { segments, scopeParents, unterminated, ambiguousForm, text };
 }
 
 export function scanShell(cmd: string): ShellScan {
@@ -458,6 +464,7 @@ export function scanShell(cmd: string): ShellScan {
     .map(({ feed: _feed, ...s }): ShellSegment => ({ ...s, scope, joiner: "\n" }));
   return {
     unterminated: heredoc.unterminated,
+    ambiguousForm: heredoc.ambiguousForm || shifted.ambiguousForm,
     text: heredoc.text,
     scopeParents: [...heredoc.scopeParents, 0],
     segments: [...heredoc.segments, ...extra],
@@ -474,10 +481,11 @@ export function scanShell(cmd: string): ShellScan {
 export function readHeredocWord(
   cmd: string,
   j: number,
-): { word: string; quoted: boolean; end: number; joins: number[] } | null {
+): { word: string; quoted: boolean; end: number; joins: number[]; ambiguousForm: boolean } | null {
   const n = cmd.length;
   let word = "";
   let quoted = false;
+  let ambiguousForm = false;
   const joins: number[] = [];
   // The index past the line continuations from `p` on, each one recorded.
   const pass = (p: number): number => {
@@ -500,6 +508,7 @@ export function readHeredocWord(
       while (k < n && cmd[k] !== "'") k += ansi && cmd[k] === "\\" ? 2 : 1;
       if (k >= n) return null;
       const body = cmd.slice(start, k);
+      ambiguousForm ||= ansi && hasAnsiControlEscape(body);
       word += ansi ? decodeAnsiC(body) : body;
       quoted = true;
       j = k + 1;
@@ -523,14 +532,16 @@ export function readHeredocWord(
       word += cmd[j + 1] ?? "";
       quoted = true;
       j += 2;
-    } else if (/[\s;&|()<>]/.test(c)) {
+    } else if (/[ \t\n;&|()<>]/.test(c)) {
       break;
     } else {
       word += c;
       j++;
     }
   }
-  return word === "" && !quoted ? null : { word, quoted, end: j, joins };
+  return word === "" && !quoted
+    ? null
+    : { word, quoted, end: j, joins, ambiguousForm: ambiguousForm || /[\r\0]/.test(word) };
 }
 
 // The characters whose scanner branches look past a line continuation after them.
@@ -700,6 +711,10 @@ function run(text: string, shared: Shared, startScope: number): string {
     const start = i;
     i = quote + 1;
     while (i < n && cmd[i] !== "'") i += cmd[i] === "\\" ? 2 : 1;
+    if (!shared.ambiguousForm) {
+      const body = cmd.slice(quote + 1, i);
+      shared.ambiguousForm = hasAnsiControlEscape(body) || decodeAnsiC(body).includes("\0");
+    }
     if (i >= n) shared.unterminated = true;
     i = Math.min(i + 1, n);
     return textOf(start, i);
@@ -721,7 +736,9 @@ function run(text: string, shared: Shared, startScope: number): string {
         const { line, next, joined } = heredocLine(cmd, i, expand);
         for (const start of joined) join(start);
         i = next;
-        if ((strip ? line.replace(/^\t+/, "") : line) === word) break;
+        if (isHeredocEnd(line, word, strip)) break;
+        shared.ambiguousForm ||=
+          line.includes("\r") && isHeredocEnd(line.replaceAll("\r", ""), word, strip);
         body += `${line}\n`;
       }
       owner?.heredocs.push({ word, body });
@@ -763,7 +780,7 @@ function run(text: string, shared: Shared, startScope: number): string {
     const heredocs: Heredoc[] = [];
     // `$(which git) push`: a lookup in command position names the command.
     const substitute = (inner: string): void => {
-      const lookup = /^\s*$|\|\s*$/.test(cur) ? inner.match(COMMAND_LOOKUP_RE) : null;
+      const lookup = /^[ \t]*$|\|[ \t]*$/.test(cur) ? inner.match(COMMAND_LOOKUP_RE) : null;
       if (lookup) {
         cur += lookup[1];
       } else {
@@ -780,7 +797,7 @@ function run(text: string, shared: Shared, startScope: number): string {
     let pending: SegmentRange | null = null;
     const feedHere = (): SegmentRange | null => pending ?? groups.at(-1)?.feed ?? null;
     const flush = (joiner: ShellSegment["joiner"] = null): void => {
-      const clean = cur.trim();
+      const clean = cur.replace(/^[ \t]+|[ \t]+$/g, "");
       let piped: SegmentRange | null = null;
       if (clean) {
         const feed = feedHere();
@@ -902,10 +919,10 @@ function run(text: string, shared: Shared, startScope: number): string {
         ch === "#" &&
         escapedUntil !== i &&
         !(braces.length > 0 && i <= lastBrace) &&
-        (cur === "" || /\s$/.test(cur))
+        (cur === "" || /[ \t]$/.test(cur))
       ) {
         // A comment runs to the end of the line.
-        while (i < n && cmd[i] !== "\n" && cmd[i] !== "\r") i++;
+        while (i < n && cmd[i] !== "\n" && !(cmd[i] === "\r" && cmd[i + 1] === "\n")) i++;
       } else if (ch === "<" && cmd[next] === "<" && cmd[skip(next + 1)] === "<") {
         // A here-string, read whole so its last two `<` do not open a heredoc.
         cur += "<<<";
@@ -917,6 +934,7 @@ function run(text: string, shared: Shared, startScope: number): string {
         while (cmd[j] === " " || cmd[j] === "\t") j = skip(j + 1);
         const marker = readHeredocWord(cmd, j);
         if (marker) {
+          shared.ambiguousForm ||= marker.ambiguousForm;
           for (const start of marker.joins) join(start);
           heredocs.push({ word: marker.word, strip, expand: !marker.quoted });
           cur += textOf(i, marker.end);
@@ -925,9 +943,9 @@ function run(text: string, shared: Shared, startScope: number): string {
           cur += "<<";
           i = second + 1;
         }
-      } else if (ch === "\n" || ch === "\r" || ch === "\u2028" || ch === "\u2029") {
+      } else if (ch === "\n" || (ch === "\r" && cmd[i + 1] === "\n")) {
         flush("\n");
-        i += ch === "\r" && cmd[i + 1] === "\n" ? 2 : 1;
+        i += ch === "\r" ? 2 : 1;
         if (heredocs.length > 0) readHeredocBodies(heredocs.splice(0));
       } else if ((ch === ";" || ch === "&" || ch === "|") && inWordBraces()) {
         // `${x:-a;b}`: inside a `${` an operator is part of the word.
@@ -980,7 +998,7 @@ function run(text: string, shared: Shared, startScope: number): string {
         if (ch === "{" && prev === "$") {
           expr++;
           if (joinCount === 0 ? opensExpansion(cmd, i) : opens(i)) {
-            braces.push(/[\s|]/.test(cmd[next] ?? ""));
+            braces.push(/[ \t\n|]/.test(cmd[next] ?? ""));
           }
         } else if (ch === "[" && /[\w$]/.test(prev ?? "")) expr++;
         else if ((ch === "}" || ch === "]") && expr > 0) expr--;
@@ -1024,13 +1042,13 @@ export function splitPipes(clean: string): string[] {
       cur = "";
     } else {
       if (ch === "{" && clean[i - 1] === "$" && opensExpansion(clean, i)) {
-        braces.push(/[\s|]/.test(clean[i + 1] ?? ""));
+        braces.push(/[ \t\n|]/.test(clean[i + 1] ?? ""));
       } else if (ch === "}") braces.pop();
       cur += ch;
     }
   }
   stages.push(cur);
-  return stages.map((s) => s.trim()).filter(Boolean);
+  return stages.map((s) => s.replace(/^[ \t]+|[ \t]+$/g, "")).filter(Boolean);
 }
 
 /** Marks a redirection operator among the words (so a quoted "<" is not one). */
@@ -1053,13 +1071,27 @@ const ANSI_C_SIMPLE: Record<string, string> = {
 };
 
 // Decodes the inside of `$'...'`.
+function hasAnsiControlEscape(body: string): boolean {
+  return /(?:^|[^\\])(?:\\\\)*\\c/.test(body);
+}
+
 function decodeAnsiC(body: string): string {
   return body.replace(
-    /\\(?:x([0-9a-fA-F]{1,2})|u([0-9a-fA-F]{1,4})|U([0-9a-fA-F]{1,8})|([0-7]{1,3})|(.))/gs,
-    (_m, hex, u4, u8, oct, simple) => {
-      if (hex) return String.fromCharCode(Number.parseInt(hex, 16));
+    /((?:\\(?:x[0-9a-fA-F]{1,2}|[0-7]{1,3}))+)|\\(?:u([0-9a-fA-F]{1,4})|U([0-9a-fA-F]{1,8})|(.))/gs,
+    (_m, bytes: string | undefined, u4, u8, simple) => {
+      if (bytes) {
+        const legacy = bytes.replace(/\\(?:x([0-9a-fA-F]{1,2})|([0-7]{1,3}))/g, (_b, hex, oct) =>
+          String.fromCharCode(hex ? Number.parseInt(hex, 16) : Number.parseInt(oct, 8) & 0xff),
+        );
+        return legacy.replace(
+          /[\xc2-\xdf][\x80-\xbf]|[\xe0-\xef][\x80-\xbf]{2}|[\xf0-\xf4][\x80-\xbf]{3}/g,
+          (utf8) => {
+            const buffer = Buffer.from(utf8, "latin1");
+            return isUtf8(buffer) ? buffer.toString("utf8") : utf8;
+          },
+        );
+      }
       if (u4 || u8) return String.fromCodePoint(Number.parseInt(u4 ?? u8, 16));
-      if (oct) return String.fromCharCode(Number.parseInt(oct, 8));
       return ANSI_C_SIMPLE[simple] ?? simple;
     },
   );
@@ -1068,14 +1100,21 @@ function decodeAnsiC(body: string): string {
 /** Splits a simple command into words: quotes removed, redirection operators
  *  separated and prefixed with OP. `quoted`, when given, gets one entry per
  *  word: whether a quote or a backslash was in it. `expanded` records whether
- *  the word contains a shell expansion beginning with a dollar sign. */
-export function shellWords(stage: string, quoted?: boolean[], expanded?: boolean[]): string[] {
+ *  the word contains a shell expansion beginning with a dollar sign.
+ *  `offsets` locates those expansions and an unquoted leading tilde. */
+export function shellWords(
+  stage: string,
+  quoted?: boolean[],
+  expanded?: boolean[],
+  offsets?: number[][],
+): string[] {
   const text = joinContinuations(stage);
   const words: string[] = [];
   let cur = "";
   let active = false; // a word is in progress (an empty quoted word counts)
   let quoting = false;
   let expansion = false;
+  let positions: number[] | undefined;
   // Where in `cur` a `$` the shell expands sits, and whether a quote or a
   // backslash has come since the last character. The quotes are removed, so
   // a name they ended (`$S'ash'`, `"$S"ash`) is braced to keep it apart from
@@ -1092,7 +1131,13 @@ export function shellWords(stage: string, quoted?: boolean[], expanded?: boolean
     if (s) cut = false;
     if (expands) {
       live = cur.length;
-      if (expanded && /[\w{([*@$?!#-]/.test(next)) expansion = true;
+      if ((expanded || offsets) && /[\w{([*@$?!#-]/.test(next)) {
+        expansion = true;
+        if (offsets) {
+          positions ??= [];
+          positions.push(live);
+        }
+      }
     }
     cur += s;
     active = true;
@@ -1102,17 +1147,19 @@ export function shellWords(stage: string, quoted?: boolean[], expanded?: boolean
       words.push(cur);
       quoted?.push(quoting);
       expanded?.push(expansion);
+      offsets?.push(positions ?? []);
     }
     cur = "";
     active = false;
     quoting = false;
     expansion = false;
+    positions = undefined;
     live = -1;
     cut = false;
   };
   for (let i = 0; i < text.length; i++) {
     const ch = text[i] as string;
-    if (/\s/.test(ch)) {
+    if (/[ \t\n]/.test(ch)) {
       push();
     } else if (ch === "#" && !active && !(braces > 0 && i <= lastBrace)) {
       break; // a comment: the rest of the line is not part of the command
@@ -1159,8 +1206,11 @@ export function shellWords(stage: string, quoted?: boolean[], expanded?: boolean
       words.push(`${OP}${prefix}${op}`);
       quoted?.push(false);
       expanded?.push(false);
+      offsets?.push([]);
       i += op.length - 1;
     } else {
+      if (offsets && !active && ch === "~" && /[/ \t\n]|^$/.test(text[i + 1] ?? ""))
+        positions = [0];
       if (ch === "{" && opensExpansion(text, i)) braces++;
       else if (ch === "}" && braces > 0) braces--;
       add(ch, ch === "$", text[i + 1]);
@@ -1389,7 +1439,10 @@ function commandBasename(word: string): string {
   return word.slice(cut);
 }
 
-export function parseShellCommand(stage: string): ParsedShellCommand {
+export function parseShellCommand(
+  stage: string,
+  offsets?: { args: number[][]; writes: number[][] },
+): ParsedShellCommand {
   const words: string[] = [];
   const reads: string[] = [];
   const writes: string[] = [];
@@ -1399,17 +1452,21 @@ export function parseShellCommand(stage: string): ParsedShellCommand {
   const rawExpanded: boolean[] = [];
   const quoted: boolean[] = [];
   const expanded: boolean[] = [];
-  const raw = shellWords(stage, rawQuoted, rawExpanded);
+  const rawOffsets = offsets && [];
+  const wordOffsets: number[][] = [];
+  const raw = shellWords(stage, rawQuoted, rawExpanded, rawOffsets);
   for (let i = 0; i < raw.length; i++) {
     const w = raw[i] as string;
     if (!w.startsWith(OP)) {
       words.push(w);
       quoted.push(rawQuoted[i] ?? false);
       expanded.push(rawExpanded[i] ?? false);
+      if (offsets) wordOffsets.push(rawOffsets?.[i] ?? []);
       continue;
     }
     const op = w.slice(1).replace(/^(?:\d+|&)/, "");
     const operand = raw[i + 1];
+    const operandOffsets = rawOffsets?.[i + 1];
     const plain = operand !== undefined && !operand.startsWith(OP) ? operand : undefined;
     if (op === "<") {
       i++;
@@ -1429,8 +1486,10 @@ export function parseShellCommand(stage: string): ParsedShellCommand {
           op === ">|" ||
           op === "<>" ||
           (w === `${OP}>&` && !/^(?:\d+-?|-)$/.test(plain)))
-      )
+      ) {
         writes.push(plain);
+        offsets?.writes.push(operandOffsets ?? []);
+      }
     }
   }
 
@@ -1508,6 +1567,7 @@ export function parseShellCommand(stage: string): ParsedShellCommand {
             separate ? 2 : 1,
             ...parts.map(() => expanded[i] || (separate && expanded[i + 1]) || false),
           );
+          if (offsets) wordOffsets.splice(i, separate ? 2 : 1, ...parts.map(() => []));
           resplit = true;
           continue;
         }
@@ -1533,8 +1593,10 @@ export function parseShellCommand(stage: string): ParsedShellCommand {
     if (script !== undefined) {
       words.splice(i, words.length - i, "sh", "-c", script);
       expanded.splice(i, expanded.length - i, false, false, false);
+      if (offsets) wordOffsets.splice(i, wordOffsets.length - i, [], [], []);
     }
   }
+  if (offsets) offsets.args = wordOffsets.slice(i + 1, words.length);
   return {
     env,
     word: i < words.length ? commandBasename(words[i] as string) : "",
@@ -1551,4 +1613,23 @@ export function parseShellCommand(stage: string): ParsedShellCommand {
     resplit,
     lead: lead ?? { words: [], env: { ...env }, quoted: false },
   };
+}
+
+export const SHELLS = new Set(["bash", "sh", "zsh", "dash", "ksh", "csh", "tcsh", "fish"]);
+
+// The script a shell's `-c` runs: the first operand after the options, as in
+// `bash -c -- '...'`, `bash -c -e '...'`, `bash -c -o pipefail '...'`.
+export function shellCommandString(
+  c: Pick<ParsedShellCommand, "word" | "args">,
+): string | undefined {
+  if (!SHELLS.has(c.word)) return undefined;
+  const at = c.args.findIndex((t) => /^-[a-zA-Z]*c[a-zA-Z]*$/.test(t));
+  if (at < 0) return undefined;
+  let j = at + 1;
+  while (j < c.args.length && /^[-+]/.test(c.args[j] as string)) {
+    const t = c.args[j] as string;
+    j += /^[-+][oO]$/.test(t) ? 2 : 1;
+    if (t === "--") break;
+  }
+  return c.args[j];
 }
