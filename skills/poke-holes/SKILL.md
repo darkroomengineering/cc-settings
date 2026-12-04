@@ -8,15 +8,7 @@ context: fork
 
 ## Standalone Codex
 
-Create each fresh panelist with `spawn_agent`,
-deliver context while it runs with `send_message`, trigger another turn once it
-is idle with `followup_task`, wait with `wait_agent`, and stop its current turn
-with `interrupt_agent` only when necessary. Never spawn `codex-verifier` and
-never run `codex-run.ts` from inside Codex.
-
-Only read-only reviewers may overlap. Writers share the working tree unless the
-live host explicitly offers isolation, so any implementer and test-writer
-follow-up must use non-overlapping ownership and run serially.
+Follow the [native agent workflow](../README.md#native-agent-workflow) to create a fresh agent for each panel seat.
 
 ## When to Use
 

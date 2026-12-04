@@ -58,19 +58,13 @@ For a native macOS app, run and capture it on a virtual display with the `offscr
 
 ## Standalone Codex semantic probe
 
-Use `spawn_agent` to create a fresh read-only `reviewer`, `send_message` to
-deliver context while it runs, `followup_task` to trigger another turn once it
-is idle, `wait_agent` to wait, and `interrupt_agent` only to stop its current
-turn. Treat findings as advisory beside
-the mechanical verdict. Never spawn `codex-verifier` and never run `codex-run.ts` from inside Codex.
-Skip the Claude bridge branch below.
+Follow the [native agent workflow](../README.md#native-agent-workflow) to create a fresh read-only `reviewer`.
+Treat findings as advisory beside the mechanical verdict and skip the Claude
+bridge branch below.
 
-Writers share the working tree unless the live host explicitly offers
-isolation. Only read-only reviewers may overlap; serialize any implementer and
-test-writer remediation with non-overlapping ownership. For browser proof use
-the configured MCP that fits the task, with Browsee as described above. Use
-native screenshot tooling when appropriate and report what remains unverified.
-This package does not auto-run unpinned registry MCP packages.
+For browser proof, follow the [Codex MCP guidance](../README.md#mcp-servers) and use Browsee as described above when
+it fits the task. Use native screenshot tooling when appropriate and report
+what remains unverified.
 
 ## Advisory: cross-model semantic probe (when the Codex bridge is available)
 

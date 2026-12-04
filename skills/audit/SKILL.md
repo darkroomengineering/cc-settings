@@ -11,25 +11,13 @@ requires:
 
 ## Standalone Codex host branch
 
-Claude frontmatter, TLDR, agent teams, dynamic workflows, `codex-verifier`, and
-`codex-run.ts` do not apply in standalone Codex. Keep source inspection
-read-only. Map with `rg --files`, `rg -n`, direct import/caller searches, focused
-file reads, and the repo's own diagnostics; never claim TLDR ran. Use Context7
-only when the user configured that MCP. Otherwise inspect pinned manifests and
-lockfiles, consult official package documentation through native browsing when
-available, and label currency or API claims unverified when neither source is
-reachable. This package does not auto-run unpinned registry MCP packages.
+Follow the [native agent workflow](../README.md#native-agent-workflow) and [Codex documentation lookup](../README.md#documentation-lookup).
 
-For fan-out, create each new reader with `spawn_agent`, continue a live reader
-with `send_message`, trigger another turn for an idle existing reader with
-`followup_task`, wait with `wait_agent`, and stop its current turn with
-`interrupt_agent` only when necessary. Only read-only reviewers
-may overlap. Writers share the working tree unless the live host explicitly
-offers isolation, so the main session writes the final report after readers
-finish; any implementer and test-writer phases must be serialized with
-non-overlapping ownership.
+Keep source inspection read-only. Map with `rg --files`, `rg -n`, direct
+import and caller searches, focused file reads, and the repo's diagnostics.
+Skip TLDR. Write the final report in the main session after readers finish.
 
-One skill, twelve modes. Ten audit modes (Codebase, Docs, Process, Performance, Tests, State, Threat-Model, Motion, SEO, Platform) read the surface **in full** (never sample), hunt with explicit categories, and ship a prioritized, executable report or plan set. **Full** runs every applicable mode and merges the reports (see Mode: Full). **Debt** is a mechanical grep that collects `SHORTCUT:` markers into a ledger and makes no judgement (see Mode: Debt).
+One skill, twelve modes. Ten audit modes (Codebase, Docs, Process, Performance, Tests, State, Threat-Model, Motion, SEO, Platform) read the surface **in full** (never sample), hunt with explicit categories, and ship a prioritized, executable report or plan set. **Full** runs every applicable mode and merges the reports (see Mode: Full). **Debt** reports `SHORTCUT:` markers (see Mode: Debt).
 
 Codebase mode's structure lens should push to be **ambitious**: do not merely identify local cleanup opportunities, actively search for "code judo" moves. Every adversarial mode holds **no loyalty to the current design** — hunt defects, drift, dead ends, and abuse paths rather than confirm things work.
 
@@ -37,47 +25,11 @@ Codebase mode's structure lens should push to be **ambitious**: do not merely id
 
 A request for everything, or one that names two or more verticals ("audit performance, code quality, and security"), routes to Full mode. The bare phrase **"audit the codebase"** routes straight to Codebase mode, whose single pass carries both lenses.
 
-**Trigger phrases by mode:**
+Run Debt on its own or as a quick first pass before Codebase mode.
 
-| Mode | Phrases |
-|---|---|
-| Full | "full audit", "audit everything", "audit all of it", "complete audit", "every audit mode", or two or more verticals named in one request |
-| Codebase | "audit the codebase", "nuclear review", "thermonuclear review", "code judo", "deep code quality audit", "harsh maintainability review", "whole codebase review", "should this exist", "adversarial audit", "fable audit", "expectation gaps", "correctness audit" |
-| Docs | "audit the docs", "docs audit", "doc drift" |
-| Process | "process audit", "audit the workflows", "walk the journeys", "end-to-end audit" |
-| Performance | "perf audit", "performance audit", "why is the app slow", "bundle audit", "build is slow", "speed audit" |
-| Tests | "audit the tests", "test audit", "low-value tests", "prune the test suite", "junk tests" |
-| State | "find all the implicit state machines", "implicit state", "impossible states", "state audit", "boolean soup" |
-| Threat-Model | "threat model", "STRIDE", "attack surface", "abuse paths" |
-| Motion | "motion audit", "audit the animations", "improve the animations" |
-| SEO | "seo audit", "aeo", "ai engine optimization", "answer engine", "discoverability audit", "rank better", "llms.txt" |
-| Platform | "platform audit", "guideline audit", "does this follow the HIG", "Fluent audit", "Material audit", "native audit", "liquid glass audit" |
-| Debt | "debt ledger", "shortcut ledger", "what did we defer", "what corners did we cut" |
-
-Debt mode is a mechanical grep — run it standalone or as a cheap first pass before Codebase mode.
-
-## When to use vs other review skills
-
-- `/dr-review` — per-diff Darkroom checklist (TypeScript / React / a11y / perf / security, plus motion when the diff touches it). Every change.
-- `/audit` (this skill) — periodic whole-repo audit; Full mode merges every mode that applies into one ranked report.
-- `/poke-holes` — adversarial check of a single change/claim, not a repo sweep.
-
-Each mode answers one question:
-
-| Mode | Asks | Fits when |
-|---|---|---|
-| Codebase | Should this code exist, and does it do what it promises? | Major version cuts, after velocity sprints, before a load-bearing migration |
-| Docs, Process | Do the docs tell the truth, and do the journeys walk end-to-end? | Before releases, after feature bursts |
-| Performance | Where is time actually going, measured? | Before a launch, after a dependency-heavy sprint, "the site feels slow" with no number |
-| Tests | Which tests guard nothing? | Slow or brittle suite, after a burst of agent-written tests |
-| State | Where is one lifecycle spread across flags, and which impossible states can it reach? | Stuck spinners or stale errors, after a burst of feature work on stateful UI, before a refactor |
-| Threat-Model | What can go wrong, and who would exploit it? | Before a security-sensitive launch or a new internet-facing surface |
-| Motion | Where does the animation work have the highest leverage? | After a UI-heavy sprint, before a client showcase |
-| SEO | Will this site be found, ranked, and cited? | Before a site launch, first pass on any client marketing/content site |
-| Platform | Does this native app use the system's chrome and keep character to its budget? | Before a release of an iOS, macOS, Windows, or Android app; after a UI-heavy sprint; when an app looks out of place next to the system apps |
-| Debt | What did we defer on purpose? | Cheap first pass before Codebase |
-
-A typical sequence: `/audit codebase` produces findings → engineers cherry-pick the highest-leverage ones → the right executor by finding type: dead code and duplication go to the `deslopper` agent (auto-removes what's provably dead, stages consolidations for approval), structural rework to the `implementer` agent, client-runtime perf findings to `/fix`.
+Route codebase findings to the executor that fits. Use the `deslopper` agent
+for dead code and duplication, the `implementer` agent for structural work,
+and `/fix` for client performance findings.
 
 > **Claude Code only (v2.1.154+)**: standalone Codex skips this tip and the
 > Workflow command below. In Claude, run `/effort ultracode` before invoking
@@ -174,8 +126,7 @@ either one alone still needs confirmation.
 #### Phase 1 — Dependency audit (Context7 when configured)
 
 For each direct dependency in `package.json`, use the `context7` MCP server to
-verify when it is configured. Standalone Codex otherwise uses the native/manual
-fallback in its host branch and does not execute an unpinned registry MCP:
+verify when it is configured. Standalone Codex follows the documentation lookup linked in its host branch:
 
 1. **Currency** — is the installed version current, or stale? Note major-version gaps.
 2. **Usage quality** — is the codebase using the dependency in the way the maintainers currently recommend? Old APIs, deprecated patterns, missing newer affordances?
@@ -635,54 +586,11 @@ Chat reply: the coverage line, counts by severity, the top 5 findings, and the r
 
 ## Mode: Debt
 
-Collect every deliberate shortcut in the repo into one ledger, so a deferral can't quietly become permanent. Unlike the other substantive modes this one is mechanical: it greps for markers and reports what it finds. It makes no judgement about whether the shortcut was right.
+Run `bun run lint:shortcuts -- --ledger` in cc-settings. For another repo, run the installed script with `bun <installed-src>/scripts/lint-shortcuts.ts --ledger <repo-dir>`.
+The installed source is `~/.claude/src` in Claude or `${CODEX_HOME:-$HOME/.codex}/darkroom/source/src` in Codex.
+It scans only known file types; when it is unavailable or the repo has others, merge in
+`grep -rnE '(#|//|--|;) ?SHORTCUT:' . --exclude-dir={node_modules,.git,dist,build,vendor}`.
+The marker convention is in the Laziness Ladder in `AGENTS.md`.
 
-The `SHORTCUT:` convention is defined in `AGENTS.md` (Laziness Ladder). Every
-deliberate simplification carries a ceiling and an upgrade trigger:
-
-```ts
-// SHORTCUT: single global lock, not per-key.
-// ceiling: contention above ~50 rps
-// upgrade: shard by key hash when p99 write latency climbs
-```
-
-### Scan
-
-```bash
-bun run lint:shortcuts --json
-```
-
-Falls back to a raw grep when the script isn't available (external or client repos):
-
-```bash
-grep -rnE '(#|//|--|;) ?SHORTCUT:' . \
-  --exclude-dir={node_modules,.git,dist,build,.next,vendor,target}
-```
-
-Add comment prefixes for any other languages in the tree. The prefix requirement is
-deliberate: it keeps prose that merely mentions the convention (this file included)
-out of the ledger.
-
-### Output
-
-One row per marker, grouped by file, newest-first within a file:
-
-```
-<file>:<line>  <what was simplified>
-               ceiling: <the limit named>
-               upgrade: <the trigger to revisit>   |   [no-trigger]
-```
-
-Tag any marker with no `upgrade:` line `[no-trigger]` and list those first. Those
-are the ones that rot — nobody knows what would make them worth fixing, so nobody
-ever does. Add `git blame -L<line>,<line>` per row when the user asks for owners.
-
-End with: `<N> markers, <M> with no trigger.` Nothing found: `No SHORTCUT: debt. Clean ledger.`
-
-### Boundaries
-
-Reads and reports only — never edits, never implements a marker. A `SHORTCUT:` is not a TODO to clear on sight (see `AGENTS.md` → Comments); it comes out only when its trigger has actually fired, and then in the diff that implements the upgrade, not here.
-
-**No invented savings.** Report the count of markers and what each defers. Never print a "you saved N lines by deferring these" figure — the built version was never written, so there is no baseline to subtract from. Counted markers are real; an extrapolated saving is not.
-
-To persist the ledger, ask first, then write it to `SHORTCUT-DEBT.md`. 
+Add owners with `git blame` if requested. Report the ledger without estimating
+savings or implementing any shortcut. Ask before saving it to `SHORTCUT-DEBT.md`.

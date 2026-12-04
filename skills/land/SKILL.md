@@ -8,19 +8,11 @@ context: fork
 
 ## Standalone Codex
 
-Skip Claude's `!command` interpolation below. Run `git branch
---show-current`, `git status --porcelain`, and `git log --oneline -5`
-explicitly. Create a new reviewer with `spawn_agent`, continue it while live
-with `send_message`, trigger another turn once it is idle with `followup_task`,
-wait with `wait_agent`, and stop its current turn with `interrupt_agent` only
-when necessary. Never spawn `codex-verifier` and never run `codex-run.ts` from inside Codex.
+Follow the [native agent workflow](../README.md#native-agent-workflow) to create a fresh reviewer.
 
-Writers share the working tree unless the live host explicitly offers
-isolation. Assign non-overlapping ownership and serialize any implementer and
-test-writer fixes; only read-only reviewers may overlap. Codex implementers are
-not promised Claude worktree isolation. Codex also skips TLDR and uses
-`git diff --name-only`, direct import searches, and test-name searches to choose
-affected tests.
+Run `git branch --show-current`, `git status --porcelain`, and `git log --oneline -5`
+explicitly. Use `git diff --name-only`, direct import searches, and test-name
+searches to choose affected tests.
 
 You are in **Maestro orchestration mode**. Execute the shipping checklist in order.
 

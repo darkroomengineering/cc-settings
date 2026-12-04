@@ -7,21 +7,13 @@ agent: maestro
 
 # Multi-Agent Orchestration
 
-## Standalone Codex
+## Standalone Codex orchestration
 
-Create each bounded worker
-with `spawn_agent`, deliver context to a running worker with `send_message`,
-trigger another turn for an idle existing worker with `followup_task`, wait with
-`wait_agent`, and stop a current turn with `interrupt_agent` only when necessary.
-Never spawn `codex-verifier` or call `codex-run.ts`.
+Follow the [native agent workflow](../README.md#native-agent-workflow) for each bounded workstream.
 
-Read the live concurrency limit and stay within it. Writers share the working
-tree unless the live host explicitly offers isolation. Assign non-overlapping
-ownership and serialize implementer and test-writer phases; only read-only
-reviewers may overlap. Codex implementers are not promised Claude worktree
-isolation. The lead owns every git operation: subagents never commit, stash,
-switch branches, or touch worktrees; they leave changes in place and report
-them, and the lead stages, verifies, and commits once per territory.
+The lead owns every git operation: subagents never commit, stash, switch
+branches, or touch worktrees. They leave changes in place and report them.
+The lead stages, verifies, and commits once per territory.
 
 ## Phase 1: Research & Feasibility (GO/NO-GO Gate)
 
@@ -65,9 +57,7 @@ or reporting success:
    `scope_expansion` status from an implementer is reviewed against its listed
    paths before anything lands.
 4. **Resume, don't respawn.** If a subagent's report was cut off or is
-   missing a section, Claude uses SendMessage; standalone Codex uses
-   `send_message` while it is running or `followup_task` once idle. A respawn
-   rebuilds its context from nothing and re-does paid work.
+   missing a section, Claude uses SendMessage. In Codex, follow the native workflow above.
 5. **Review the diff, not the report.** Record the base (`git rev-parse HEAD`)
    before dispatching each implementer. When it reports done, run
    `git add -N .` so new files show, write `git diff <base>` from the tree it
@@ -89,10 +79,6 @@ or reporting success:
 
 Failure mode this section exists to prevent: chaining on an unverified "done"
 and discovering three phases later that the build never ran.
-
-## Standalone Codex orchestration
-
-Follow the native lifecycle at the top of this skill: use `spawn_agent` for each new bounded workstream, queue dependent work instead of exceeding the live concurrency limit, and never invoke the Claude-to-Codex bridge. Claude agent teams and dynamic workflows are Claude-only; do not emulate their APIs in Codex.
 
 ## When to Fan Out (Teams mode)
 

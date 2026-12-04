@@ -17,7 +17,7 @@
 import { describe, expect, test } from "bun:test";
 import { existsSync } from "node:fs";
 import { readdir, readFile } from "node:fs/promises";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { codexCliAvailable } from "../src/lib/codex-install-state.ts";
 import { extractFrontmatterBlock } from "../src/lib/frontmatter.ts";
 
@@ -400,6 +400,15 @@ describe("standalone Codex workflow branches", () => {
     return content.match(/## Standalone Codex[^\n]*\n([\s\S]*?)(?=\n## |$)/i)?.[1] ?? "";
   }
 
+  async function nativeAgentContract(path: string, branch: string): Promise<string> {
+    const link = branch.match(/\]\((\.\.\/README\.md)#native-agent-workflow\)/);
+    expect(link?.[1], `${path} must link to the shared native agent workflow`).toBeDefined();
+    const shared = await readFile(join(ROOT, dirname(path), link?.[1] ?? ""), "utf8");
+    const workflow = shared.match(/(?:^|\n)### Native agent workflow\n([\s\S]*?)(?=\n#{1,3} |$)/);
+    expect(workflow?.[1], `${path} must link to an existing workflow section`).toBeDefined();
+    return `${branch}\n${workflow?.[1] ?? ""}`;
+  }
+
   test.each([
     "skills/fix/SKILL.md",
     "skills/orchestrate/SKILL.md",
@@ -409,6 +418,7 @@ describe("standalone Codex workflow branches", () => {
   ])("%s uses the current native agent lifecycle", async (path) => {
     const branch = standaloneSection(await readFile(join(ROOT, path), "utf8"));
     expect(branch.length).toBeGreaterThan(0);
+    const contract = await nativeAgentContract(path, branch);
     for (const name of [
       "spawn_agent",
       "followup_task",
@@ -416,19 +426,23 @@ describe("standalone Codex workflow branches", () => {
       "wait_agent",
       "interrupt_agent",
     ]) {
-      expect(branch, `${path} must name ${name}`).toContain(name);
+      expect(contract, `${path} must name ${name}`).toContain(name);
     }
     for (const obsoleteName of ["send_input", "resume_agent", "close_agent"]) {
-      expect(branch, `${path} must not name obsolete ${obsoleteName}`).not.toContain(obsoleteName);
+      expect(contract, `${path} must not name obsolete ${obsoleteName}`).not.toContain(
+        obsoleteName,
+      );
     }
   });
 
   test("orchestration uses native agents without invoking the bridge", async () => {
-    const content = await readFile(join(ROOT, "skills/orchestrate/SKILL.md"), "utf8");
+    const path = "skills/orchestrate/SKILL.md";
+    const content = await readFile(join(ROOT, path), "utf8");
     const branch = content.match(/## Standalone Codex orchestration([\s\S]*?)(?=\n## |$)/i)?.[1];
     expect(branch).toBeDefined();
-    expect(branch).toContain("spawn_agent");
-    expect(branch).toMatch(/never invoke the Claude-to-Codex bridge/i);
+    const contract = await nativeAgentContract(path, branch ?? "");
+    expect(contract).toContain("spawn_agent");
+    expect(contract).toMatch(/never invoke the Claude-to-Codex bridge/i);
   });
 
   test("the Codex adapter and every standalone skill branch omit obsolete lifecycle names", async () => {
@@ -442,7 +456,9 @@ describe("standalone Codex workflow branches", () => {
     ];
     for (const path of paths) {
       const content = await readFile(join(ROOT, path), "utf8");
-      const contract = path.startsWith("skills/") ? standaloneSection(content) : content;
+      const contract = path.startsWith("skills/")
+        ? await nativeAgentContract(path, standaloneSection(content))
+        : content;
       for (const obsolete of ["send_input", "resume_agent", "close_agent"]) {
         expect(contract, `${path} must not name obsolete ${obsolete}`).not.toContain(obsolete);
       }
@@ -462,7 +478,9 @@ describe("standalone Codex workflow branches", () => {
       /\b(?:close(?:\s+it|\s+(?:the|that|a)\s+(?:agent|explorer|writer|worker|thread)|\s+(?:spawned|running)\s+(?:agent|worker|thread))|closing\s+(?:an?\s+|the\s+)?(?:agent|worker|thread))\b/i;
     for (const path of paths) {
       const content = await readFile(join(ROOT, path), "utf8");
-      const contract = path.startsWith("skills/") ? standaloneSection(content) : content;
+      const contract = path.startsWith("skills/")
+        ? await nativeAgentContract(path, standaloneSection(content))
+        : content;
       expect(contract, `${path} directs Codex to close a spawned agent`).not.toMatch(
         closeDirective,
       );
@@ -484,8 +502,9 @@ describe("standalone Codex workflow branches", () => {
   ])("%s explicitly avoids self-invoking the Claude-to-Codex bridge", async (path) => {
     const branch = standaloneSection(await readFile(join(ROOT, path), "utf8"));
     expect(branch.length).toBeGreaterThan(0);
-    expect(branch).toMatch(/never spawn\s+`codex-verifier`/i);
-    expect(branch).toMatch(/(?:never\s+run|never\s+call|or\s+call)\s+`codex-run\.ts`/i);
+    const contract = await nativeAgentContract(path, branch);
+    expect(contract).toMatch(/never spawn\s+`codex-verifier`/i);
+    expect(contract).toMatch(/(?:never\s+run|never\s+call|or\s+call)\s+`codex-run\.ts`/i);
   });
 
   test("host-specific workflows keep their standalone Codex safety contracts", async () => {
