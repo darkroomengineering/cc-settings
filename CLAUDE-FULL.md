@@ -17,15 +17,14 @@ rules.
 
 ## Voice for text written as the user
 
-For PRs, issues, release notes, Slack, and public text: plain human language,
-no em dashes (house style), no corporate tone, no technical detail the audience
-does not need. State the real-world effect before the mechanism. Write it the
+For PRs, issues, release notes, Slack, and public text, use plain language,
+avoid corporate tone, and omit technical detail the audience does not need.
+State the real-world effect before the mechanism. Write it the
 way a colleague would: plain verbs, concrete specifics, varied sentence length,
 no decorative emojis, headers only when they add navigation. Slack: ask or news
 in the first line, one topic per message, owner and deadline for requests. PRs
-and issues follow `~/.claude/rules/git.md`; read it before writing one. The
-structures and words that read as generated are in `~/.claude/rules/writing.md`;
-read it before writing public text.
+and issues follow `~/.claude/rules/git.md`. Read it before writing one.
+The hook blocks em dashes and listed filler phrases in `gh` bodies. Read `~/.claude/rules/writing.md` for the rest before writing public text.
 
 ## Delegation
 
