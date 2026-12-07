@@ -693,7 +693,7 @@ Class column: **G** = General, **E** = Enterprise/Managed, **A** = Auth/Provider
 | `allowManagedHooksOnly` | boolean | E | Block user-defined hooks; only managed hooks run |
 | `allowManagedMcpServersOnly` | boolean | E | Block user-defined MCP servers |
 | `allowManagedPermissionRulesOnly` | boolean | E | Block user-defined permission rules |
-| `allowedAdminConsoleOrgUUIDs` | string \| string[] | E | Apply settings from the listed Enterprise Admin Console organizations after sign-in. API keys and tokens still work. Use `forceLoginOrgUUID` when login itself must be restricted to the listed organizations. |
+| `allowedAdminConsoleOrgUUIDs` | string \| string[] | E | Managed settings only (MDM policy or a managed settings file). Claude Code refuses a sign-in to any Enterprise Admin Console organization not listed, and applies settings only from the listed ones. API keys and tokens still work, and claude.ai and Claude Console logins are not limited. Do not combine it with `forceLoginOrgUUID` in one source (v2.1.336). |
 | `allowedChannelPlugins` | string[] | E | Allowlist of plugin identifiers channel admins can push (v2.1.107) |
 | `allowedHttpHookUrls` | string[] | E | Allowlist of HTTP endpoints hooks may call |
 | `allowedMarketplaces` | string[] | E | Friendlier alias for `strictKnownMarketplaces` (v2.1.232) |
@@ -737,7 +737,7 @@ Class column: **G** = General, **E** = Enterprise/Managed, **A** = Auth/Provider
 | `disableDeepLinkRegistration` | boolean | G | Disable deep-link URL handler registration on first launch (v2.1.103) |
 | `disableRemoteControl` | boolean | E | Prevent remote-control / programmatic session takeover |
 | `disableSkillShellExecution` | boolean | G | Block Skill tool inline shell execution (v2.1.98) |
-| `disableWindowsBashCommandSplit` | boolean | G | On Windows, set `true` if endpoint tooling expects the Bash command as a single argument. This opts out of Claude Code's command splitting. |
+| `disableWindowsBashCommandSplit` | boolean | E | Managed settings only. On Windows, set `true` if endpoint tooling matches text in process command lines: Claude Code then passes the Bash command as a single argument instead of splitting it (v2.1.319). |
 | `disabledMcpjsonServers` | string[] | G | Blocklist for project .mcp.json server names |
 | `editorMode` | `"normal"` \| `"vim"` | U | Input editor keybindings |
 | `effortLevel` | `"low"` \| `"medium"` \| `"high"` \| `"xhigh"` \| `"max"` | G | Persist effort level across sessions (counterpart of `CLAUDE_CODE_EFFORT_LEVEL`; `max` is a superset beyond the key's docs) |
