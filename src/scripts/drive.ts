@@ -17,9 +17,11 @@ import { isDeepStrictEqual, parseArgs } from "node:util";
 import { parentPort, Worker, workerData } from "node:worker_threads";
 import { z } from "zod";
 
-const platformSchema = z.enum(["ios", "android"]);
+const platformSchema = z.enum(["ios", "android", "macos"]);
 type Platform = z.infer<typeof platformSchema>;
 const platforms = platformSchema.options;
+const platformChoices = platforms.join("|");
+type MobilePlatform = Exclude<Platform, "macos">;
 const appId = z.string().regex(/^[\w-]+(?:\.[\w-]+)+$/);
 const projectPath = z
   .string()
@@ -32,6 +34,28 @@ const iosFacts = z.object({
 const iosProject = iosFacts.extend({ project: projectPath });
 const iosSpec = iosFacts.extend({ spec: projectPath });
 const logConfig = { logSubsystem: z.string().min(1).optional() };
+const macosApp = z.object({
+  bundleId: appId.optional(),
+  appName: z
+    .string()
+    .trim()
+    .min(1)
+    .refine((name) => !name.startsWith("-"))
+    .optional(),
+});
+const macosConfig = z
+  .object({
+    ...macosApp.shape,
+    processName: z.string().trim().min(1).optional(),
+    scheme: z.string().min(1).optional(),
+    project: projectPath.optional(),
+    ...logConfig,
+  })
+  .refine(({ bundleId, appName }) => bundleId || appName, "set bundleId or appName")
+  .refine(
+    ({ scheme, project }) => Boolean(scheme) === Boolean(project),
+    "set both scheme and project for a macOS build",
+  );
 const androidConfig = z.object({
   gradleDir: projectPath,
   module: z
@@ -47,13 +71,16 @@ const androidConfig = z.object({
 const configSchema = z.object({
   ios: z.union([iosProject.extend(logConfig), iosSpec.extend(logConfig)]).optional(),
   android: androidConfig.optional(),
+  macos: macosConfig.optional(),
 });
 type Config = z.infer<typeof configSchema>;
 type IosConfig = NonNullable<Config["ios"]>;
-const buildConfigSchema = z.union([iosProject, iosSpec, androidConfig]);
+type MacosConfig = NonNullable<Config["macos"]>;
+const macosBuild = macosApp.extend({ scheme: iosFacts.shape.scheme, project: projectPath });
+const buildConfigSchema = z.union([iosProject, iosSpec, androidConfig, macosBuild]);
 type BuildConfig = z.infer<typeof buildConfigSchema>;
-const selectionSchema = z.object({
-  device: z.string().min(1),
+type XcodeConfig = Exclude<BuildConfig, z.infer<typeof androidConfig>>;
+const artifactSchema = z.object({
   artifact: z
     .object({
       product: z.string().min(1),
@@ -62,7 +89,12 @@ const selectionSchema = z.object({
     })
     .optional(),
 });
-const stateSchema = z.partialRecord(platformSchema, selectionSchema);
+const selectionSchema = artifactSchema.extend({ device: z.string().min(1) });
+const stateSchema = z.object({
+  ios: selectionSchema.optional(),
+  android: selectionSchema.optional(),
+  macos: artifactSchema.optional(),
+});
 
 type Runner = (argv: string[], cwd: string, timeout?: number) => string;
 interface WaitProcess {
@@ -81,13 +113,20 @@ interface Options {
 }
 
 const CONFIG = join(".claude", "drive.json");
-const IOS_OUTPUT = join(".claude", "drive-build", "ios");
+const BUILD_OUTPUT = join(".claude", "drive-build");
 const ignored = new Set(["build", "DerivedData", "Pods", "node_modules", "vendor"]);
 const buildFile = /^build\.gradle(?:\.kts)?$/;
+
+function commandEnv(argv: string[]) {
+  if (argv[0] === "agent-device" && argv[argv.lastIndexOf("--platform") + 1] === "macos")
+    return { ...process.env, AGENT_DEVICE_MACOS_APP_BACKEND: "native" };
+  return process.env;
+}
 
 function runCommand(argv: string[], cwd: string, timeout?: number): string {
   const result = Bun.spawnSync(argv, {
     cwd,
+    env: commandEnv(argv),
     stdout: "pipe",
     stderr: "pipe",
     timeout,
@@ -95,14 +134,37 @@ function runCommand(argv: string[], cwd: string, timeout?: number): string {
   });
   const stdout = result.stdout.toString().trimEnd();
   if (result.success) return stdout;
-  const lines = (result.stderr.toString().trim() || stdout).split("\n").filter(Boolean);
+  const output = result.stderr.toString().trim() || stdout;
+  if (argv[0] === "agent-device" && argv[argv.lastIndexOf("--platform") + 1] === "macos") {
+    const permission = macosPermissionError(`${stdout}\n${output}`);
+    if (permission) throw permission;
+  }
+  const lines = output.split("\n").filter(Boolean);
   const detail = lines.find((line) => /\berror:|^adb:|^Error:/.test(line)) ?? lines.at(-1);
   throw new Error(
     `${basename(argv[0] ?? "command")} failed${detail ? `: ${detail.trim()}` : ` (exit ${result.exitCode})`}`,
   );
 }
 
-const spawnWait: Spawner = (argv, cwd) => Bun.spawn(argv, { cwd, stdout: "pipe", stderr: "pipe" });
+const spawnWait: Spawner = (argv, cwd) =>
+  Bun.spawn(argv, { cwd, env: commandEnv(argv), stdout: "pipe", stderr: "pipe" });
+
+function macosPermissionError(detail: string): Error | undefined {
+  const permission =
+    /screen[ -]recording (?:permission|access)|could not create image from (?:display|window)/i.test(
+      detail,
+    )
+      ? "Screen Recording"
+      : /accessibility (?:permission|access)|assistive access|axError["':=\s]+-25211|kAXErrorAPIDisabled/i.test(
+            detail,
+          )
+        ? "Accessibility"
+        : undefined;
+  if (permission)
+    return new Error(
+      `Grant ${permission} permission to your terminal app in System Settings > Privacy & Security > ${permission}, then retry.`,
+    );
+}
 
 function parseJson(text: string): unknown {
   return JSON.parse(text);
@@ -333,7 +395,7 @@ function emulators(run: Runner, root: string) {
 }
 
 function defaultDevice(
-  platform: Platform,
+  platform: MobilePlatform,
   run: Runner,
   root: string,
   print: Options["print"] = console.log,
@@ -355,6 +417,49 @@ function defaultDevice(
   }
   throw new Error(
     `choose a device with drive device ${platform} ${platform === "ios" ? "<UDID>" : "<serial|avd>"}`,
+  );
+}
+
+function agentFlags(platform: Platform, device: string | undefined, run: Runner, root: string) {
+  const flags = ["--platform", platform];
+  if (platform === "macos") return flags;
+  if (!device) throw new Error(`no ${platform} device selected`);
+  return platform === "ios"
+    ? [...flags, "--udid", device]
+    : [...flags, "--serial", androidSerial(device, run, root, false)];
+}
+
+function runAgentDevice(root: string, platform: Platform, args: string[], run: Runner): string {
+  try {
+    return run(["agent-device", ...args], root);
+  } catch (error) {
+    if (platform === "macos" && error instanceof Error)
+      throw macosPermissionError(error.message) ?? error;
+    throw error;
+  }
+}
+
+function openApp(
+  root: string,
+  config: Config,
+  platform: Platform,
+  flags: string[],
+  run: Runner,
+  bundleId?: string,
+) {
+  const app =
+    bundleId ??
+    (platform === "macos"
+      ? (config.macos?.bundleId ?? config.macos?.appName)
+      : platform === "ios"
+        ? config.ios?.bundleId
+        : config.android?.applicationId);
+  if (!app) throw new Error(`${platform} is not configured in ${CONFIG}`);
+  return runAgentDevice(
+    root,
+    platform,
+    ["open", app, ...flags, ...(platform === "macos" ? ["--surface", "app"] : ["--foreground"])],
+    run,
   );
 }
 
@@ -395,7 +500,7 @@ function inputFingerprint(
 ): string {
   const android = "module" in config;
   const configPath = join(root, CONFIG);
-  const driveOutput = join(root, ".claude", "drive-build");
+  const driveOutput = join(root, BUILD_OUTPUT);
   const moduleOutput = join(sourceRoot, "build");
   function* inputs(dir: string): Generator<string> {
     for (const entry of readdirSync(dir, { withFileTypes: true })) {
@@ -422,7 +527,13 @@ function inputFingerprint(
   return hash.digest("hex");
 }
 
-function buildIos(root: string, config: IosConfig, device: string, run: Runner) {
+function buildXcode(
+  root: string,
+  config: XcodeConfig,
+  platform: "ios" | "macos",
+  device: string | undefined,
+  run: Runner,
+) {
   let project: string;
   if ("spec" in config) {
     const spec = join(root, config.spec);
@@ -442,19 +553,24 @@ function buildIos(root: string, config: IosConfig, device: string, run: Runner) 
     "-configuration",
     "Debug",
     "-destination",
-    `platform=iOS Simulator,id=${device}`,
+    platform === "macos" ? "platform=macOS" : `platform=iOS Simulator,id=${device}`,
     "-derivedDataPath",
-    join(root, IOS_OUTPUT),
+    join(root, BUILD_OUTPUT, platform),
   ];
   const fingerprint = inputFingerprint(root, config);
   run(["xcodebuild", ...args, "-quiet", "build"], dirname(project));
   const apps = xcodeSettings(run, dirname(project), args);
+  const name = "appName" in config ? config.appName : undefined;
   const settings = unique(
-    apps.filter(({ buildSettings }) => buildSettings.PRODUCT_BUNDLE_IDENTIFIER === config.bundleId),
-    "built apps with the configured bundle ID",
+    apps.filter(({ buildSettings }) =>
+      config.bundleId
+        ? buildSettings.PRODUCT_BUNDLE_IDENTIFIER === config.bundleId
+        : buildSettings.FULL_PRODUCT_NAME === `${name}.app`,
+    ),
+    "built apps matching the configuration",
   )?.buildSettings;
   if (!settings?.TARGET_BUILD_DIR || !settings.FULL_PRODUCT_NAME)
-    throw new Error(`build did not report an app for ${config.bundleId}`);
+    throw new Error(`build did not report an app for ${config.bundleId ?? name}`);
   return { product: join(settings.TARGET_BUILD_DIR, settings.FULL_PRODUCT_NAME), fingerprint };
 }
 
@@ -500,7 +616,7 @@ function buildAndroid(root: string, config: NonNullable<Config["android"]>, run:
 function launch(
   root: string,
   config: Config,
-  platform: Platform,
+  platform: MobilePlatform,
   device: string,
   product: string,
   run: Runner,
@@ -540,6 +656,29 @@ function launch(
   const error = output.split("\n").find((line) => /^(?:Error|Status: (?!ok))/.test(line));
   if (error) throw new Error(error);
   return `agent-device open ${id} --platform android --serial ${serial} --foreground`;
+}
+
+function macosLogCommand(config: MacosConfig, since: string | undefined, debug: boolean): string[] {
+  const { bundleId, appName, processName, logSubsystem } = config;
+  const subsystem = logSubsystem ?? bundleId;
+  const process = processName ?? appName ?? bundleId?.split(".").at(-1);
+  const predicate = [
+    subsystem && `subsystem == ${JSON.stringify(subsystem)}`,
+    process && `process == ${JSON.stringify(process)}`,
+  ]
+    .filter(Boolean)
+    .join(" OR ");
+  return [
+    "/usr/bin/log",
+    ...(since === undefined
+      ? ["stream", "--level", debug ? "debug" : "info"]
+      : ["show", "--info", ...(debug ? ["--debug"] : [])]),
+    "--style",
+    "compact",
+    "--predicate",
+    predicate,
+    ...(since === undefined ? [] : ["--last", since]),
+  ];
 }
 
 function iosLogCommand(
@@ -652,7 +791,7 @@ function logs(
   root: string,
   config: Config,
   platform: Platform,
-  device: string,
+  device: string | undefined,
   since: string,
   debug: boolean,
   run: Runner,
@@ -663,6 +802,9 @@ function logs(
   if (!duration || (unit !== "s" && unit !== "m" && unit !== "h" && unit !== "d"))
     throw new Error("--since expects a duration such as 5m");
   const cutoff = Date.now() / 1000 - Number(duration[1]) * units[unit];
+  if (platform === "macos" && config.macos)
+    return run(macosLogCommand(config.macos, since, debug), root);
+  if (!device) throw new Error(`no ${platform} device selected`);
   if (platform === "ios" && config.ios)
     return run(iosLogCommand(config.ios, device, since, debug), root);
   const { argv, appEntries } = androidLogSource(root, config, device, false, run);
@@ -737,7 +879,7 @@ async function waitFor(
   const condition = gone || log ? target : mode;
   if (!condition || extra !== undefined || (!gone && !log && target !== undefined))
     throw new Error(
-      "usage: drive wait <selector>|gone <selector>|log <pattern> [--platform ios|android] [--timeout 30s]",
+      `usage: drive wait <selector>|gone <selector>|log <pattern> [--platform ${platformChoices}] [--timeout 30s]`,
     );
   const parts = duration.match(/^(\d+)(ms|s)?$/);
   const timeout = Number(parts?.[1]) * (parts?.[2] === "ms" ? 1 : 1000);
@@ -762,7 +904,10 @@ async function waitFor(
       remaining();
     }
   };
-  const device = selectedDevice ?? defaultDevice(platform, boundedRun, root, print);
+  const device =
+    platform === "macos"
+      ? undefined
+      : (selectedDevice ?? defaultDevice(platform, boundedRun, root, print));
   const children: WaitProcess[] = [];
   let worker: Worker | undefined;
   const start = (argv: string[]) => {
@@ -778,11 +923,17 @@ async function waitFor(
       timer = setTimeout(() => reject(timedOut), delay);
     });
     if (pattern) {
+      if (platform !== "macos" && !device) throw new Error(`no ${platform} device selected`);
       const android =
-        platform === "android"
+        platform === "android" && device
           ? androidLogSource(root, config, device, true, boundedRun)
           : undefined;
-      const child = start(android?.argv ?? iosLogCommand(config.ios, device, undefined, false));
+      const child = start(
+        android?.argv ??
+          (platform === "macos" && config.macos
+            ? macosLogCommand(config.macos, undefined, false)
+            : iosLogCommand(config.ios, device ?? "", undefined, false)),
+      );
       // A backtracking RegExp must not block the deadline that kills the stream.
       worker = new Worker(import.meta.path, { workerData: pattern.source });
       worker.unref();
@@ -797,10 +948,7 @@ async function waitFor(
       remaining();
       print(match);
     } else {
-      const flags =
-        platform === "ios"
-          ? ["--platform", platform, "--udid", device]
-          : ["--platform", platform, "--serial", androidSerial(device, boundedRun, root, false)];
+      const flags = agentFlags(platform, device, boundedRun, root);
       const child = start([
         "agent-device",
         "wait",
@@ -821,9 +969,16 @@ async function waitFor(
       remaining();
       if (exit !== 0) {
         const output = stdout.trim() || stderr.trim();
-        const error = output.startsWith("{")
-          ? waitError.safeParse(parseJson(output)).data?.error
-          : undefined;
+        let error: z.infer<typeof waitError>["error"] | undefined;
+        try {
+          error = waitError.safeParse(parseJson(output)).data?.error;
+        } catch (cause) {
+          if (!(cause instanceof SyntaxError)) throw cause;
+        }
+        if (platform === "macos") {
+          const permission = macosPermissionError(`${stdout}\n${stderr}`);
+          if (permission) throw permission;
+        }
         if (error?.details && waitTimeouts.has(error.details.reason)) throw timedOut;
         throw new Error(error?.message || output || `agent-device failed (exit ${exit})`);
       }
@@ -876,7 +1031,7 @@ export function drive(
     command !== "wait"
   ) {
     throw new Error(
-      "usage: drive <init|device|build|launch|logs|wait> [ios|android] [--project DIR]",
+      `usage: drive <init|device|build|launch|logs|wait> [${platformChoices}] [--project DIR]`,
     );
   }
   if (
@@ -888,8 +1043,10 @@ export function drive(
       "--force and --dry-run apply to init; --since, --grep and --debug apply to logs",
     );
   }
-  if (command !== "wait" && (values.platform !== undefined || values.timeout !== undefined))
-    throw new Error("--platform and --timeout apply to wait");
+  if (command !== "wait" && values.timeout !== undefined)
+    throw new Error("--timeout applies to wait");
+  if (command !== "wait" && values.platform !== undefined)
+    throw new Error("--platform applies to wait");
   if (
     command !== "wait" &&
     (extra !== undefined ||
@@ -897,17 +1054,17 @@ export function drive(
       (command === "init" && platformArg !== undefined))
   )
     throw new Error(`unexpected argument to drive ${command}`);
-  const platform = platformSchema.safeParse(
-    command === "wait" ? values.platform : platformArg,
-  ).data;
-  if (command === "wait" && values.platform !== undefined && !platform)
-    throw new Error("--platform expects ios or android");
+  const positionalPlatform = platformSchema.safeParse(platformArg).data;
+  const platform =
+    command === "wait" ? platformSchema.safeParse(values.platform).data : positionalPlatform;
+  if (values.platform !== undefined && !platform)
+    throw new Error(`--platform expects ${platformChoices}`);
   if (
     command !== "wait" &&
     !platform &&
     (platformArg !== undefined || (command !== "init" && command !== "device"))
   ) {
-    throw new Error(`usage: drive ${command} <ios|android>`);
+    throw new Error(`usage: drive ${command} <${platformChoices}>`);
   }
   const root =
     command === "init"
@@ -922,7 +1079,9 @@ export function drive(
       android: detectAndroid(root),
     });
     if (!detected.ios && !detected.android)
-      throw new Error(`no iOS or Android app detected in ${root}`);
+      throw new Error(
+        `no iOS or Android app detected in ${root}; configure macos in ${CONFIG} for a Mac app`,
+      );
     const json = JSON.stringify(detected, null, 2);
     if (!values["dry-run"]) {
       mkdirSync(dirname(path), { recursive: true });
@@ -932,27 +1091,37 @@ export function drive(
     return;
   }
 
-  if (!existsSync(path)) throw new Error(`missing ${path}; run drive init`);
+  if (command === "device" && platform === "macos") {
+    if (requestedDevice !== undefined)
+      throw new Error("macOS has only this Mac. Omit the device identifier.");
+    print("macos: this Mac is the only device");
+    return;
+  }
+  if (!existsSync(path))
+    throw new Error(`missing ${path}; run drive init or configure macos in ${CONFIG}`);
   const config = readConfig(path);
-  if (!config.ios && !config.android) throw new Error(`no platforms configured in ${path}`);
+  const configured = platforms.filter((candidate) => config[candidate]);
+  if (!configured.length) throw new Error(`no platforms configured in ${path}`);
   const statePath = driveStatePath(root, home);
   const readState = () => (existsSync(statePath) ? stateSchema.parse(readJson(statePath)) : {});
   if (command === "wait") {
-    if (!platform && config.ios && config.android)
-      throw new Error("choose --platform ios or android");
-    const target = platform ?? (config.ios ? "ios" : "android");
+    const target = platform ?? (configured.length === 1 ? configured[0] : undefined);
+    if (!target) throw new Error(`choose --platform ${platformChoices}`);
     if (!config[target]) throw new Error(`${target} is not configured in ${CONFIG}`);
     return waitFor(
       root,
       config,
       target,
-      readState()[target]?.device,
+      target === "macos" ? undefined : readState()[target]?.device,
       positionals.slice(1),
       values.timeout ?? "30s",
       { run, spawn, print },
     );
   }
-  const save = (p: Platform, selection: z.infer<typeof selectionSchema>) => {
+  const save = (
+    p: Platform,
+    selection: z.infer<typeof selectionSchema> | z.infer<typeof artifactSchema>,
+  ) => {
     mkdirSync(dirname(statePath), { recursive: true });
     const temp = `${statePath}.${crypto.randomUUID()}.tmp`;
     writeFileSync(temp, `${JSON.stringify({ ...readState(), [p]: selection }, null, 2)}\n`, {
@@ -961,9 +1130,14 @@ export function drive(
     renameSync(temp, statePath);
   };
 
-  for (const p of platform ? [platform] : platforms.filter((candidate) => config[candidate])) {
+  for (const p of platform ? [platform] : configured) {
     if (!config[p]) throw new Error(`${p} is not configured in ${CONFIG}`);
+    if (p === "macos" && command === "device") {
+      print("macos: this Mac is the only device");
+      continue;
+    }
     const saved = readState()[p];
+    const savedDevice = saved && "device" in saved ? saved.device : undefined;
     if (
       requestedDevice !== undefined &&
       !(p === "ios"
@@ -972,21 +1146,32 @@ export function drive(
     ) {
       throw new Error(`invalid ${p} device identifier: ${requestedDevice}`);
     }
-    const device = requestedDevice ?? saved?.device ?? defaultDevice(p, run, root, print);
-    if (device !== saved?.device) save(p, { device, artifact: saved?.artifact });
+    const device =
+      p === "macos"
+        ? undefined
+        : (requestedDevice ?? savedDevice ?? defaultDevice(p, run, root, print));
+    if (device && device !== savedDevice) save(p, { device, artifact: saved?.artifact });
+    const selection = device ? { device } : { artifact: undefined };
+    const macosWithoutBuild = p === "macos" && !config.macos?.project;
     if (command === "device") {
       print(`${p}: ${device}`);
     } else if (command === "build") {
-      save(p, { device });
+      if (macosWithoutBuild)
+        throw new Error(`set macos.project and macos.scheme in ${CONFIG} to build the app`);
+      const target = buildConfigSchema.parse(config[p]);
+      save(p, selection);
       const result =
-        p === "ios" && config.ios
-          ? buildIos(root, config.ios, device, run)
-          : config.android && buildAndroid(root, config.android, run);
-      if (!result || !existsSync(result.product))
-        throw new Error(`build product is missing; check ${CONFIG}`);
-      save(p, { device, artifact: { ...result, config: buildConfigSchema.parse(config[p]) } });
+        "module" in target
+          ? buildAndroid(root, target, run)
+          : buildXcode(root, target, p === "macos" ? p : "ios", device, run);
+      if (!existsSync(result.product)) throw new Error(`build product is missing; check ${CONFIG}`);
+      save(p, { ...selection, artifact: { ...result, config: target } });
       print(result.product);
     } else if (command === "launch") {
+      if (macosWithoutBuild) {
+        print(openApp(root, config, p, agentFlags(p, device, run, root), run));
+        continue;
+      }
       const artifact = saved?.artifact;
       if (!artifact || !existsSync(artifact.product))
         throw new Error(`no build product; run drive build ${p}`);
@@ -999,7 +1184,39 @@ export function drive(
         inputFingerprint(root, target, sourceRoot) !== artifact.fingerprint
       )
         throw new Error(`build is older than the current inputs; run drive build ${p}`);
-      print(launch(root, config, p, device, artifact.product, run));
+      if (p === "macos") {
+        // A name lookup searches only the Applications folders, so attach by the build's own ID.
+        const bundleId = run(
+          [
+            "/usr/libexec/PlistBuddy",
+            "-c",
+            "Print :CFBundleIdentifier",
+            join(artifact.product, "Contents", "Info.plist"),
+          ],
+          root,
+        ).trim();
+        // A copy of the previous build still running would be reused by open and pass QA.
+        const running = [
+          "-f",
+          `^${join(artifact.product, "Contents", "MacOS").replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}/`,
+        ];
+        try {
+          run(["/usr/bin/pkill", ...running], root);
+          for (let attempt = 0; attempt < 50; attempt++) {
+            run(["/usr/bin/pgrep", ...running], root);
+            Bun.sleepSync(100);
+          }
+          throw new Error(`the previous ${basename(artifact.product)} did not quit`);
+        } catch (error) {
+          if (error instanceof Error && error.message.endsWith("did not quit")) throw error;
+        }
+        run(["/usr/bin/open", "-g", artifact.product], root);
+        print(
+          openApp(root, config, p, agentFlags(p, device, run, root), run, bundleId || undefined),
+        );
+      } else if (device) {
+        print(launch(root, config, p, device, artifact.product, run));
+      }
     } else {
       const output = logs(
         root,
