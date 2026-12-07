@@ -60,8 +60,18 @@ describe("parseArgs", () => {
     const args = parseArgs(["--target=other"]);
     expect(args.target).toBe("auto");
     expect(args.errors).toEqual([
-      "--target=other is not valid (expected auto, claude, codex, antigravity, both, or all)",
+      "--target=other is not valid (expected auto, claude, codex, antigravity, both, claude-antigravity, or all)",
     ]);
+  });
+
+  test("selects Claude and Antigravity with an explicit rollback ID", () => {
+    expect(
+      parseArgs(["--target=claude-antigravity", "--rollback=20261207120000-001-1-1"]),
+    ).toMatchObject({
+      target: "claude-antigravity",
+      rollback: "20261207120000-001-1-1",
+      errors: [],
+    });
   });
 
   test("--dry-run with --uninstall or --rollback is refused, never run for real", () => {

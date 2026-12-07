@@ -42,9 +42,10 @@ Usage: bash setup.sh [flags]
        bun src/setup.ts [flags]  (advanced/direct invocation)
 
 Flags:
-  --target=auto|claude|codex|antigravity|both|all
+  --target=auto|claude|codex|antigravity|both|claude-antigravity|all
                      Auto detects Codex and Antigravity. Both selects Claude
-                     and Codex. All selects all three.
+                     and Codex. Claude-antigravity selects Claude and
+                     Antigravity. All selects all three.
   --source=<dir>     Source repo path (default: parent of setup.ts).
   --rollback[=TS]    Restore newest backup, or one matching timestamp TS.
   --uninstall        Remove cc-settings-managed files for the selected target.

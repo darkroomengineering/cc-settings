@@ -12,7 +12,7 @@
 #   bash <(curl -fsSL https://raw.githubusercontent.com/darkroomengineering/cc-settings/main/setup.sh) --dry-run
 #
 # Flags (all forwarded to src/setup.ts):
-#   --target=TARGET   auto, claude, codex, antigravity, both, or all (default: auto)
+#   --target=TARGET   auto, claude, codex, antigravity, both, claude-antigravity, or all (default: auto)
 #   --source=DIR      source checkout (advanced; normally set by this script)
 #   --light           smaller product-specific profile; see docs/install.md
 #   --typesafe-key=<key>  TypeSafe key for verbatim Jev compaction (prompted when interactive)

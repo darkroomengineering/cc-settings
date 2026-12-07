@@ -10,7 +10,7 @@
 //
 // Flags:
 //   --source=<dir>     Explicit source directory (defaults to ../ from this file).
-//   --target=auto|claude|codex|antigravity|both|all
+//   --target=auto|claude|codex|antigravity|both|claude-antigravity|all
 //                      Select install surfaces (default: auto).
 //   --rollback[=TS]    Restore newest backup (or a timestamp match) from ~/.claude/backups.
 //   --uninstall        Remove cc-settings-managed files from the selected target.
@@ -190,7 +190,7 @@ export function parseArgs(argv: string[]): InstallArgs {
         args.target = value;
       } else {
         args.errors.push(
-          `--target=${value} is not valid (expected auto, claude, codex, antigravity, both, or all)`,
+          `--target=${value} is not valid (expected auto, claude, codex, antigravity, both, claude-antigravity, or all)`,
         );
       }
     } else if (a.startsWith("--auto-update=")) {
@@ -668,10 +668,11 @@ async function main(): Promise<number> {
   // sentinel so a later install can recognize it as our own prior output.
   let mcpWritten: McpServers | null = null;
   let managedFiles = sentinelState.managed_files ?? null;
+  let backupId: string | undefined;
   const installCode = await underInstallLock(target, async () => {
     if (!(await normalInstallVersionGuard(target))) return 1;
     const txn = createCombinedTxn("install");
-    const backupId = isCombinedTarget(target) ? createSharedBackupId() : undefined;
+    backupId = isCombinedTarget(target) ? createSharedBackupId() : undefined;
     return txn.run([
       async () => {
         const autoUpdateSnapshot = await snapshotAutoUpdateState();
@@ -972,7 +973,7 @@ async function main(): Promise<number> {
     );
   }
   info(
-    `Rollback if needed: bun src/setup.ts --target=${target === "claude-antigravity" ? "auto" : target} --rollback`,
+    `Rollback if needed: bun src/setup.ts --target=${target} --rollback${backupId ? `=${backupId}` : ""}`,
   );
   success(
     `Done in ${((Date.now() - startedAt) / 1000).toFixed(1)}s. Restart ${product} to apply changes.`,

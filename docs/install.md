@@ -117,7 +117,7 @@ On Windows, use `.\setup.ps1` in place of `bash setup.sh`.
 
 ## Select a target
 
-Use `--target=auto|claude|codex|antigravity|both|all` with installation and every lifecycle
+Use `--target=auto|claude|codex|antigravity|both|claude-antigravity|all` with installation and every lifecycle
 command. Unknown flags and invalid values fail before any product changes.
 
 | Target | Behavior |
@@ -127,6 +127,7 @@ command. Unknown flags and invalid values fail before any product changes.
 | `codex` | Manages only `$CODEX_HOME`, or `~/.codex` when `CODEX_HOME` is unset. |
 | `antigravity` | Manages the Antigravity plugin or global configuration under `~/.gemini`. |
 | `both` | Manages Claude Code and Codex in one compensated operation. |
+| `claude-antigravity` | Manages Claude Code and Antigravity in one compensated operation. |
 | `all` | Manages Claude Code, Codex, and Antigravity in one compensated operation. |
 
 ## Full and light profiles
@@ -159,7 +160,7 @@ Without a terminal (CI, the auto-update job), it prints plain lines and uses the
 
 | Flag | Effect |
 |---|---|
-| `--target=auto|claude|codex|antigravity|both|all` | Select the products to manage. |
+| `--target=auto|claude|codex|antigravity|both|claude-antigravity|all` | Select the products to manage. |
 | `--source=<dir>` | Use an explicit cc-settings source checkout. The wrappers normally set this. |
 | `--dry-run` | Print the planned operation without changing product state. |
 | `--light` | Install or switch to the light profile. Omit for full. |

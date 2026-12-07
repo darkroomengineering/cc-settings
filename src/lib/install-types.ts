@@ -23,9 +23,17 @@ export type InstallArgs = {
   errors: string[];
 };
 
-export const INSTALL_TARGETS = ["auto", "claude", "codex", "antigravity", "both", "all"] as const;
+export const INSTALL_TARGETS = [
+  "auto",
+  "claude",
+  "codex",
+  "antigravity",
+  "both",
+  "claude-antigravity",
+  "all",
+] as const;
 export type InstallTarget = (typeof INSTALL_TARGETS)[number];
-export type ResolvedInstallTarget = Exclude<InstallTarget, "auto"> | "claude-antigravity";
+export type ResolvedInstallTarget = Exclude<InstallTarget, "auto">;
 
 export function isInstallTarget(value: string): value is InstallTarget {
   return INSTALL_TARGETS.some((target) => target === value);
