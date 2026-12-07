@@ -10,6 +10,7 @@ import {
 import { CREDIT_LINE } from "../src/lib/install-display.ts";
 import { LIGHT_SKILLS } from "../src/lib/light-profile.ts";
 import {
+  copySourceFixture,
   createHistoricalSourceFixture,
   directoryEntries,
   historicalCommit,
@@ -771,6 +772,51 @@ describe("install E2E — fresh HOME", () => {
       }
     },
   );
+
+  test("a full settings migration over light tracks changed and retired team env defaults", async () => {
+    const home = await mkdtemp(join(tmpdir(), "cc-e2e-migrate-env-"));
+    const claudeDir = join(home, ".claude");
+    const sentinelPath = join(claudeDir, ".cc-settings-version");
+    const readSettings = async () =>
+      JSON.parse(await readFile(join(claudeDir, "settings.json"), "utf8"));
+    try {
+      const source = await copySourceFixture(home);
+      await mkdir(join(source, "node_modules"));
+      const install = (...args: string[]) => runInstall(home, args, "claude", {}, source);
+      const light = await install("--light");
+      expect(light.exitCode, light.stderr).toBe(0);
+      const before = JSON.parse(await readFile(sentinelPath, "utf8"));
+      const fragment = join(source, "config", "999-test-env.json");
+      await writeFile(
+        fragment,
+        JSON.stringify({
+          env: { OSS343_CHANGED: "old", OSS343_RETIRED: "old", OSS343_PERSONAL: "old" },
+        }),
+      );
+      const migration = await install("--migrate-only");
+      expect(migration.exitCode, migration.stderr).toBe(0);
+      const migrated = JSON.parse(await readFile(sentinelPath, "utf8"));
+      expect(Object.keys(migrated.managed_files).sort()).toEqual(
+        Object.keys(before.managed_files).sort(),
+      );
+      expect(migrated.managed_files[".cc-settings-src-manifest"]).toBe(
+        before.managed_files[".cc-settings-src-manifest"],
+      );
+      const settings = await readSettings();
+      expect(settings.env).toMatchObject({ OSS343_CHANGED: "old", OSS343_RETIRED: "old" });
+      settings.env.OSS343_PERSONAL = "edited";
+      await writeFile(join(claudeDir, "settings.json"), JSON.stringify(settings));
+      await writeFile(fragment, JSON.stringify({ env: { OSS343_CHANGED: "new" } }));
+
+      const upgrade = await install();
+      expect(upgrade.exitCode, upgrade.stderr).toBe(0);
+      const updated = await readSettings();
+      expect(updated.env).toMatchObject({ OSS343_CHANGED: "new", OSS343_PERSONAL: "edited" });
+      expect(updated.env).not.toHaveProperty("OSS343_RETIRED");
+    } finally {
+      await rm(home, { recursive: true, force: true });
+    }
+  });
 
   test("migrate-only rejects a changed generated file before ownership mutation", async () => {
     const home = await mkdtemp(join(tmpdir(), "cc-e2e-migrate-versioned-"));

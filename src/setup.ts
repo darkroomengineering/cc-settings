@@ -118,6 +118,7 @@ import {
   BASELINE_FILENAME,
   readSettingsBaseline,
   type SettingsBaseline,
+  SettingsBaselineSchema,
 } from "./lib/settings-baseline.ts";
 import { formatPrereqWarnings, reportMissingPrereqs } from "./lib/skill-prereqs.ts";
 import { gatherStatus } from "./lib/status.ts";
@@ -647,14 +648,19 @@ async function main(): Promise<number> {
         // runFullInstall deletes the managed footprint (baseline included)
         // ahead of installSettings, which threads this into the merge to prune
         // env keys cc-settings retired between versions.
-        let priorSettingsBaseline: SettingsBaseline | null = null;
+        let settingsProvenance: SettingsBaseline | undefined;
+        const migratedBaseline = SettingsBaselineSchema.safeParse(
+          priorDestructiveSentinel?.settings_provenance,
+        ).data;
+        let priorSettingsBaseline = migratedBaseline?.team_settings
+          ? migratedBaseline
+          : await readSettingsBaseline(CLAUDE_DIR);
         let installEvent: InstallEvent = { type: "settings-only", profile: args.profile };
         const preserveOwnedFootprint = args.migrateOnly && priorInstall.kind === "owned";
         const preserveOwnedBaseline =
           preserveOwnedFootprint && Object.hasOwn(priorInstall.footprint.files, BASELINE_FILENAME);
         // Dispatch to migrate-only or full install path.
         if (args.migrateOnly) {
-          priorSettingsBaseline = await readSettingsBaseline(CLAUDE_DIR);
           phase("Backup");
           info("Migrate-only: backup + merger + sentinel; skipping file copy");
           await assertClaudeLifecycleOwnershipUnchanged(preparedClaudeInstallOwnership.snapshot);
@@ -662,7 +668,6 @@ async function main(): Promise<number> {
           await assertClaudeLifecycleOwnershipUnchanged(preparedClaudeInstallOwnership.snapshot);
           await createDirectories(); // idempotent — ensures ~/.claude/ shape exists for merger
         } else {
-          priorSettingsBaseline = await readSettingsBaseline(CLAUDE_DIR);
           const files = await runFullInstall(
             args,
             engine,
@@ -743,7 +748,11 @@ async function main(): Promise<number> {
 
         phase("Settings and MCP servers");
         try {
-          ({ overridden: mcpOverridden, mcpWritten } = await installSettings(
+          ({
+            overridden: mcpOverridden,
+            mcpWritten,
+            settingsProvenance,
+          } = await installSettings(
             args.sourceDir,
             VERSION,
             args.interactive,
@@ -753,7 +762,7 @@ async function main(): Promise<number> {
             priorSettingsBaseline,
             personalOverrides,
             checkedTeamSettings,
-            preserveOwnedFootprint && !preserveOwnedBaseline ? "preserve" : "write",
+            preserveOwnedFootprint && !preserveOwnedBaseline ? "sentinel" : "file",
           ));
         } catch (err) {
           // JsonParseError is the one we want to surface loudly — see lib/json-io.ts.
@@ -813,6 +822,7 @@ async function main(): Promise<number> {
           autoUpdateEnrolled,
           engineExplicit,
           mcpWritten,
+          settingsProvenance,
         );
         return 0;
       },

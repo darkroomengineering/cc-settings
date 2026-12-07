@@ -18,11 +18,12 @@ import { warn } from "./colors.ts";
 import { FINGERPRINT_FILENAME, SRC_MANIFEST_FILENAME } from "./hooks-fingerprint.ts";
 import { ClaudePrewriteOwnershipChangedError } from "./install-cmds.ts";
 import { CLAUDE_RUNTIME_MARKER } from "./install-fs.ts";
+import { atomicWriteJson } from "./json-io.ts";
 import type { Profile } from "./light-profile.ts";
 import { CLAUDE_JSON_PATH, type McpServers } from "./mcp.ts";
 import { CLAUDE_DIR, sha256 } from "./platform.ts";
 import { plistPath } from "./schedule.ts";
-import { BASELINE_FILENAME } from "./settings-baseline.ts";
+import { BASELINE_FILENAME, type SettingsBaseline } from "./settings-baseline.ts";
 import {
   type Ownership,
   type ParsedSentinel,
@@ -945,6 +946,7 @@ export async function writeVersionSentinel(
   // cc-settings' definition of each managed MCP server as written this run.
   // Null on a light install or when no MCP block was installed.
   mcpWritten?: McpServers | null,
+  settingsProvenance?: SettingsBaseline,
 ): Promise<void> {
   const footprint = install.kind === "owned" ? install.footprint : null;
   const installed = install.kind === "legacy" ? install.prior : footprint;
@@ -980,6 +982,8 @@ export async function writeVersionSentinel(
     // Omitting it is the safe direction: the worst case is one missed stale
     // match, which merely preserves an entry instead of clobbering one.
     ...(settingsProfile === "full" && mcpWritten ? { mcp_written: mcpWritten } : {}),
+    // A settings-only migration can apply full settings over light-owned files.
+    ...(settingsProvenance ? { settings_provenance: settingsProvenance } : {}),
     ...(footprint ? { managed_files: footprint.files } : {}),
     ...(footprint?.manifestVersion != null
       ? { managed_files_manifest_version: footprint.manifestVersion }
@@ -990,5 +994,10 @@ export async function writeVersionSentinel(
     // as "declined". See decideAutoUpdate() in src/lib/schedule.ts.
     ...(autoUpdate !== undefined ? { auto_update: autoUpdate } : {}),
   };
-  await writeSentinel(CLAUDE_DIR, payload);
+  if (settingsProvenance) {
+    // As with the baseline file, settings env values may contain secrets.
+    await atomicWriteJson(join(CLAUDE_DIR, ".cc-settings-version"), payload, 0o600);
+  } else {
+    await writeSentinel(CLAUDE_DIR, payload);
+  }
 }
