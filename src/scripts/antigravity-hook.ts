@@ -1,5 +1,8 @@
 #!/usr/bin/env bun
 
+import { createHash } from "node:crypto";
+import { statSync } from "node:fs";
+import { mkdir, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 import { ANTIGRAVITY_HOOK_TARGETS, type AntigravityHookTarget } from "../lib/antigravity-hooks.ts";
@@ -17,7 +20,7 @@ interface HookInput {
   prompt?: string;
   cwd: string;
   tool_name?: "Agent" | "Bash" | "Edit" | "Write";
-  tool_input?: Record<string, string>;
+  tool_input?: Record<string, string | number | boolean>;
 }
 
 interface ToolDecision {
@@ -29,6 +32,19 @@ function stringField(...values: unknown[]): string | undefined {
   return values.find((value) => typeof value === "string");
 }
 
+function validDirectory(path: string): string {
+  if (!isAbsolute(path)) return "";
+  try {
+    return statSync(path, { throwIfNoEntry: false })?.isDirectory() ? path : "";
+  } catch {
+    return "";
+  }
+}
+
+function toolPath(cwd: string, path: string): string {
+  return cwd || isAbsolute(path) ? resolve(cwd, path) : "";
+}
+
 function normalizedInputs(
   payload: Record<string, unknown>,
   target: AntigravityHookTarget,
@@ -36,9 +52,8 @@ function normalizedInputs(
   const event = payload.hookEventName;
   const base = {
     session_id: stringField(payload.conversationId),
-    cwd: stringField(payload.cwd) ?? process.cwd(),
+    cwd: "",
   };
-  if (!isAbsolute(base.cwd)) return [];
   if (event === "PreInvocation" && target === "delegation-detector") {
     return [{ ...base, prompt: stringField(payload.lastUserInput) }];
   }
@@ -46,10 +61,14 @@ function normalizedInputs(
 
   const call = payload.toolCall;
   if (!isPlainObject(call) || !isPlainObject(call.args)) return [];
-  if (target === "spawn-cap") {
-    return call.name === "invoke_subagent" ? [{ ...base, tool_name: "Agent" }] : [];
-  }
   const args = call.args;
+  if (target === "spawn-cap") {
+    if (call.name !== "invoke_subagent") return [];
+    const agents = args.Subagents ?? args.subagents;
+    const count = Array.isArray(agents) ? agents.length : 1;
+    return count > 0 ? [{ ...base, tool_name: "Agent", tool_input: { count } }] : [];
+  }
+  base.cwd = validDirectory(stringField(payload.cwd) ?? process.cwd());
   if (call.name === "run_command" && target !== "pre-edit-validate") {
     const command = stringField(args.CommandLine, args.commandLine);
     if (!command) return [];
@@ -57,7 +76,7 @@ function normalizedInputs(
     return [
       {
         ...base,
-        cwd: workDir ? resolve(base.cwd, workDir) : base.cwd,
+        cwd: workDir ? validDirectory(toolPath(base.cwd, workDir)) : base.cwd,
         tool_name: "Bash",
         tool_input: { command },
       },
@@ -73,7 +92,8 @@ function normalizedInputs(
     args.target_file,
   );
   if (!path) return [];
-  const file_path = resolve(base.cwd, path);
+  const file_path = toolPath(base.cwd, path);
+  if (!file_path) return [];
   if (call.name === "write_file" && target === "test-protect") {
     const content = stringField(args.Content, args.content, args.CodeContent, args.codeContent);
     return content === undefined
@@ -82,7 +102,7 @@ function normalizedInputs(
           {
             ...base,
             tool_name: "Write",
-            tool_input: { file_path, content },
+            tool_input: { file_path, content, append: (args.Append ?? args.append) === true },
           },
         ] satisfies HookInput[]);
   }
@@ -134,10 +154,27 @@ function preToolResult(code: number, output: Record<string, unknown>): ToolDecis
   return undefined;
 }
 
-function invocationResult(code: number, output: Record<string, unknown>) {
+async function invocationResult(
+  code: number,
+  output: Record<string, unknown>,
+  dataDir: string,
+  sessionId: string | undefined,
+) {
   const specific = output.hookSpecificOutput;
   if (code === 0 && isPlainObject(specific) && typeof specific.additionalContext === "string") {
-    return { injectSteps: [{ systemMessage: { systemMessage: specific.additionalContext } }] };
+    const message = specific.additionalContext;
+    if (sessionId) {
+      const key = createHash("sha256")
+        .update(JSON.stringify([sessionId, message]))
+        .digest("hex");
+      await mkdir(dataDir, { recursive: true }).catch(() => {});
+      try {
+        await writeFile(join(dataDir, `delegation-injection-${key}`), "", { flag: "wx" });
+      } catch (cause) {
+        if ((cause as NodeJS.ErrnoException).code === "EEXIST") return {};
+      }
+    }
+    return { injectSteps: [{ systemMessage: { systemMessage: message } }] };
   }
   return {};
 }
@@ -151,10 +188,8 @@ async function main() {
   const payload = parseHookObject(await Bun.stdin.text());
   const inputs = normalizedInputs(payload, name);
   if (inputs.length === 0) return {};
-  const paths = installedHookPaths(
-    "antigravity-hook.ts",
-    join(homedir(), ".gemini", "config", "cc-settings-data"),
-  );
+  const dataDir = join(homedir(), ".gemini", "config", "cc-settings-data");
+  const paths = installedHookPaths("antigravity-hook.ts", dataDir);
   const event = payload.hookEventName as Event;
   const deadline = performance.now() + (event === "PreInvocation" ? 2400 : 4400);
   let decision: ToolDecision | undefined;
@@ -169,7 +204,7 @@ async function main() {
       input,
       {
         stdout: "pipe",
-        cwd: input.cwd,
+        cwd: input.cwd || undefined,
         timeout: remaining,
         killSignal: "SIGKILL",
       },
@@ -177,7 +212,9 @@ async function main() {
     const [code, raw] = await Promise.all([child.exited, new Response(child.stdout).text()]);
     if (!raw.trim()) continue;
     const output = parseHookObject(raw);
-    if (event === "PreInvocation") return invocationResult(code, output);
+    if (event === "PreInvocation") {
+      return invocationResult(code, output, dataDir, input.session_id);
+    }
     const result = preToolResult(code, output);
     if (result?.decision === "deny") return result;
     decision ??= result;

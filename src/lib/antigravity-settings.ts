@@ -1,4 +1,4 @@
-import { mkdir, readFile, rm } from "node:fs/promises";
+import { mkdir, readFile, rm, stat } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { z } from "zod";
 import { type OwnedSettings, type Release, safeAntigravityPath } from "./antigravity-state.ts";
@@ -43,8 +43,56 @@ const readText = async (path: string): Promise<string | null> => {
 
 interface PlannedSettings {
   owned: OwnedSettings;
+  change: z.infer<typeof SettingsChange> | null;
   apply(): Promise<void>;
   undo(): Promise<void>;
+}
+
+const SettingsChange = z.object({
+  before: z.string().nullable(),
+  after: z.string().nullable(),
+  mode: z.number().int().min(0).max(0o777).optional(),
+});
+
+export const PendingAntigravitySettings = z.object({
+  hooks: SettingsChange.nullable(),
+  mcp: SettingsChange.nullable(),
+  permissions: SettingsChange.nullable(),
+});
+
+async function replaceSettings(
+  path: string,
+  before: string | null,
+  after: string | null,
+  mode?: number,
+): Promise<void> {
+  if (before === after) return;
+  if ((await readText(path)) !== before)
+    throw new Error(`Antigravity settings changed during setup: ${path}`);
+  if (after === null) {
+    await rm(path);
+  } else {
+    await mkdir(dirname(path), { recursive: true });
+    await atomicWriteString(path, after, mode);
+  }
+}
+
+export async function planAntigravitySettingsRecovery(
+  settings: z.infer<typeof PendingAntigravitySettings>,
+): Promise<Array<() => Promise<void>>> {
+  const restore: Array<() => Promise<void>> = [];
+  for (const surface of ["hooks", "mcp", "permissions"] as const) {
+    const change = settings[surface];
+    if (!change) continue;
+    const path = await safeAntigravityPath(sharedPaths[surface], "file");
+    const live = await readText(path);
+    if (live === change.before) continue;
+    if (live !== change.after) {
+      throw new Error(`Antigravity settings changed during setup: ${path}`);
+    }
+    restore.push(() => replaceSettings(path, change.after, change.before, change.mode));
+  }
+  return restore;
 }
 
 async function planSettings(
@@ -57,6 +105,7 @@ async function planSettings(
   if (!Object.keys(desired).length && !Object.keys(previous?.values ?? {}).length) {
     return {
       owned: { values: {}, createdFile: false, createdContainer: false },
+      change: null,
       apply: unchanged,
       undo: unchanged,
     };
@@ -122,21 +171,12 @@ async function planSettings(
     : createdFile && !Object.keys(next).length
       ? null
       : `${JSON.stringify(next, null, 2)}\n`;
-  const replace = async (before: string | null, after: string | null) => {
-    if (before === after) return;
-    if ((await readText(path)) !== before)
-      throw new Error(`Antigravity settings changed during setup: ${path}`);
-    if (after === null) {
-      await rm(path);
-    } else {
-      await mkdir(dirname(path), { recursive: true });
-      await atomicWriteString(path, after);
-    }
-  };
+  const mode = original !== null && encoded === null ? (await stat(path)).mode & 0o777 : undefined;
   return {
     owned: { values, createdFile, createdContainer, ...(createdDeny && { createdDeny }) },
-    apply: () => replace(original, encoded),
-    undo: () => replace(encoded, original),
+    change: original === encoded ? null : { before: original, after: encoded, mode },
+    apply: () => replaceSettings(path, original, encoded),
+    undo: () => replaceSettings(path, encoded, original, mode),
   };
 }
 

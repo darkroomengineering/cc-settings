@@ -74,6 +74,7 @@ export function addedMarkers(before: string, after: string): string[] {
 }
 
 function insideCwd(path: string, cwd: string): boolean {
+  if (!cwd) return false;
   const rel = relative(cwd, resolve(cwd, path));
   return rel !== "" && !rel.startsWith("..") && !isAbsolute(rel);
 }
@@ -121,7 +122,7 @@ async function moveFindings(args: string[], cwd: string): Promise<string[]> {
     targetDir !== undefined ||
     operands.length > 1 ||
     /[/\\]$/.test(dest) ||
-    (await isDirectory(resolve(cwd, dest)));
+    ((cwd !== "" || isAbsolute(dest)) && (await isDirectory(resolve(cwd, dest))));
   const found: string[] = [];
   for (const src of operands) {
     const result = intoDir ? join(dest, basename(src)) : dest;
@@ -201,6 +202,7 @@ interface ToolInput {
   old_string?: unknown;
   new_string?: unknown;
   content?: unknown;
+  append?: unknown;
 }
 
 export async function main(io: HookIO = processIO): Promise<void> {
@@ -208,12 +210,13 @@ export async function main(io: HookIO = processIO): Promise<void> {
     tool_name: "TOOL_NAME",
   });
   const input = await io.toolInput<ToolInput>();
-  const cwd = typeof rawCwd === "string" && rawCwd ? rawCwd : process.cwd();
+  const cwd = typeof rawCwd === "string" ? rawCwd : process.cwd();
 
   let findings: string[] = [];
   if (tool === "Bash" && typeof input.command === "string") {
     findings = await bashFindings(input.command, cwd);
   } else if ((tool === "Edit" || tool === "Write") && typeof input.file_path === "string") {
+    if (!cwd && !isAbsolute(input.file_path)) return;
     const file = displayPath(input.file_path, cwd);
     if (!isTestFile(file)) return;
     let before: string | null;
@@ -223,7 +226,10 @@ export async function main(io: HookIO = processIO): Promise<void> {
       after = input.new_string;
     } else {
       before = await currentContent(resolve(cwd, input.file_path));
-      after = input.content;
+      after =
+        input.append === true && typeof input.content === "string"
+          ? (before ?? "") + input.content
+          : input.content;
     }
     if (before === null || typeof after !== "string") return;
     const markers = addedMarkers(before, after);

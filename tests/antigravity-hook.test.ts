@@ -66,6 +66,45 @@ test("leaves ordinary tool permission decisions to Antigravity", async () => {
   expect(result.result).toEqual({});
 });
 
+test.each(["", join(REPO, "package.json", "unavailable")])(
+  "runs workspace-independent checks with unavailable cwd %j",
+  async (cwd) => {
+    const result = await runHook(
+      "visual-proof",
+      commandPayload("gh pr create --body 'inline'", cwd),
+    );
+    expect(result.result).toMatchObject({
+      decision: "deny",
+      reason: expect.stringContaining("[GitHub Body]"),
+    });
+    const bodyFile = await runHook(
+      "visual-proof",
+      commandPayload("gh pr create --body-file ./body.md", cwd),
+    );
+    expect(bodyFile.result).toEqual({});
+    const stdinBody = await runHook(
+      "visual-proof",
+      commandPayload("gh pr create --body-file -", cwd),
+    );
+    expect(stdinBody.result).toMatchObject({
+      decision: "deny",
+      reason: expect.stringContaining("[GitHub Body]"),
+    });
+    const safety = await runHook("safety-net", commandPayload("git push --force origin main", cwd));
+    expect(safety.result).toMatchObject({
+      decision: "deny",
+      reason: expect.stringContaining("[Safety Net]"),
+    });
+    const delegation = await runHook("delegation-detector", {
+      conversationId: "workspace-free-guidance",
+      hookEventName: "PreInvocation",
+      lastUserInput: "Make this multi-file change.",
+      cwd,
+    });
+    expect(delegation.result).toHaveProperty("injectSteps");
+  },
+);
+
 test("ports shell configuration asks and GitHub submission blocks", async () => {
   const config = await runHook(
     "config-guard",
@@ -108,6 +147,36 @@ test("uses the run_command working directory override for relative commands", as
   }
 });
 
+test("asks about relative shell writes from the command's protected working directory", async () => {
+  const workspace = await mkdtemp(join(tmpdir(), "cc-antigravity-config-"));
+  try {
+    await mkdir(join(workspace, ".agents"));
+    for (const [command, commandCwd] of [
+      ["echo '{}' > hooks.json", ".agents"],
+      ["echo '{}' | tee hooks.json", ".agents"],
+      ["sed -i '' 's/a/b/' hooks.json", ".agents"],
+      ["cd .agents && echo '{}' > hooks.json"],
+      ["env -C .agents tee hooks.json"],
+      ["false && cd ..; echo '{}' > hooks.json", ".agents"],
+      ["cd missing; echo '{}' > hooks.json", ".agents"],
+    ] as const) {
+      const result = await runHook("config-guard", commandPayload(command, workspace, commandCwd));
+      expect(result.result, command).toMatchObject({ decision: "ask" });
+    }
+    for (const command of ["echo '{}' > hooks.json", "(cd .agents); echo '{}' > hooks.json"]) {
+      const ordinary = await runHook("config-guard", commandPayload(command, workspace));
+      expect(ordinary.result, command).toEqual({});
+    }
+    const leftProtectedDirectory = await runHook(
+      "config-guard",
+      commandPayload("cd .. && echo '{}' > hooks.json", workspace, ".agents"),
+    );
+    expect(leftProtectedDirectory.result).toEqual({});
+  } finally {
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
 test("translates Test Guard asks and validates single file edit targets", async () => {
   const workspace = await mkdtemp(join(tmpdir(), "cc-antigravity-edit-"));
   try {
@@ -134,6 +203,69 @@ test("translates Test Guard asks and validates single file edit targets", async 
   }
 });
 
+test("Test Guard asks about adding a skip marker by appending to a test that already has one", async () => {
+  const workspace = await mkdtemp(join(tmpdir(), "cc-antigravity-append-"));
+  try {
+    const file = join(workspace, "sample.test.ts");
+    await writeFile(file, 'test.skip("original", () => {});\n');
+    const payload = {
+      hookEventName: "PreToolUse",
+      cwd: workspace,
+      toolCall: {
+        name: "write_file",
+        args: { Path: file, Content: 'test.skip("additional", () => {});\n', Append: true },
+      },
+    };
+    const appended = await runHook("test-protect", payload);
+    expect(appended.result).toMatchObject({
+      decision: "ask",
+      reason: expect.stringContaining("test.skip"),
+    });
+    const overwritten = await runHook("test-protect", {
+      ...payload,
+      toolCall: { ...payload.toolCall, args: { ...payload.toolCall.args, Append: false } },
+    });
+    expect(overwritten.result).toEqual({});
+  } finally {
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
+test("counts every requested subagent and asks when a batch crosses a threshold", async () => {
+  const home = await mkdtemp(join(tmpdir(), "cc-antigravity-spawns-"));
+  try {
+    const invoke = (count: number) =>
+      runHook(
+        "spawn-cap",
+        {
+          cwd: REPO,
+          conversationId: "batched-agents",
+          hookEventName: "PreToolUse",
+          toolCall: {
+            name: "invoke_subagent",
+            args: {
+              Subagents: Array.from({ length: count }, (_, i) => ({
+                Prompt: `Check part ${i}`,
+                Role: "worker",
+                TypeName: "general",
+              })),
+            },
+          },
+        },
+        { HOME: home, USERPROFILE: home },
+      );
+    expect((await invoke(29)).result).toEqual({});
+    expect((await invoke(2)).result).toMatchObject({
+      decision: "ask",
+      reason: expect.stringContaining("[Spawn Cap]"),
+    });
+    expect((await invoke(13)).result).toEqual({});
+    expect((await invoke(1)).result).toMatchObject({ decision: "ask" });
+  } finally {
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
 test("injects the delegation advisory at PreInvocation", async () => {
   const result = await runHook("delegation-detector", {
     hookEventName: "PreInvocation",
@@ -150,6 +282,30 @@ test("injects the delegation advisory at PreInvocation", async () => {
       },
     ],
   });
+});
+
+test("injects persistent guidance once per conversation and allows changed guidance", async () => {
+  const home = await mkdtemp(join(tmpdir(), "cc-antigravity-advisory-"));
+  try {
+    const payload = {
+      hookEventName: "PreInvocation",
+      lastUserInput: "Make this multi-file change.",
+      conversationId: "repeat-guidance",
+      cwd: REPO,
+    };
+    const invoke = (input: typeof payload) =>
+      runHook("delegation-detector", input, { HOME: home, USERPROFILE: home });
+    expect((await invoke(payload)).result).toHaveProperty("injectSteps");
+    expect((await invoke(payload)).result).toEqual({});
+    expect(
+      (await invoke({ ...payload, lastUserInput: "Fan out across the repo." })).result,
+    ).toHaveProperty("injectSteps");
+    expect(
+      (await invoke({ ...payload, conversationId: "other-conversation" })).result,
+    ).toHaveProperty("injectSteps");
+  } finally {
+    await rm(home, { recursive: true, force: true });
+  }
 });
 
 test("uses the same named hook body with a relocated runtime", () => {
