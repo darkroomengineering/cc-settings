@@ -577,19 +577,53 @@ function androidLogSource(
   if (!config.android) throw new Error("Android is not configured");
   const serial = androidSerial(device, run, root, false);
   const adb = [androidTool("adb"), "-s", serial];
+  const start = live ? run([...adb, "shell", "date", "+%s.%N"], root).trim() : "";
+  if (live && !/^\d+\.\d{9}$/.test(start))
+    throw new Error("could not read the Android emulator clock");
+
   const id = config.android.applicationId;
-  const packages = run([...adb, "shell", "pm", "list", "packages", "-U", id], root);
+  let user = "";
+  try {
+    user = run([...adb, "shell", "am", "get-current-user"], root).trim();
+  } catch {}
+  const listPackages = [
+    ...adb,
+    "shell",
+    "pm",
+    "list",
+    "packages",
+    "-U",
+    ...(/^\d+$/.test(user) ? ["--user", user] : []),
+  ];
+  const packageRow = /^package:(\S+)\s+uid:(\d+(?:,\d+)*)\s*$/gm;
   const uids = new Set<number>();
-  for (const row of packages.split("\n")) {
-    const [, name, values] = row.match(/^package:(\S+)\s+uid:(\d+(?:,\d+)*)\s*$/) ?? [];
+  for (const [, name, values] of run([...listPackages, id], root).matchAll(packageRow)) {
     if (name !== id || !values) continue;
     for (const value of values.split(",")) uids.add(Number(value));
   }
   if (!uids.size) throw new Error(`${id} is not installed; run drive launch android`);
 
-  const start = live ? run([...adb, "shell", "date", "+%s.%N"], root).trim() : "";
-  if (live && !/^\d+\.\d{9}$/.test(start))
-    throw new Error("could not read the Android emulator clock");
+  const siblings = new Set<string>();
+  for (const [, name, values] of run(listPackages, root).matchAll(packageRow)) {
+    if (name && name !== id && values?.split(",").some((value) => uids.has(Number(value))))
+      siblings.add(name);
+  }
+  let pids: Set<string> | undefined;
+  if (siblings.size) {
+    console.warn(
+      `drive: ${id} shares its UID with ${[...siblings].join(", ")}; following its current processes only`,
+    );
+    let current = "";
+    try {
+      current = run([...adb, "shell", "pidof", id], root).trim();
+    } catch (error) {
+      if (!(error instanceof Error && error.message === "adb failed (exit 1)")) throw error;
+    }
+    if (!/^\d+(?:\s+\d+)*$/.test(current))
+      throw new Error(`${id} is not running; run drive launch android`);
+    pids = new Set(current.split(/\s+/));
+  }
+
   const argv = [
     ...adb,
     "logcat",
@@ -603,9 +637,9 @@ function androidLogSource(
   ];
   function appEntries(lines: string[]) {
     return lines.flatMap((line) => {
-      const [, time, uid, user, app] =
-        line.match(/^\s*(\d{9,}\.\d+)\s+(\d+|u(\d+)_a(\d+))\s+\d+\s+\d+\s+[VDIWEFS]\s/) ?? [];
-      if (!time || !uid) return [];
+      const [, time, uid, user, app, pid] =
+        line.match(/^\s*(\d{9,}\.\d+)\s+(\d+|u(\d+)_a(\d+))\s+(\d+)\s+\d+\s+[VDIWEFS]\s/) ?? [];
+      if (!time || !uid || (pids && !pids.has(pid ?? ""))) return [];
       const appUid =
         user === undefined ? Number(uid) : 100_000 * Number(user) + 10_000 + Number(app);
       return uids.has(appUid) ? [{ line, epoch: Number(time) }] : [];
