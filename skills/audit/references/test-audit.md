@@ -100,6 +100,8 @@ findings in the report. Then:
    tests used (T9), and run typecheck, lint, and the suite.
 3. List every remaining test in the touched files with the bug it catches
    (retention bar). Delete any test that has none, and record it as a finding.
+   A T16 to T19 match is deleted even when it is the only test of that output,
+   unless the retention bar names a contract it guards.
 4. Run the suite 5 more times and report before and after: test count, test
    files, test LOC, and runtime median and range. A runtime gap inside the
    ranges is no measurable change; say so.
