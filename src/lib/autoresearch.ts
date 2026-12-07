@@ -419,10 +419,16 @@ export class Budget {
 export async function runPool<T>(tasks: (() => Promise<T>)[], concurrency: number): Promise<T[]> {
   const results: T[] = new Array(tasks.length);
   let next = 0;
+  let failed = false;
   const worker = async () => {
-    while (next < tasks.length) {
+    while (!failed && next < tasks.length) {
       const index = next++;
-      results[index] = await (tasks[index] as () => Promise<T>)();
+      try {
+        results[index] = await (tasks[index] as () => Promise<T>)();
+      } catch (err) {
+        failed = true;
+        throw err;
+      }
     }
   };
   const workers = await Promise.allSettled(
@@ -1130,17 +1136,17 @@ async function appendRow(loaded: Loaded, row: ResultRow): Promise<ResultRow[]> {
   return [...loaded.rows, row];
 }
 
-function writeDashboard(
+async function writeDashboard(
   deps: CommandDeps,
   skill: string,
   rows: ResultRow[],
   checklist: string[],
   model: string,
-): string | null {
+): Promise<string | null> {
   const state = deriveState(rows);
   if (typeof state === "string") return null;
   const path = join(deps.dir, "dashboard.md");
-  writeFileSync(
+  await atomicWriteString(
     path,
     renderDashboard({
       skill,
@@ -1219,7 +1225,7 @@ type RoundEvent =
 
 function transitionRun(state: ResearchRun, event: RoundEvent): ResearchRun {
   if (event.kind === "recover" && state.kind === "ready") {
-    if (event.marker === null || event.marker.round <= state.lastRound) return state;
+    if (event.marker === null) return state;
     const { round, ...pin } = event.marker;
     return { kind: "interrupted", pin, round };
   }
@@ -1240,7 +1246,13 @@ function transitionRun(state: ResearchRun, event: RoundEvent): ResearchRun {
 
 function recoverRun(rows: ResultRow[], marker: Pending | null): ResearchRun {
   const lastRound = rows.reduce((last, row) => Math.max(last, row.round), -1);
-  return transitionRun({ kind: "ready", lastRound }, { kind: "recover", marker });
+  const logged =
+    marker !== null &&
+    rows.some((row) => row.round === marker.round && sameCommit(row.commit, marker.head));
+  return transitionRun(
+    { kind: "ready", lastRound },
+    { kind: "recover", marker: logged ? null : marker },
+  );
 }
 
 /** The unlogged round in the results directory, if any. */
@@ -1407,7 +1419,7 @@ async function evaluateBaseline(
     }),
   });
   clearPending(deps.dir);
-  const dashboard = writeDashboard(deps, opts.skill, rows, config.checklist, model);
+  const dashboard = await writeDashboard(deps, opts.skill, rows, config.checklist, model);
   const scored = train.findIndex((s) => s.status === "scored");
   const flipList = flips.map((i) => `#${i} "${config.checklist[i - 1]}"`).join(", ");
   lines.push(
@@ -1458,6 +1470,14 @@ async function evaluateRound(
   if (typeof state === "string") return fail(state);
   const logged = loaded.rows.find((r) => sameCommit(r.commit, pin.head));
   if (logged) {
+    // A run killed after logging may not have written its dashboard.
+    await writeDashboard(
+      deps,
+      opts.skill,
+      loaded.rows,
+      loaded.config.checklist,
+      resolveModel(deps.env, loaded.config.settings),
+    );
     return fail(
       `HEAD ${short(pin.head)} was already evaluated in round ${logged.round} (${logged.status}); commit a new mutation instead of re-running it`,
     );
@@ -1542,7 +1562,7 @@ async function evaluateRound(
   if (publishing.kind !== "publishing") throw new Error("Round did not enter publication");
   const rows = await appendRow(loaded, publishing.result);
   clearPending(deps.dir);
-  writeDashboard(deps, opts.skill, rows, config.checklist, model);
+  await writeDashboard(deps, opts.skill, rows, config.checklist, model);
   const next = deriveState(rows);
   const best = typeof next === "string" ? state : next;
   const gitLine = decision.keep

@@ -2,7 +2,7 @@
 // the dashboard, and the baseline/round commands with claude and git faked out.
 
 import { afterEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   Budget,
@@ -28,6 +28,7 @@ import {
   renderDashboard,
   roundsSinceBaseline,
   runBaseline,
+  runPool,
   runRound,
   type SampleResult,
   splitFrontmatter,
@@ -437,6 +438,19 @@ describe("SKILL.md helpers", () => {
 });
 
 describe("claude -p plumbing", () => {
+  test("runPool starts no queued task after one fails", async () => {
+    const started: number[] = [];
+    const tasks = Array.from({ length: 6 }, (_, i) => async () => {
+      started.push(i);
+      await Promise.resolve();
+      if (i === 0) throw new Error("boom");
+      return i;
+    });
+
+    await expect(runPool(tasks, 2)).rejects.toThrow("boom");
+    expect(started.length).toBeLessThan(6);
+  });
+
   test("parseClaudeOutput reads the json result", () => {
     expect(
       parseClaudeOutput(
@@ -1357,6 +1371,39 @@ describe("runRound commit identity", () => {
     expect((await runRound(d, roundOpts)).lines[0]).toContain("already evaluated");
     expect(claude.calls).toHaveLength(calls);
     expect(existsSync(marker)).toBe(false);
+  });
+
+  test("keeps a marker whose commit is not the one logged for its round", async () => {
+    const { root, dir } = await withBaseline();
+    const git = fakeGit(SKILL_V1, SKILL_V2);
+    const claude = fakeClaude({ trainYes: () => [true, true] });
+    expect(
+      (
+        await runRound(deps(root, dir, claude.runner, git), {
+          ...opts,
+          type: "a",
+          description: "x",
+        })
+      ).exitCode,
+    ).toBe(0);
+    const other = { round: 1, branch: git.branch(), head: "f".repeat(40), parent: PARENT };
+    writeFileSync(join(dir, "pending.json"), JSON.stringify(other));
+
+    expect(readPending(dir)).toEqual(other);
+  });
+
+  test("rebuilds a missing dashboard when the round is already logged", async () => {
+    const { root, dir } = await withBaseline();
+    const git = fakeGit(SKILL_V1, SKILL_V2);
+    const claude = fakeClaude({ trainYes: () => [true, true] });
+    const roundOpts = { ...opts, type: "a" as const, description: "x" };
+    const d = deps(root, dir, claude.runner, git);
+    expect((await runRound(d, roundOpts)).exitCode).toBe(0);
+    const dashboard = join(dir, "dashboard.md");
+    rmSync(dashboard);
+
+    expect((await runRound(d, roundOpts)).lines[0]).toContain("already evaluated");
+    expect(readFileSync(dashboard, "utf8")).toContain("x");
   });
 
   test("refuses to re-run a commit that is already logged", async () => {
