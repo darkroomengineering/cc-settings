@@ -19,6 +19,7 @@ import {
   minReviewSeconds,
   movesHead,
   pushSucceeded,
+  reconcileReviewQueue,
   updateReviewQueue,
 } from "../lib/review-queue.ts";
 
@@ -52,10 +53,8 @@ async function reviewQueueBranch(
     // commit, a rejecting pre-commit hook, a blocked merge) must not reset the
     // queue. The cognitive-surrender check uses the pre-reset state.
     if (isGitCommit(command) && commitSucceeded(payload.tool_response)) {
-      const { before: state } = await updateReviewQueue(async () => ({
-        kind: "drain",
-        head: await currentHead(cwd),
-      }));
+      const head = await currentHead(cwd);
+      const { before: state } = await updateReviewQueue(() => ({ kind: "drain", head }));
       const now = Date.now();
       if (
         state.kind === "pending" &&
@@ -70,7 +69,8 @@ async function reviewQueueBranch(
     // Drain: a successful push sent the work off for review/CI — a clean
     // "I'm done with this batch" boundary.
     if (isGitPush(command) && pushSucceeded(payload.tool_response)) {
-      await updateReviewQueue(async () => ({ kind: "drain", head: await currentHead(cwd) }));
+      const head = await currentHead(cwd);
+      await updateReviewQueue(() => ({ kind: "drain", head }));
       return;
     }
 
@@ -78,7 +78,7 @@ async function reviewQueueBranch(
     // our baseline without a Claude commit (ff-pull, pulled-down PR merge).
     // Draining only happens when HEAD actually changed (see onHeadObserved).
     if (movesHead(command)) {
-      await updateReviewQueue(async () => ({ kind: "observe-head", head: await currentHead(cwd) }));
+      await reconcileReviewQueue(() => currentHead(cwd));
       return;
     }
 

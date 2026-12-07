@@ -14,6 +14,7 @@
 // faster than a real review could plausibly take is flagged on commit.
 //
 
+import { randomUUID } from "node:crypto";
 import { intEnv } from "./hook-config.ts";
 import { readState, withStateLock, writeState } from "./hook-runtime.ts";
 
@@ -290,18 +291,44 @@ export function reduceReviewQueue(
 
 const QUEUE_STATE = "review-queue.json";
 
-export async function readReviewQueue(): Promise<ReviewQueueState> {
-  return parseReviewQueueState(await readState<unknown>(QUEUE_STATE, null));
+async function readQueueEntry() {
+  const raw = await readState<unknown>(QUEUE_STATE, null);
+  const revision =
+    typeof raw === "object" &&
+    raw !== null &&
+    "headRevision" in raw &&
+    typeof raw.headRevision === "string"
+      ? raw.headRevision
+      : undefined;
+  return { state: parseReviewQueueState(raw), revision };
 }
 
 export async function updateReviewQueue(
-  event: (state: ReviewQueueState) => ReviewQueueEvent | null | Promise<ReviewQueueEvent | null>,
+  event: () => ReviewQueueEvent,
+  observed?: { revision: string | undefined },
 ): Promise<{ before: ReviewQueueState; after: ReviewQueueState }> {
   return withStateLock(QUEUE_STATE, async () => {
-    const before = await readReviewQueue();
-    const input = await event(before);
-    const after = input ? reduceReviewQueue(before, input) : before;
-    if (after !== before) await writeState(QUEUE_STATE, serializeReviewQueueState(after));
+    const { state: before, revision } = await readQueueEntry();
+    if (observed && observed.revision !== revision) return { before, after: before };
+    const input = event();
+    const after = reduceReviewQueue(before, input);
+    if (after !== before) {
+      await writeState(QUEUE_STATE, {
+        ...serializeReviewQueueState(after),
+        // A spawn can proceed during Git resolution without invalidating the HEAD baseline.
+        headRevision: input.kind === "spawn" ? revision : randomUUID(),
+      });
+    }
     return { before, after };
   });
+}
+
+export async function reconcileReviewQueue(
+  resolveHead: () => Promise<string | undefined>,
+  pendingOnly = false,
+): Promise<void> {
+  const { state, revision } = await readQueueEntry();
+  if (pendingOnly && state.kind === "empty") return;
+  const head = await resolveHead();
+  if (head) await updateReviewQueue(() => ({ kind: "observe-head", head }), { revision });
 }

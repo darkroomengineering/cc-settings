@@ -322,17 +322,79 @@ async function runHook(payload: unknown, home: string): Promise<{ stdout: string
   return { stdout, exit };
 }
 
-async function readQueue(home: string): Promise<{ awaiting: number } | null> {
+async function readQueue(home: string): Promise<{ awaiting: number; lastHead?: string } | null> {
   try {
     return JSON.parse(
       await readFile(join(home, ".claude", "tmp", "review-queue.json"), "utf8"),
-    ) as { awaiting: number };
+    ) as { awaiting: number; lastHead?: string };
   } catch {
     return null;
   }
 }
 
 describe("tool-cadence hook — review-queue branch (e2e)", () => {
+  test.each([
+    { command: "git commit -m wip", response: OK_COMMIT },
+    { command: "git push", response: { stdout: "", stderr: "   abc..def  main -> main" } },
+    { command: "git switch branch", response: {} },
+  ])(
+    "$command leaves the queue available while Git resolves HEAD",
+    async ({ command, response }) => {
+      const home = await mkdtemp(join(tmpdir(), "cc-rq-"));
+      const observesHead = command === "git switch branch";
+      try {
+        const script = `
+        import { mock } from "bun:test";
+        const gitStarted = Promise.withResolvers();
+        const gitResult = Promise.withResolvers();
+        mock.module(${JSON.stringify(resolve(import.meta.dir, "../src/lib/git.ts"))}, () => ({
+          runGit: () => {
+            gitStarted.resolve();
+            return gitResult.promise;
+          },
+        }));
+        const { main } = await import(${JSON.stringify(HOOK)});
+        const run = (payload) => main({ hookInput: async () => payload, context: () => {} });
+        const bash = run(${JSON.stringify({
+          tool_name: "Bash",
+          tool_input: { command },
+          tool_response: response,
+        })});
+        await gitStarted.promise;
+        let timer;
+        try {
+          await Promise.race([
+            run({ tool_name: "Agent", tool_input: {} }),
+            new Promise((_, reject) => {
+              timer = setTimeout(() => reject(new Error("The Agent hook is blocked by Git")), 500);
+            }),
+          ]);
+          if (${observesHead}) {
+            const { updateReviewQueue } = await import(${JSON.stringify(resolve(import.meta.dir, "../src/lib/review-queue.ts"))});
+            await updateReviewQueue(() => ({ kind: "drain", head: "new-head" }));
+            await run({ tool_name: "Agent", tool_input: {} });
+          }
+        } finally {
+          clearTimeout(timer);
+          gitResult.resolve("head");
+          await bash;
+        }
+      `;
+        const proc = Bun.spawn([process.execPath, "-e", script], {
+          env: { ...process.env, HOME: home, USERPROFILE: home },
+          stderr: "inherit",
+          timeout: 4000,
+        });
+        expect(await proc.exited).toBe(0);
+        if (observesHead) {
+          expect(await readQueue(home)).toMatchObject({ awaiting: 1, lastHead: "new-head" });
+        }
+      } finally {
+        await rm(home, { recursive: true, force: true });
+      }
+    },
+  );
+
   test("parallel Agent hooks retain every increment and emit one nudge", async () => {
     const home = await mkdtemp(join(tmpdir(), "cc-rq-"));
     try {
