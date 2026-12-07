@@ -439,13 +439,21 @@ function runAgentDevice(root: string, platform: Platform, args: string[], run: R
   }
 }
 
-function openApp(root: string, config: Config, platform: Platform, flags: string[], run: Runner) {
+function openApp(
+  root: string,
+  config: Config,
+  platform: Platform,
+  flags: string[],
+  run: Runner,
+  bundleId?: string,
+) {
   const app =
-    platform === "macos"
+    bundleId ??
+    (platform === "macos"
       ? (config.macos?.bundleId ?? config.macos?.appName)
       : platform === "ios"
         ? config.ios?.bundleId
-        : config.android?.applicationId;
+        : config.android?.applicationId);
   if (!app) throw new Error(`${platform} is not configured in ${CONFIG}`);
   return runAgentDevice(
     root,
@@ -662,8 +670,9 @@ function macosLogCommand(config: MacosConfig, since: string | undefined, debug: 
     .join(" OR ");
   return [
     "/usr/bin/log",
-    ...(since === undefined ? ["stream"] : ["show", "--info"]),
-    ...(debug ? (since === undefined ? ["--level", "debug"] : ["--debug"]) : []),
+    ...(since === undefined
+      ? ["stream", "--level", debug ? "debug" : "info"]
+      : ["show", "--info", ...(debug ? ["--debug"] : [])]),
     "--style",
     "compact",
     "--predicate",
@@ -1176,8 +1185,35 @@ export function drive(
       )
         throw new Error(`build is older than the current inputs; run drive build ${p}`);
       if (p === "macos") {
+        // A name lookup searches only the Applications folders, so attach by the build's own ID.
+        const bundleId = run(
+          [
+            "/usr/libexec/PlistBuddy",
+            "-c",
+            "Print :CFBundleIdentifier",
+            join(artifact.product, "Contents", "Info.plist"),
+          ],
+          root,
+        ).trim();
+        // A copy of the previous build still running would be reused by open and pass QA.
+        const running = [
+          "-f",
+          `^${join(artifact.product, "Contents", "MacOS").replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}/`,
+        ];
+        try {
+          run(["/usr/bin/pkill", ...running], root);
+          for (let attempt = 0; attempt < 50; attempt++) {
+            run(["/usr/bin/pgrep", ...running], root);
+            Bun.sleepSync(100);
+          }
+          throw new Error(`the previous ${basename(artifact.product)} did not quit`);
+        } catch (error) {
+          if (error instanceof Error && error.message.endsWith("did not quit")) throw error;
+        }
         run(["/usr/bin/open", "-g", artifact.product], root);
-        print(openApp(root, config, p, agentFlags(p, device, run, root), run));
+        print(
+          openApp(root, config, p, agentFlags(p, device, run, root), run, bundleId || undefined),
+        );
       } else if (device) {
         print(launch(root, config, p, device, artifact.product, run));
       }

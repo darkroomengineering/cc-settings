@@ -192,7 +192,7 @@ test("macOS history and wait log filter by subsystem or executable", async () =>
     home,
     print,
     spawn: (argv) => {
-      expect(argv).toEqual(["/usr/bin/log", "stream", ...filter]);
+      expect(argv).toEqual(["/usr/bin/log", "stream", "--level", "info", ...filter]);
       return child;
     },
   });
@@ -272,11 +272,30 @@ test("macOS builds an optional Xcode project and launches the saved product with
       ]);
     }),
   ).toEqual([product]);
-  const run = mock((_argv: string[], _dir: string) => "");
+  const running = ["-f", `^${join(product, "Contents", "MacOS").replaceAll(".", "\\.")}/`];
+  let previousBuild = 2;
+  const run = mock((argv: string[], _dir: string) => {
+    if (argv[0] === "/usr/libexec/PlistBuddy") return "dev.test.editor\n";
+    if (argv[0] === "/usr/bin/pgrep" && !previousBuild--) throw new Error("pgrep failed (exit 1)");
+    return "";
+  });
   cli(["launch", "macos"], run);
   expect(run.mock.calls).toEqual([
+    [
+      [
+        "/usr/libexec/PlistBuddy",
+        "-c",
+        "Print :CFBundleIdentifier",
+        join(product, "Contents", "Info.plist"),
+      ],
+      cwd,
+    ],
+    [["/usr/bin/pkill", ...running], cwd],
+    [["/usr/bin/pgrep", ...running], cwd],
+    [["/usr/bin/pgrep", ...running], cwd],
+    [["/usr/bin/pgrep", ...running], cwd],
     [["/usr/bin/open", "-g", product], cwd],
-    [["agent-device", "open", "Editor", "--platform", "macos", "--surface", "app"], cwd],
+    [["agent-device", "open", "dev.test.editor", "--platform", "macos", "--surface", "app"], cwd],
   ]);
   expect(JSON.parse(readFileSync(driveStatePath(cwd, home), "utf8")).macos.device).toBeUndefined();
 });
