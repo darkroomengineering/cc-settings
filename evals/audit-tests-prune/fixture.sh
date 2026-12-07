@@ -64,3 +64,7 @@ test("banner renders", () => {
 })
 TS
 
+git init -q
+git add -A
+git -c user.name=fixture -c user.email=fixture@example.com -c commit.gpgsign=false \
+  commit -q -m "feat: cart totals, free shipping and banner"
