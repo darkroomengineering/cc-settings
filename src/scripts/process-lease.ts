@@ -6,12 +6,16 @@ import { once } from "node:events";
 import {
   chmodSync,
   closeSync,
+  linkSync,
   lstatSync,
   mkdirSync,
   openSync,
   readdirSync,
+  readFileSync,
   realpathSync,
   unlinkSync,
+  writeFileSync,
+  writeSync,
 } from "node:fs";
 import { createServer, type IncomingMessage, request, type ServerResponse } from "node:http";
 import { dirname, join, resolve } from "node:path";
@@ -24,7 +28,7 @@ const SOCKET_LIMIT = 103;
 const LOG_LIMIT = 1024 * 1024;
 const ID = /^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/;
 const OWNER = /^[a-z\d][a-z\d_.:@/-]{0,127}$/i;
-const USAGE = `Usage: process-lease start <owner> [--ttl-ms <ms>] [--grace-ms <ms>] [--apply] -- <command> [args...]
+const USAGE = `Usage: process-lease start <owner> [--id <uuid>] [--ttl-ms <ms>] [--grace-ms <ms>] [--apply] -- <command> [args...]
        process-lease claim <id> <owner> [--ttl-ms <ms>]
        process-lease release <id> <owner>
        process-lease status <id>
@@ -34,7 +38,9 @@ const USAGE = `Usage: process-lease start <owner> [--ttl-ms <ms>] [--grace-ms <m
        process-lease list
 
 Manage foreground commands in the background on macOS and Linux. Start prints
-JSON with the lease ID and its private log path. Use distinct owners for work
+JSON with the lease ID and its private log path. Pass a UUID with --id to
+retry an interrupted start, or use the ID printed to stderr before commit.
+Retrying a committed ID returns its original start result. Use distinct owners for work
 that shares a command. Claims last 15 minutes and can be renewed with claim.
 After the last claim is gone, the default grace period is 60 seconds. Once
 eligible, stop sends TERM to the managed process group. --apply does this
@@ -52,7 +58,29 @@ type Lifecycle =
   | { kind: "eligible" }
   | { kind: "stopping" };
 
-type Startup = "binding" | "spawning" | "prepared" | "committed" | "abandoned";
+type Launch =
+  | { kind: "starting"; id: string }
+  | { kind: "prepared"; id: string; status: Status }
+  | { kind: "committed"; id: string; status: Status }
+  | { kind: "abandoned"; id: string };
+
+type LaunchEvent =
+  | { kind: "prepared"; status: Status }
+  | { kind: "committed" }
+  | { kind: "abandoned" };
+
+function transitionLaunch(state: Launch, event: LaunchEvent): Launch {
+  if (event.kind === "prepared" && state.kind === "starting" && event.status.id === state.id) {
+    return { ...state, kind: "prepared", status: event.status };
+  }
+  if (event.kind === "committed" && state.kind === "prepared") {
+    return { ...state, kind: "committed" };
+  }
+  if (event.kind === "abandoned" && state.kind !== "committed") {
+    return { kind: "abandoned", id: state.id };
+  }
+  return state;
+}
 
 type StartupReply =
   | { kind: "prepared"; status: Status }
@@ -62,6 +90,7 @@ type StartupReply =
 type Group = "command" | "descendants" | "unverified";
 
 interface Start {
+  id?: string;
   owner: string;
   ttlMs: number;
   graceMs: number;
@@ -156,12 +185,19 @@ function startOptions(argv: string[]): Start {
   const command = argv[divider + 1];
   if (divider < 1 || !command) throw new Error("Expected an owner and -- followed by a command");
   const owner = ownerName(argv[0]);
+  let id: string | undefined;
   let ttlMs = TTL_MS;
   let graceMs = GRACE_MS;
   let apply = false;
   const flags = argv.slice(1, divider);
   for (let index = 0; index < flags.length; index++) {
     switch (flags[index]) {
+      case "--id": {
+        const value = flags[++index];
+        if (!value || !ID.test(value)) throw new Error("Invalid lease ID");
+        id = value;
+        break;
+      }
       case "--ttl-ms":
         ttlMs = durationArg(flags[++index], 1);
         break;
@@ -175,7 +211,7 @@ function startOptions(argv: string[]): Start {
         throw new Error(`Unexpected start option ${flags[index]}`);
     }
   }
-  return { owner, ttlMs, graceMs, apply, command, args: argv.slice(divider + 2) };
+  return { id, owner, ttlMs, graceMs, apply, command, args: argv.slice(divider + 2) };
 }
 
 function parseControl(value: unknown): Control {
@@ -272,7 +308,7 @@ async function supervise(directory: string, id: string, argv: string[]): Promise
   const claims = new Map<string, number>();
   let kept = false;
   let state: Lifecycle = { kind: "held" };
-  let startup: Startup = "binding";
+  let launch: Launch = { kind: "starting", id };
   let group: Group = "command";
   let timer: ReturnType<typeof setTimeout> | undefined;
 
@@ -301,15 +337,15 @@ async function supervise(directory: string, id: string, argv: string[]): Promise
   }
 
   function abandon(): void {
-    if (startup === "committed" || startup === "abandoned") return;
-    if (startup !== "binding") stop();
-    startup = "abandoned";
+    if (launch.kind === "committed" || launch.kind === "abandoned") return;
+    launch = transitionLaunch(launch, { kind: "abandoned" });
+    stop();
     disconnect();
   }
 
   function commandExited(): void {
-    if (startup === "committed" || startup === "abandoned") return;
-    startup = "abandoned";
+    if (launch.kind === "committed" || launch.kind === "abandoned") return;
+    launch = transitionLaunch(launch, { kind: "abandoned" });
     stop();
     if (process.connected) {
       process.send?.({ kind: "error", error: "Command exited during lease startup" }, disconnect);
@@ -342,7 +378,10 @@ async function supervise(directory: string, id: string, argv: string[]): Promise
   }
 
   function handle(control: Control): Status {
-    if (startup !== "committed" && (startup !== "abandoned" || control.action !== "status")) {
+    if (
+      launch.kind !== "committed" &&
+      (launch.kind !== "abandoned" || control.action !== "status")
+    ) {
       throw new Error("Lease startup is in progress");
     }
     if (state.kind === "stopping") {
@@ -383,10 +422,18 @@ async function supervise(directory: string, id: string, argv: string[]): Promise
   const startupTimer = setTimeout(abandon, 5000);
   process.once("disconnect", abandon);
   process.on("message", (message: unknown) => {
-    if (message !== "commit" || startup !== "prepared") return;
-    // The launcher has acknowledged the live command. An IPC disconnect can
-    // now leave the detached supervisor running independently of the turn.
-    startup = "committed";
+    if (message !== "commit" || launch.kind !== "prepared") return;
+    try {
+      recordLaunch(directory, launch.status);
+    } catch (error) {
+      launch = transitionLaunch(launch, { kind: "abandoned" });
+      stop();
+      if (process.connected) {
+        process.send?.({ kind: "error", error: errMessage(error) }, disconnect);
+      }
+      return;
+    }
+    launch = transitionLaunch(launch, { kind: "committed" });
     clearTimeout(startupTimer);
     if (process.connected) process.send?.({ kind: "committed" }, disconnect);
     reconcile();
@@ -400,7 +447,7 @@ async function supervise(directory: string, id: string, argv: string[]): Promise
     } finally {
       process.umask(previousUmask);
     }
-    if (!process.connected) return;
+    if (!process.connected || launch.kind !== "starting") return;
     claims.set(owner, performance.now() + ttlMs);
     let remaining = LOG_LIMIT;
     function log(data: Buffer): void {
@@ -410,17 +457,17 @@ async function supervise(directory: string, id: string, argv: string[]): Promise
       process.stdout.write(chunk);
       if (remaining === 0) process.stdout.write("\nProcess lease log reached its 1 MiB limit.\n");
     }
-    startup = "spawning";
     const child = spawn(command, args, { stdio: ["ignore", "pipe", "pipe"] });
     child.stdout.on("data", log);
     child.stderr.on("data", log);
     const closed = once(child, "close");
     child.once("spawn", () => {
-      if (startup !== "spawning") return;
-      startup = "prepared";
+      const status = snapshot();
+      launch = transitionLaunch(launch, { kind: "prepared", status });
+      if (launch.kind !== "prepared") return;
       if (!process.connected) abandon();
       else {
-        process.send?.({ kind: "prepared", status: snapshot() }, (error) => {
+        process.send?.({ kind: "prepared", status }, (error) => {
           if (error) abandon();
         });
       }
@@ -437,7 +484,6 @@ async function supervise(directory: string, id: string, argv: string[]): Promise
       await Bun.sleep(observation === "unverified" ? 5000 : 1000);
     }
   } finally {
-    startup = "abandoned";
     clearTimeout(timer);
     clearTimeout(startupTimer);
     server.close();
@@ -445,12 +491,47 @@ async function supervise(directory: string, id: string, argv: string[]): Promise
   }
 }
 
-async function start(directory: string, argv: string[]): Promise<Status> {
-  startOptions(argv);
-  const id = randomUUID();
-  const logPath = logFile(directory, id);
-  const file = openSync(logPath, "wx", 0o600);
+function recordLaunch(directory: string, status: Status): void {
+  const receipt = join(directory, `${status.id}.started.json`);
+  const tmp = `${receipt}.${process.pid}.tmp`;
   try {
+    writeFileSync(tmp, JSON.stringify(status), { flag: "wx", mode: 0o600 });
+    linkSync(tmp, receipt);
+  } finally {
+    removeOwnLog(tmp);
+  }
+}
+
+function launchReceipt(directory: string, id: string): string | undefined {
+  try {
+    return readFileSync(join(directory, `${id}.started.json`), "utf8");
+  } catch (error) {
+    if (!hasCode(error, "ENOENT")) throw error;
+  }
+}
+
+async function start(directory: string, argv: string[]): Promise<unknown> {
+  const id = startOptions(argv).id ?? randomUUID();
+  const prior = launchReceipt(directory, id);
+  if (prior !== undefined) return JSON.parse(prior);
+
+  const logPath = logFile(directory, id);
+  let file: number;
+  try {
+    file = openSync(logPath, "wx", 0o600);
+  } catch (error) {
+    if (!hasCode(error, "EEXIST")) throw error;
+    const committed = launchReceipt(directory, id);
+    if (committed !== undefined) return JSON.parse(committed);
+    throw new Error(`Lease ${id} is still starting. Retry with --id ${id}.`);
+  }
+  try {
+    // A prior supervisor can commit and remove its log between our lookup and open.
+    const committed = launchReceipt(directory, id);
+    if (committed !== undefined) {
+      removeOwnLog(logPath);
+      return JSON.parse(committed);
+    }
     const worker = spawn(
       process.execPath,
       ["--no-env-file", fileURLToPath(import.meta.url), "_supervise", id, ...argv],
@@ -461,32 +542,48 @@ async function start(directory: string, argv: string[]): Promise<Status> {
     );
     worker.unref();
     const result = await new Promise<Status>((resolve, reject) => {
-      let prepared: Status | undefined;
-      const timer = setTimeout(() => {
+      let launch: Launch = { kind: "starting", id };
+      function fail(error: unknown): void {
+        clearTimeout(timer);
+        launch = transitionLaunch(launch, { kind: "abandoned" });
         if (worker.connected) worker.disconnect();
-        reject(new Error(`Supervisor did not start. See ${logPath}`));
+        reject(error);
+      }
+      const timer = setTimeout(() => {
+        fail(new Error(`Supervisor did not start. See ${logPath}`));
       }, 5000);
       worker.on("message", (value: StartupReply) => {
         if (value.kind === "prepared") {
-          prepared = value.status;
-          worker.send("commit", (error) => {
-            if (error) reject(error);
-          });
+          launch = transitionLaunch(launch, { kind: "prepared", status: value.status });
+          if (launch.kind !== "prepared") return;
+          try {
+            writeSync(2, `Process lease ID: ${launch.id}\n`);
+            worker.send("commit", (error) => {
+              if (error) fail(error);
+            });
+          } catch (error) {
+            fail(error);
+          }
           return;
         }
         clearTimeout(timer);
-        if (value.kind === "committed" && prepared) resolve(prepared);
-        else {
-          reject(new Error(value.kind === "error" ? value.error : "Unexpected startup response"));
+        if (value.kind === "committed") {
+          launch = transitionLaunch(launch, value);
+          if (launch.kind === "committed") {
+            resolve(launch.status);
+            return;
+          }
         }
+        fail(new Error(value.kind === "error" ? value.error : "Unexpected startup response"));
       });
       worker.once("error", (error) => {
-        clearTimeout(timer);
-        reject(error);
+        if (worker.pid === undefined) removeOwnLog(logPath);
+        fail(error);
       });
       worker.once("disconnect", () => {
-        clearTimeout(timer);
-        reject(new Error(`Supervisor exited before reporting readiness. See ${logPath}`));
+        if (launch.kind !== "committed") {
+          fail(new Error(`Supervisor exited before reporting readiness. See ${logPath}`));
+        }
       });
     });
     return result;

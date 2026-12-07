@@ -271,6 +271,76 @@ describe.skipIf(!supported)("process leases on macOS and Linux", () => {
     });
   }, 20_000);
 
+  test("retrying after commit without launcher output recovers the original lease", async () => {
+    const root = await mkdtemp("/tmp/ccpl-");
+    const quit = join(root, "quit");
+    const starts = join(root, "starts");
+    const exitBeforeReporting = join(root, "exit-before-reporting.ts");
+    const command = [
+      "--",
+      "/bin/sh",
+      "-c",
+      'printf "started\\n" >> "$1"; while [ ! -e "$2" ]; do sleep 0.02; done',
+      "lease-fixture",
+      starts,
+      quit,
+    ];
+    const env = { ...process.env, CC_PROCESS_LEASE_DIR: root };
+    async function launch(args: string[], preload: string[] = []) {
+      const proc = Bun.spawn(
+        [
+          process.execPath,
+          "--no-env-file",
+          ...preload,
+          CLI,
+          "start",
+          "agent-a",
+          ...args,
+          ...command,
+        ],
+        { env, stdout: "pipe", stderr: "pipe", timeout: 7000 },
+      );
+      const [out, error, code] = await Promise.all([
+        new Response(proc.stdout).text(),
+        new Response(proc.stderr).text(),
+        proc.exited,
+      ]);
+      return { out, error, code };
+    }
+    async function waitForSupervisorExit() {
+      await until(
+        async () => !(await readdir(root)).some((name) => name.endsWith(".sock")),
+        "the supervisor to exit",
+      );
+    }
+    try {
+      await writeFile(exitBeforeReporting, "console.log = () => process.exit(42);");
+      const lost = await launch([], ["--preload", exitBeforeReporting]);
+      if (lost.code !== 42) throw new Error(`Launcher exited ${lost.code}: ${lost.error}`);
+      expect(lost.out).toBe("");
+      await until(() => Bun.file(starts).exists(), "command startup");
+      const sockets = (await readdir(root)).filter((name) => name.endsWith(".sock"));
+      expect(sockets).toHaveLength(1);
+      const id = /Process lease ID: ([\da-f-]{36})/.exec(lost.error)?.[1];
+      expect(id).toBe(sockets[0]?.slice(0, -5));
+      if (!id) throw new Error("Missing lease recovery ID");
+      const recovered = await launch(["--id", id]);
+      expect(recovered.code).toBe(0);
+      expect(JSON.parse(recovered.out)).toMatchObject({ id });
+      await writeFile(quit, "");
+      await waitForSupervisorExit();
+      expect(await launch(["--id", id])).toEqual(recovered);
+      expect(await Bun.file(starts).text()).toBe("started\n");
+    } finally {
+      try {
+        await writeFile(quit, "");
+        await waitForSupervisorExit();
+      } finally {
+        await rm(root, { recursive: true, force: true });
+      }
+    }
+  }, 12_000);
+
   test("disconnecting before launch acknowledgement closes the started listener and control socket", async () => {
     const root = await mkdtemp("/tmp/ccpl-");
     const script = join(root, "listener.ts");
