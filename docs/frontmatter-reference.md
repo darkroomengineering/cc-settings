@@ -204,8 +204,9 @@ copying another frontmatter inventory here.
 
 **Location:** `~/.claude/profiles/*.md`
 
-Profile files hold stack-specific conventions (Next.js, React Router, React Native, Tauri, WebGL). They
-are never loaded automatically and are not activated through a settings key or `@profile-name` command.
+Profile files hold stack-specific conventions for Next.js, React Router, React Native, Tauri, WebGL,
+[Swift](../profiles/swift.md), and [Android](../profiles/android.md). They are never loaded
+automatically and are not activated through a settings key or `@profile-name` command.
 Read the one that matches the project; an explicit `/orchestrate` in Claude or `$orchestrate` in Codex
 requests the broad coordinator.
 

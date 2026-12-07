@@ -2,6 +2,8 @@
 
 Use Drive to build, launch, wait, and read app logs on an iOS simulator or Android emulator. Use `agent-device` for the accessibility tree, interaction, and screenshots.
 
+See the [Swift Profile](../../../profiles/swift.md) and [Android Profile](../../../profiles/android.md) for stable test IDs and Debug launch arguments.
+
 ## Setup
 
 ```bash

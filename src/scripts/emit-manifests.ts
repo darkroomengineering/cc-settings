@@ -59,9 +59,11 @@ const CODEX_ROOT_FILES = [
   "tsconfig.json",
 ];
 const CODEX_TREES = ["hooks/", "skills/", "src/"];
-// The /audit Platform checks read this profile and these rules; Codex ships no other profiles or rules.
+// The platform audit and native verification workflows read these profiles and rules.
 const CODEX_EXTRAS = [
+  "profiles/android.md",
   "profiles/native-apps.md",
+  "profiles/swift.md",
   "rules/android-design.md",
   "rules/apple-design.md",
   "rules/windows-design.md",

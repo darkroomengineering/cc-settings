@@ -246,8 +246,9 @@ on every machine. The same request behaves differently once it is installed:
 - **Standards.** [AGENTS.md](./AGENTS.md) holds the coding standards and guardrails every tool
   reads; Claude Code gets its copy as [CLAUDE-FULL.md](./CLAUDE-FULL.md), installed as `~/.claude/CLAUDE.md`. Seventeen topic rules (TypeScript,
   React, performance, accessibility, security, git, motion, style) load only for the files they
-  cover, and seven stack profiles (Next.js, React Router, React Native, Tauri, WebGL,
-  native apps, and durable agents) add the specifics of each stack.
+  cover, and nine stack profiles (Next.js, React Router, React Native, Tauri, WebGL,
+  native apps, [Swift](./profiles/swift.md), [Android](./profiles/android.md), and durable agents)
+  add the specifics of each stack.
 - **24 skills.** Named workflows selected from ordinary language or pinned with `/name` in Claude
   and `$name` in Codex: fix, build, review, land, audit, poke-holes, handoff, and the
   rest. The [skill guide](./docs/skills.md) lists what each one changes and when it asks.
