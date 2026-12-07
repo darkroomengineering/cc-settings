@@ -13,9 +13,9 @@
 // the statusline) and a cognitive-surrender proxy — committing a deep queue
 // faster than a real review could plausibly take is flagged on commit.
 //
-// Pure logic only (no I/O) so it's unit-testable; tool-cadence.ts wraps it.
 
 import { intEnv } from "./hook-config.ts";
+import { readState, withStateLock, writeState } from "./hook-runtime.ts";
 
 export type ReviewQueueState =
   | { kind: "empty"; lastHead?: string }
@@ -265,4 +265,43 @@ export function onHeadObserved(
   if (state.lastHead === undefined) return { ...state, lastHead: head };
   if (state.lastHead === head) return state;
   return onCommit(head);
+}
+
+type ReviewQueueEvent =
+  | { kind: "spawn"; now: number; max: number }
+  | { kind: "drain"; head?: string }
+  | { kind: "observe-head"; head?: string };
+
+export function reduceReviewQueue(
+  state: ReviewQueueState,
+  event: ReviewQueueEvent,
+): ReviewQueueState {
+  switch (event.kind) {
+    case "spawn": {
+      const next = onAgentSpawn(state, event.now);
+      return shouldNudge(next, event.max, event.now) ? onNudged(next, event.now) : next;
+    }
+    case "drain":
+      return onCommit(event.head);
+    case "observe-head":
+      return onHeadObserved(state, event.head);
+  }
+}
+
+const QUEUE_STATE = "review-queue.json";
+
+export async function readReviewQueue(): Promise<ReviewQueueState> {
+  return parseReviewQueueState(await readState<unknown>(QUEUE_STATE, null));
+}
+
+export async function updateReviewQueue(
+  event: (state: ReviewQueueState) => ReviewQueueEvent | null | Promise<ReviewQueueEvent | null>,
+): Promise<{ before: ReviewQueueState; after: ReviewQueueState }> {
+  return withStateLock(QUEUE_STATE, async () => {
+    const before = await readReviewQueue();
+    const input = await event(before);
+    const after = input ? reduceReviewQueue(before, input) : before;
+    if (after !== before) await writeState(QUEUE_STATE, serializeReviewQueueState(after));
+    return { before, after };
+  });
 }
