@@ -1,13 +1,10 @@
 // worktree-cow.ts: the WorktreeCreate/WorktreeRemove hooks, run as Claude Code runs
 // them (JSON on stdin, worktree path as the only stdout line), against temp git
-// repos. PATH is cut down to the git and bun directories so the host's real
-// ~/.cargo/bin/git-cow never leaks in; "with git-cow" cases put a logging shim
-// first on PATH instead. Plus the installer's detection-gated wiring.
+// repos, plus the installer's hook wiring.
 
 import { afterEach, beforeEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { existsSync } from "node:fs";
 import {
-  chmod,
   mkdir,
   mkdtemp,
   readdir,
@@ -21,13 +18,6 @@ import { tmpdir } from "node:os";
 import { delimiter, dirname, join, resolve } from "node:path";
 import { withWorktreeHooks } from "../src/lib/claude-install-settings.ts";
 import { composeSettings } from "../src/lib/compose-settings.ts";
-import {
-  findGitCow,
-  findUsableGitCow,
-  gitCowUsable,
-  gitCowVersion,
-  versionAtLeast,
-} from "../src/lib/git-cow.ts";
 
 const REPO = resolve(import.meta.dir, "..");
 const HOOK = join(REPO, "src", "hooks", "worktree-cow.ts");
@@ -54,31 +44,12 @@ function basePath(): string {
 let tmp: string;
 let home: string;
 let repo: string;
-let cargoRoot: string;
-let shimDir: string;
-let shimLog: string;
-
-/** cargo's install record, which is where git-cow's version comes from. */
-async function writeCratesRecord(root: string, version: string): Promise<void> {
-  const key = `git-cow ${version} (registry+https://github.com/rust-lang/crates.io-index)`;
-  await writeFile(
-    join(root, ".crates2.json"),
-    JSON.stringify({ installs: { [key]: { bins: ["git-cow"] } } }),
-  );
-}
-
-function env(withCow: boolean): Record<string, string> {
-  return {
-    ...GIT_ENV,
-    HOME: home,
-    PATH: withCow ? `${shimDir}${delimiter}${basePath()}` : basePath(),
-    NO_COLOR: "1",
-    ...(withCow ? { CARGO_HOME: cargoRoot } : {}),
-  };
+function env(): Record<string, string> {
+  return { ...GIT_ENV, HOME: home, PATH: basePath(), NO_COLOR: "1" };
 }
 
 async function sh(cwd: string, ...argv: string[]): Promise<string> {
-  const proc = Bun.spawn(argv, { cwd, env: env(false), stdout: "pipe", stderr: "pipe" });
+  const proc = Bun.spawn(argv, { cwd, env: env(), stdout: "pipe", stderr: "pipe" });
   const [out, err, exit] = await Promise.all([
     new Response(proc.stdout).text(),
     new Response(proc.stderr).text(),
@@ -88,8 +59,8 @@ async function sh(cwd: string, ...argv: string[]): Promise<string> {
   return out.trim();
 }
 
-async function created(name: string, withCow = false): Promise<string> {
-  const r = await hook("create", createPayload(name), withCow);
+async function created(name: string): Promise<string> {
+  const r = await hook("create", createPayload(name));
   expect(r.exit, r.stderr).toBe(0);
   expect(r.stdout.trim(), r.stderr).not.toBe("");
   return r.stdout.trim();
@@ -101,14 +72,10 @@ interface HookResult {
   stderr: string;
 }
 
-async function hook(
-  mode: "create" | "remove",
-  payload: unknown,
-  withCow = false,
-): Promise<HookResult> {
+async function hook(mode: "create" | "remove", payload: unknown): Promise<HookResult> {
   const proc = Bun.spawn([process.execPath, HOOK, mode], {
     cwd: tmp,
-    env: env(withCow),
+    env: env(),
     stdin: "pipe",
     stdout: "pipe",
     stderr: "pipe",
@@ -130,42 +97,11 @@ const createPayload = (name: string, cwd = repo) => ({
   session_id: "s",
 });
 
-async function writeShim(): Promise<void> {
-  // Logs its argv, then does what git-cow does with plain git: add prints the
-  // path on stdout, remove removes the worktree and safe-deletes its branch.
-  const shim = join(shimDir, "git-cow");
-  await writeFile(
-    shim,
-    `#!/bin/sh
-printf '%s\\n' "$*" >> '${shimLog}'
-cmd="$1"; shift
-if [ "$cmd" = add ]; then
-  git worktree add "$@" >&2 || exit 1
-  if [ "$1" = -b ]; then p="$3"; else p="$1"; fi
-  printf '%s\\n' "$p"
-elif [ "$cmd" = remove ]; then
-  for a in "$@"; do p="$a"; done
-  b=$(git -C "$p" branch --show-current)
-  git worktree remove --force "$p" || exit 1
-  [ -n "$b" ] && git branch -d "$b" >&2
-  exit 0
-fi
-`,
-  );
-  await chmod(shim, 0o755);
-}
-
 beforeEach(async () => {
   tmp = await realpath(await mkdtemp(join(tmpdir(), "worktree-cow-")));
   home = join(tmp, "home");
   repo = join(tmp, "repo");
-  cargoRoot = join(tmp, "cargo");
-  shimDir = join(cargoRoot, "bin");
-  shimLog = join(tmp, "shim.log");
   await mkdir(home, { recursive: true });
-  await mkdir(shimDir, { recursive: true });
-  await writeCratesRecord(cargoRoot, "0.6.0");
-  // The repo and the sh shim need a POSIX git; Windows runs only the detection tests.
   if (!posix) return;
   await mkdir(repo, { recursive: true });
   await sh(repo, "git", "init", "-q", "-b", "main");
@@ -173,7 +109,6 @@ beforeEach(async () => {
   await writeFile(join(repo, "tracked.txt"), "one\n");
   await sh(repo, "git", "add", ".");
   await sh(repo, "git", "commit", "-qm", "init");
-  await writeShim();
 });
 
 afterEach(async () => {
@@ -181,35 +116,23 @@ afterEach(async () => {
 });
 
 describe.skipIf(!posix)("worktree-cow create", () => {
-  test("without git-cow: git worktree add on branch worktree-<name>, path is the only stdout", async () => {
+  test("creates a worktree on branch worktree-<name>, path is the only stdout", async () => {
     const r = await hook("create", createPayload("plain1"));
     const path = join(repo, ".claude", "worktrees", "plain1");
     expect(r.exit, r.stderr).toBe(0);
     expect(r.stdout).toBe(`${path}\n`);
     expect(await sh(path, "git", "branch", "--show-current")).toBe("worktree-plain1");
-    expect(existsSync(shimLog)).toBe(false);
     expect(await readFile(join(repo, ".git", "info", "exclude"), "utf8")).toContain(
       "/.claude/worktrees/\n",
     );
     expect(await sh(repo, "git", "status", "--porcelain")).toBe("");
   });
 
-  test("with git-cow: runs `git cow add -b`, and git-cow's stdout stays off ours", async () => {
-    const r = await hook("create", createPayload("cow1"), true);
-    const path = join(repo, ".claude", "worktrees", "cow1");
-    expect(r.exit, r.stderr).toBe(0);
-    expect(r.stdout).toBe(`${path}\n`);
-    expect(await readFile(shimLog, "utf8")).toBe(`add -b worktree-cow1 ${path} HEAD\n`);
-    expect(r.stderr).toContain(path);
-    expect(await sh(path, "git", "branch", "--show-current")).toBe("worktree-cow1");
-  });
-
   test("an existing worktree-<name> branch is checked out without -b", async () => {
     await sh(repo, "git", "branch", "worktree-again");
-    const r = await hook("create", createPayload("again"), true);
+    const r = await hook("create", createPayload("again"));
     const path = join(repo, ".claude", "worktrees", "again");
     expect(r.exit, r.stderr).toBe(0);
-    expect(await readFile(shimLog, "utf8")).toBe(`add ${path} worktree-again\n`);
     expect(await sh(path, "git", "branch", "--show-current")).toBe("worktree-again");
   });
 
@@ -248,22 +171,32 @@ describe.skipIf(!posix)("worktree-cow create", () => {
   test("an existing worktree at the path is reused", async () => {
     const first = await hook("create", createPayload("reuse"));
     expect(first.exit).toBe(0);
-    const second = await hook("create", createPayload("reuse"), true);
+    const second = await hook("create", createPayload("reuse"));
     expect(second.exit, second.stderr).toBe(0);
     expect(second.stdout).toBe(first.stdout);
     expect(second.stderr).toContain("reusing");
-    expect(existsSync(shimLog)).toBe(false);
+  });
+
+  test("concurrent creates return the same completed worktree", async () => {
+    const payload = createPayload("concurrent");
+    const results = await Promise.all([hook("create", payload), hook("create", payload)]);
+    const path = join(repo, ".claude", "worktrees", "concurrent");
+    for (const result of results) {
+      expect(result.exit, result.stderr).toBe(0);
+      expect(result.stdout).toBe(`${path}\n`);
+    }
+    expect(results.filter((result) => result.stderr.includes("reusing"))).toHaveLength(1);
+    expect(await sh(path, "git", "status", "--short")).toBe("");
   });
 
   test("invalid names are refused before anything is created", async () => {
     for (const name of ["../escape", ".hidden", "a/b", "a..b", "-rf", ""]) {
-      const r = await hook("create", createPayload(name), true);
+      const r = await hook("create", createPayload(name));
       expect(r.exit, name).not.toBe(0);
       expect(r.stdout, name).toBe("");
     }
     expect(existsSync(join(repo, ".claude"))).toBe(false);
     expect(existsSync(join(tmp, "escape"))).toBe(false);
-    expect(existsSync(shimLog)).toBe(false);
     expect(await readFile(join(repo, ".git", "info", "exclude"), "utf8")).not.toContain(
       ".claude/worktrees",
     );
@@ -278,39 +211,29 @@ describe.skipIf(!posix)("worktree-cow create", () => {
     expect(existsSync(join(repo, ".claude"))).toBe(false);
   });
 
-  test("git-cow older than 0.4.1 counts as absent: plain git worktree add", async () => {
-    await writeCratesRecord(cargoRoot, "0.4.0");
-    const r = await hook("create", createPayload("old1"), true);
-    expect(r.exit, r.stderr).toBe(0);
-    expect(r.stdout).toBe(`${join(repo, ".claude", "worktrees", "old1")}\n`);
-    expect(existsSync(shimLog)).toBe(false);
-  });
-
   test("refuses a symlinked .claude or .claude/worktrees", async () => {
     const outside = join(tmp, "outside");
     await mkdir(outside, { recursive: true });
     await symlink(outside, join(repo, ".claude"));
-    const viaClaude = await hook("create", createPayload("link1"), true);
+    const viaClaude = await hook("create", createPayload("link1"));
     expect(viaClaude.exit).toBe(1);
     expect(viaClaude.stdout).toBe("");
     await rm(join(repo, ".claude"));
     await mkdir(join(repo, ".claude"), { recursive: true });
     await symlink(outside, join(repo, ".claude", "worktrees"));
-    const viaWorktrees = await hook("create", createPayload("link2"), true);
+    const viaWorktrees = await hook("create", createPayload("link2"));
     expect(viaWorktrees.exit).toBe(1);
     expect(await readdir(outside)).toEqual([]);
-    expect(existsSync(shimLog)).toBe(false);
   });
 
   test("refuses an occupied path that is not a worktree, leaving its files", async () => {
     const path = join(repo, ".claude", "worktrees", "busy");
     await mkdir(path, { recursive: true });
     await writeFile(join(path, "keep.txt"), "mine\n");
-    const r = await hook("create", createPayload("busy"), true);
+    const r = await hook("create", createPayload("busy"));
     expect(r.exit).toBe(1);
     expect(r.stdout).toBe("");
     expect(await readFile(join(path, "keep.txt"), "utf8")).toBe("mine\n");
-    expect(existsSync(shimLog)).toBe(false);
   });
 
   test("fresh fetches origin first; a dangling origin/HEAD falls back to origin/main", async () => {
@@ -390,7 +313,7 @@ describe.skipIf(!posix)("worktree-cow remove", () => {
     session_id: "s",
   });
 
-  test("without git-cow: removes the worktree and safe-deletes its merged branch", async () => {
+  test("removes the worktree and safe-deletes its merged branch", async () => {
     const path = await created("gone");
     const r = await hook("remove", removePayload(path));
     expect(r.exit, r.stderr).toBe(0);
@@ -410,28 +333,16 @@ describe.skipIf(!posix)("worktree-cow remove", () => {
     expect(await sh(repo, "git", "branch", "--list", "worktree-work")).toContain("worktree-work");
   });
 
-  test("with git-cow: runs `git cow remove --warm --force`", async () => {
-    const path = await created("cowgone", true);
-    const r = await hook("remove", removePayload(path), true);
-    expect(r.exit, r.stderr).toBe(0);
-    expect(r.stdout).toBe("");
-    expect((await readFile(shimLog, "utf8")).split("\n")).toContain(
-      `remove --warm --force ${path}`,
-    );
-    expect(existsSync(path)).toBe(false);
-  });
-
-  test("refuses the main checkout, a locked worktree, and the git-cow spare checkout", async () => {
+  test("refuses the main checkout, a locked worktree, and a nested worktree", async () => {
     const locked = await created("locked");
     await sh(repo, "git", "worktree", "lock", locked);
-    const spare = join(repo, ".claude", "worktrees", ".git-cow", "repo");
-    await sh(repo, "git", "worktree", "add", "-q", "--detach", spare);
-    for (const path of [repo, locked, spare]) {
-      const r = await hook("remove", removePayload(path), true);
+    const nested = join(repo, ".claude", "worktrees", "extra", "repo");
+    await sh(repo, "git", "worktree", "add", "-q", "--detach", nested);
+    for (const path of [repo, locked, nested]) {
+      const r = await hook("remove", removePayload(path));
       expect(r.exit, path).toBe(1);
       expect(existsSync(path), path).toBe(true);
     }
-    expect(existsSync(shimLog) ? await readFile(shimLog, "utf8") : "").not.toContain("remove");
   });
 
   test("refuses a linked worktree outside .claude/worktrees/", async () => {
@@ -440,11 +351,10 @@ describe.skipIf(!posix)("worktree-cow remove", () => {
     const nested = join(repo, ".claude", "worktrees", "deep", "wt");
     await sh(repo, "git", "worktree", "add", "-q", "-b", "deep", nested);
     for (const path of [elsewhere, nested]) {
-      const r = await hook("remove", removePayload(path), true);
+      const r = await hook("remove", removePayload(path));
       expect(r.exit, path).toBe(1);
       expect(existsSync(path), path).toBe(true);
     }
-    expect(existsSync(shimLog)).toBe(false);
   });
 
   test("a missing directory or garbage input is a no-op", async () => {
@@ -453,35 +363,8 @@ describe.skipIf(!posix)("worktree-cow remove", () => {
   });
 });
 
-describe("git-cow detection and hook wiring", () => {
-  test("finds git-cow on PATH or in cargo's bin, and requires version 0.4.1 or later", async () => {
-    expect(findGitCow("", home)).toBeNull();
-    expect(gitCowUsable("", home)).toBe(false);
-    expect(versionAtLeast("0.4.1", "0.4.1")).toBe(true);
-    expect(versionAtLeast("0.10.0", "0.4.1")).toBe(true);
-    expect(versionAtLeast("0.4.0", "0.4.1")).toBe(false);
-    if (!posix) return;
-    const cargo = join(home, ".cargo");
-    const bin = join(cargo, "bin", "git-cow");
-    await mkdir(dirname(bin), { recursive: true });
-    await writeFile(bin, "#!/bin/sh\n");
-    await chmod(bin, 0o755);
-    expect(findGitCow("", home)).toBe(bin);
-    // No cargo record: version unknown, so not usable.
-    expect(gitCowVersion(bin, home)).toBeNull();
-    expect(gitCowUsable("", home)).toBe(false);
-    await writeCratesRecord(cargo, "0.4.0");
-    expect(gitCowVersion(bin, home)).toBe("0.4.0");
-    expect(findUsableGitCow("", home)).toBeNull();
-    await writeCratesRecord(cargo, "0.6.0");
-    expect(findUsableGitCow("", home)).toBe(bin);
-    expect(gitCowUsable("", home)).toBe(true);
-    // A git-cow on PATH that cargo did not install has no known version.
-    expect(findGitCow(shimDir, home)).toBe(join(shimDir, "git-cow"));
-    expect(gitCowVersion(join(shimDir, "git-cow"), home)).toBeNull();
-  });
-
-  test("withWorktreeHooks drops only the two worktree events when git-cow is absent", async () => {
+describe("worktree hook wiring", () => {
+  test("withWorktreeHooks drops only the two worktree events when wiring is disabled", async () => {
     const composed = await composeSettings(REPO);
     const hooks = composed.hooks as Record<string, unknown>;
     expect(Object.keys(hooks)).toContain("WorktreeCreate");
@@ -497,7 +380,7 @@ describe("git-cow detection and hook wiring", () => {
   });
 
   test.skipIf(!posix)(
-    "installSettings wires the worktree hooks only when git-cow is installed",
+    "installSettings wires the worktree hooks on POSIX when the installed scripts are present",
     async () => {
       const install = async (): Promise<Record<string, unknown>> => {
         const script = join(tmp, "run-install.ts");
@@ -511,7 +394,7 @@ await installSettings(${JSON.stringify(REPO)}, "0.0.0-test", false, "full", getE
         );
         const proc = Bun.spawn([process.execPath, script], {
           env: {
-            ...env(false),
+            ...env(),
             USERPROFILE: home,
             NODE_ENV: "test",
             CC_SKIP_DEPS: "1",
@@ -539,78 +422,21 @@ await installSettings(${JSON.stringify(REPO)}, "0.0.0-test", false, "full", getE
       expect(Object.keys(without)).not.toContain("WorktreeRemove");
       expect(Object.keys(without)).toContain("SessionEnd");
 
-      const cargo = join(home, ".cargo", "bin");
-      await mkdir(cargo, { recursive: true });
-      await Bun.write(join(cargo, "git-cow"), "#!/bin/sh\n");
-      await chmod(join(cargo, "git-cow"), 0o755);
-      await writeCratesRecord(join(home, ".cargo"), "0.6.0");
-      // --migrate-only merges settings without copying src/: no script, no wiring.
-      const noScript = await install();
-      expect(Object.keys(noScript)).not.toContain("WorktreeCreate");
       await writeFile(script, "");
-      const withCow = await install();
-      expect(JSON.stringify(withCow.WorktreeCreate)).toContain('worktree-cow.ts\\" create');
-      expect(JSON.stringify(withCow.WorktreeRemove)).toContain('worktree-cow.ts\\" remove');
-
-      // git-cow uninstalled later: the wired groups stay once each (create then
-      // falls back to git worktree add), never duplicated.
-      await rm(join(cargo, "git-cow"));
+      const noHelper = await install();
+      expect(Object.keys(noHelper)).not.toContain("WorktreeCreate");
+      const lib = join(home, ".claude", "src", "lib");
+      await mkdir(lib, { recursive: true });
+      await writeFile(join(lib, "cow-worktree.ts"), "");
+      const wired = await install();
+      expect(JSON.stringify(wired.WorktreeCreate)).toContain("worktree-cow.ts");
+      expect(JSON.stringify(wired.WorktreeRemove)).toContain("worktree-cow.ts");
       const after = await install();
-      expect(after.WorktreeCreate).toEqual(withCow.WorktreeCreate);
-      expect(after.WorktreeRemove).toEqual(withCow.WorktreeRemove);
+      expect(after.WorktreeCreate).toEqual(wired.WorktreeCreate);
+      expect(after.WorktreeRemove).toEqual(wired.WorktreeRemove);
       expect(after.WorktreeCreate as unknown[]).toHaveLength(1);
       expect(after.WorktreeRemove as unknown[]).toHaveLength(1);
     },
     90_000,
-  );
-
-  test.skipIf(!posix)(
-    "the install offer: hint when it cannot ask, silent on CC_GIT_COW=0, a no is remembered",
-    async () => {
-      const offer = async (call: string, extra: Record<string, string> = {}): Promise<string> => {
-        const script = join(tmp, "run-offer.ts");
-        await writeFile(
-          script,
-          `import { askGitCowUpfront, installGitCow } from ${JSON.stringify(join(REPO, "src/lib/git-cow.ts"))};
-${call}
-`,
-        );
-        const proc = Bun.spawn([process.execPath, script], {
-          env: { ...env(false), ...extra },
-          stdin: "ignore",
-          stdout: "pipe",
-          stderr: "pipe",
-        });
-        const [out, err, exit] = await Promise.all([
-          new Response(proc.stdout).text(),
-          new Response(proc.stderr).text(),
-          proc.exited,
-        ]);
-        expect(exit, err).toBe(0);
-        return out + err;
-      };
-      const declined = join(home, ".claude", ".git-cow-declined");
-      const install = "cargo install git-cow --version 0.7.1 --locked";
-
-      expect(await offer('console.log(String(await askGitCowUpfront("full", false)));')).toBe(
-        "undefined\n",
-      );
-      expect(await offer('await installGitCow("full", undefined, false);')).toContain(install);
-      expect(await offer('await installGitCow("light", undefined, false);')).toBe("");
-      expect(
-        await offer('await installGitCow("full", undefined, false);', { CC_GIT_COW: "0" }),
-      ).toBe("");
-      expect(
-        await offer('await installGitCow("full", undefined, false);', { CC_SKIP_DEPS: "1" }),
-      ).toBe("");
-
-      expect(await offer('await installGitCow("full", false, false);')).toContain(
-        "won't ask again",
-      );
-      expect(existsSync(declined)).toBe(true);
-      expect(await offer('await installGitCow("full", undefined, false);')).toBe("");
-      expect(await offer('await installGitCow("full", undefined, true);')).toContain(install);
-    },
-    60_000,
   );
 });

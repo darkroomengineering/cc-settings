@@ -1,8 +1,6 @@
 #!/usr/bin/env bun
-// WorktreeCreate / WorktreeRemove: Claude Code worktrees made with `git cow add`,
-// a copy-on-write clone of a spare checkout, so gitignored dependencies and build
-// output are already in place. Without git-cow it falls back to `git worktree add`.
-//
+// WorktreeCreate / WorktreeRemove: copy-on-write Claude Code worktrees.
+
 // A WorktreeCreate command hook replaces native creation: the last stdout line is
 // the worktree path, everything else goes to stderr, and a non-zero exit fails
 // creation. The hook also owns what native creation would do: the
@@ -12,9 +10,9 @@
 import { constants, existsSync, writeSync } from "node:fs";
 import { appendFile, copyFile, lstat, mkdir, readFile, realpath } from "node:fs/promises";
 import { homedir } from "node:os";
-import { basename, delimiter, dirname, isAbsolute, join, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, sep } from "node:path";
 import { z } from "zod";
-import { findUsableGitCow } from "../lib/git-cow.ts";
+import { createCowWorktree } from "../lib/cow-worktree.ts";
 import { acquireInstallLock, InstallLockError } from "../lib/install-lock.ts";
 import { atomicWriteJson, readJsonOrNull } from "../lib/json-io.ts";
 import { claudePath } from "../lib/platform.ts";
@@ -63,13 +61,6 @@ const git = (cwd: string, args: string[], echo = false): Promise<Run> =>
 
 function home(): string {
   return process.env.HOME || homedir();
-}
-
-/** git with git-cow's directory on PATH, so `git cow` resolves from ~/.cargo/bin. */
-function cowEnv(bin: string): Record<string, string> {
-  const env = { ...process.env } as Record<string, string>;
-  env.PATH = [dirname(bin), env.PATH].filter(Boolean).join(delimiter);
-  return env;
 }
 
 interface WorktreeEntry {
@@ -288,35 +279,43 @@ export async function create(raw: string): Promise<number> {
     }
   }
 
-  if (await isWorktree(root, path)) {
-    log(`reusing existing worktree ${path}`);
-  } else {
-    if (await lexists(path)) {
-      log(`${path} exists and is not a worktree; not touching it`);
-      return 1;
+  const common = await git(root, ["rev-parse", "--path-format=absolute", "--git-common-dir"]);
+  if (common.exit !== 0 || !isAbsolute(common.stdout.trim())) return 1;
+  // Git registers the worktree before checkout. Serialize reuse with creation
+  // so a second hook cannot return a path whose checkout is still in progress.
+  const lock = join(common.stdout.trim(), "worktree-create", `${name}.lock`);
+  const deadline = Date.now() + 30_000;
+  let release: () => Promise<void>;
+  while (true) {
+    try {
+      release = await acquireInstallLock(lock);
+      break;
+    } catch (error) {
+      if (!(error instanceof InstallLockError) || Date.now() >= deadline) throw error;
+      await Bun.sleep(100);
     }
-    await ensureIgnored(root);
-    const branchExists =
-      (await git(root, ["rev-parse", "--verify", "-q", `refs/heads/${branch}`])).exit === 0;
-    const target = branchExists ? [path, branch] : ["-b", branch, path, await resolveBase(root)];
-    const cow = findUsableGitCow(process.env.PATH ?? "", home());
-    if (cow) {
-      // git-cow reads the repository from its working directory.
-      const result = await run(["git", "cow", "add", ...target], {
-        cwd: root,
-        env: cowEnv(cow),
-        echo: true,
-      });
-      if (result.exit !== 0) log(`git cow add exited ${result.exit}`);
+  }
+  try {
+    if (await isWorktree(root, path)) {
+      log(`reusing existing worktree ${path}`);
+    } else {
+      if (await lexists(path)) {
+        log(`${path} exists and is not a worktree; not touching it`);
+        return 1;
+      }
+      await ensureIgnored(root);
+      const branchExists =
+        (await git(root, ["rev-parse", "--verify", "-q", `refs/heads/${branch}`])).exit === 0;
+      const target = branchExists ? [path, branch] : ["-b", branch, path, await resolveBase(root)];
+      await createCowWorktree(root, path, target);
+      if (!(await isWorktree(root, path))) {
+        log(`no worktree at ${path}`);
+        return 1;
+      }
+      await copyIncluded(root, path);
     }
-    if (!existsSync(path)) {
-      await run(["git", "-C", root, "worktree", "add", ...target], { cwd: root, echo: true });
-    }
-    if (!(await isWorktree(root, path))) {
-      log(`no worktree at ${path}`);
-      return 1;
-    }
-    await copyIncluded(root, path);
+  } finally {
+    await release();
   }
   await recordCowRepo(root);
   // Synchronous: process.exit follows, and Claude Code reads this line as the path.
@@ -337,10 +336,6 @@ export async function remove(raw: string): Promise<number> {
   if (!input.success || !isAbsolute(input.data.worktree_path)) return 0;
   if (!existsSync(input.data.worktree_path)) return 0;
   const path = await realpath(input.data.worktree_path);
-  if (path.includes("/.git-cow/")) {
-    log(`${path} is the git-cow spare checkout, not removed`);
-    return 1;
-  }
   const entries = await listWorktrees(path);
   const index = entries?.findIndex((e) => e.path === path) ?? -1;
   const entry = entries?.[index];
@@ -359,15 +354,6 @@ export async function remove(raw: string): Promise<number> {
       `${path} is not under ${join(root, WORKTREES_DIR)}, so this hook did not create it; not removed`,
     );
     return 1;
-  }
-  const cow = findUsableGitCow(process.env.PATH ?? "", home());
-  if (cow) {
-    // Claude Code asked the user before removing, so uncommitted changes go too.
-    await run(["git", "cow", "remove", "--warm", "--force", path], {
-      cwd: root,
-      env: cowEnv(cow),
-      echo: true,
-    });
   }
   if (existsSync(path)) {
     const removed = await git(root, ["worktree", "remove", "--force", path], true);
