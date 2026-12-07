@@ -64,7 +64,7 @@ A bare `launchApp` leaves permissions as they are, so a system prompt can cover 
 
 ## Physical iPhones
 
-Connect the unlocked iPhone over USB, accept **Trust This Computer**, and enable **Developer Mode** in **Settings > Privacy & Security**. In Xcode, select a development team for the app under **Signing & Capabilities**. For UI automation setup, see [`agent-device help physical-device`](https://github.com/callstack/agent-device/blob/main/website/docs/docs/installation.md#ios-physical-device-prerequisites).
+Connect the unlocked iPhone over USB, accept **Trust This Computer**, and enable **Developer Mode** in **Settings > Privacy & Security**. In Xcode, select a development team for the app under **Signing & Capabilities**. On the Mac, run `sudo DevToolsSecurity -enable` once; without it `agent-device` can launch and screenshot the app but cannot read the tree or tap. For UI automation setup, see [`agent-device help physical-device`](https://github.com/callstack/agent-device/blob/main/website/docs/docs/installation.md#ios-physical-device-prerequisites).
 
 Run `drive init`, then `drive device ios` to list simulators and paired USB iPhones. Pin the phone with `drive device ios <UDID>`. With no pin and no booted simulator, Drive selects a sole paired USB iPhone. Run `drive build ios`, `drive launch ios`, and the printed `agent-device open` command. UI waits use the same UDID.
 
