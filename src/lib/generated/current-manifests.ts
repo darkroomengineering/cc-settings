@@ -120,6 +120,11 @@ export const CLAUDE_MANIFEST_RECORDS: readonly ClaudeManifestRecord[] = [
     full: { added: ["rules/code-shape.md", "src/lib/swiftlint-default.yml"], removed: [] },
     light: { added: ["src/lib/swiftlint-default.yml"], removed: [] },
   },
+  {
+    version: 67,
+    full: { added: ["src/hooks/agent-priority.ts"], removed: [] },
+    light: { added: ["src/hooks/agent-priority.ts"], removed: [] },
+  },
 ];
 
 export const CODEX_RUNTIME_MANIFEST_RECORDS: readonly RuntimeManifestRecord[] = [
