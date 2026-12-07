@@ -99,9 +99,11 @@ findings in the report. Then:
 2. Delete, along with any test-support or production code only the deleted
    tests used (T9), and run typecheck, lint, and the suite.
 3. List every remaining test in the touched files with the bug it catches
-   (retention bar). Delete any test that has none, and record it as a finding.
-   A T16 to T19 match is deleted even when it is the only test of that output,
-   unless the retention bar names a contract it guards.
+   (retention bar). A test that has none becomes a finding: delete it only
+   once its evidence record is complete (CONFIRMED), else list it as
+   PLAUSIBLE. A T16 to T19 match is deleted even when it is the only test of
+   that output, unless the retention bar names a contract it guards. Run
+   typecheck, lint, and the suite again after these deletions.
 4. Run the suite 5 more times and report before and after: test count, test
    files, test LOC, and runtime median and range. A runtime gap inside the
    ranges is no measurable change; say so.
