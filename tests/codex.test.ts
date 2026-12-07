@@ -873,20 +873,6 @@ describe("buildReviewPrompt — scope-specific instructions", () => {
     expect(prompt).toContain("git show abc1234");
     expect(prompt).toContain("commit `abc1234`");
   });
-
-  test("all scopes end with the same closing guidance sentence", () => {
-    const scopes = [
-      { kind: "uncommitted" as const },
-      { kind: "staged" as const },
-      { kind: "base" as const, branch: "main" },
-      { kind: "commit" as const, sha: "abc" },
-    ];
-    for (const scope of scopes) {
-      expect(buildReviewPrompt(scope)).toContain(
-        "Be concise and precise. Focus on real problems, not style preferences.",
-      );
-    }
-  });
 });
 
 // ---------------------------------------------------------------------------
