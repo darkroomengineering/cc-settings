@@ -7,6 +7,8 @@ description: Native apps on iOS, macOS, Windows, and Android that follow each pl
 
 > Darkroom's design standard for apps that ship on a platform's own UI framework. New native apps start here. The `react-native` and `tauri` profiles are deprecated for new work.
 
+For agent-driven testing, see the [Swift Profile](swift.md) and [Android Profile](android.md).
+
 ## Posture
 
 Every app follows the human interface guidelines of the platform it ships on and is
