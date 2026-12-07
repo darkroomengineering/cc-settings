@@ -2,7 +2,7 @@
 paths:
   - "**/*.tsx"
   - "**/*.jsx"
-  - "components/**/*"
+  - "components/**/*.ts"
 ---
 
 # Motion Physics & Vocabulary

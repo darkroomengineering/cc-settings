@@ -4,8 +4,7 @@ paths:
   - "**/*.jsx"
   - "**/*.css"
   - "**/*.scss"
-  - "app/**/*"
-  - "components/**/*"
+  - "components/**/*.ts"
 ---
 
 # UI Bug-Fix Workflow

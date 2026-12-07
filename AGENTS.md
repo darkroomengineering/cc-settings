@@ -194,7 +194,7 @@ In a repository whose `AGENTS.md` names Nulla, follow Nulla's `README.md` instea
 - No `any`; use `unknown` and narrow it.
 - Prefer `interface` over `type` for objects.
 
-### React
+### Web: React
 
 - With React Compiler, do not use `useMemo`, `useCallback`, or `React.memo`.
 - Use `useRef` for object instantiation to prevent infinite loops.
@@ -207,16 +207,16 @@ In a repository whose `AGENTS.md` names Nulla, follow Nulla's `README.md` instea
 - Use `React.cache()` for server-side deduplication.
 - Native iOS/macOS animation: springs, built-in animatable modifiers, no timer-driven motion; full bar in `rules/swift-animation.md`.
 
-### Accessibility
+### Web: Accessibility
 
 - Images require `alt` text.
 - Icon-only buttons require `aria-label`.
 - Inputs require `<label>` or `aria-label`.
 - Use semantic elements, never `<div onClick>`.
-- Touch targets: minimum 44x44px.
-- Color contrast: minimum 4.5:1.
+- Touch targets: min 44x44px.
+- Color contrast: min 4.5:1.
 
-### UI
+### Web: UI
 
 - Use `h-svh`, not `h-screen`.
 - Never block paste in inputs.

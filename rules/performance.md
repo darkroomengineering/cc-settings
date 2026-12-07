@@ -1,8 +1,10 @@
 ---
 paths:
-  - "**/*.ts"
   - "**/*.tsx"
-  - "**/*.js"
+  - "**/*.jsx"
+  - "**/components/**/*.ts"
+  - "**/hooks/**/*.ts"
+  - "**/webgl/**/*.ts"
 ---
 
 # Performance
@@ -13,7 +15,6 @@ paths:
 
 - **Dynamic import:** plain `import()` inside an event handler for true on-demand. Never static-import heavy libs (`gsap`, analytics, editors) into the initial bundle.
 - **Direct imports:** a path import (`lucide-react/dist/esm/icons/check`).
-- **Waterfalls:** defer an `await` past early exits (`if (!req.query.id) return` before `await getUser(req)`).
 - **Inline JSX literals are fine under React Compiler:** `<Button style={{ color: 'red' }} onClick={() => doThing()} />` does not cause referential-identity re-renders. The "no object or function literals in JSX" advice is pre-Compiler folklore; do not extract them into `useMemo` / `useCallback`.
 
 ## Streaming
