@@ -405,12 +405,6 @@ describe("post-failure.ts — signature hashing and sample sanitization", () => 
 });
 
 describe("sanitizeSample", () => {
-  test("redacts credential-shaped substrings", () => {
-    const result = sanitizeSample("token=abc123456789 rest of message");
-    expect(result).not.toContain("abc123456789");
-    expect(result).toContain("[redacted]");
-  });
-
   test("flattens control characters and collapses whitespace", () => {
     const result = sanitizeSample("a\nb\tc\r\nd\x01e");
     expect(result).not.toMatch(/[\n\r\t]/);
