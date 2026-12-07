@@ -84,16 +84,17 @@ test("the ship skill installs as land from the new manifest versions", () => {
   }
 });
 
-test("the git-cow worktree hook and helper belong only to the new manifest versions", () => {
+test("the worktree hook and built-in cloner are installed together", () => {
+  const hook = "src/hooks/worktree-cow.ts";
+  const helper = "src/lib/cow-worktree.ts";
   for (const profile of ["full", "light"] as const) {
-    for (const path of ["src/hooks/worktree-cow.ts", "src/lib/git-cow.ts"]) {
-      expect(claudeManagedManifestPaths(51, profile, "test")).not.toContain(path);
-      expect(claudeManagedManifestPaths(52, profile, "test")).toContain(path);
-    }
+    expect(claudeManagedManifestPaths(51, profile, "test")).not.toContain(hook);
+    expect(claudeManagedManifestPaths(52, profile, "test")).toContain(hook);
+    expect(claudeManagedManifestPaths(66, profile, "test")).not.toContain(helper);
+    expect(claudeManagedManifestPaths(67, profile, "test")).toContain(helper);
   }
-  expect(runtimePathsForVersion(38, "test")).not.toContain("src/lib/git-cow.ts");
-  expect(runtimePathsForVersion(39, "test")).toContain("src/lib/git-cow.ts");
-  expect(runtimePathsForVersion(39, "test")).not.toContain("src/hooks/worktree-cow.ts");
+  expect(runtimePathsForVersion(52, "test")).not.toContain(hook);
+  expect(runtimePathsForVersion(52, "test")).not.toContain(helper);
 });
 
 test("the releases rule and the manifest generator belong only to the new manifest versions", () => {

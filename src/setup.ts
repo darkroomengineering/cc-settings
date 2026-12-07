@@ -81,7 +81,6 @@ import {
 import { composeSettings } from "./lib/compose-settings.ts";
 import { reportCopilotSync } from "./lib/copilot-instructions.ts";
 import { formatFrontmatterIssues, validateFrontmatters } from "./lib/frontmatter-validate.ts";
-import { askGitCowUpfront } from "./lib/git-cow.ts";
 import { FINGERPRINT_FILENAME } from "./lib/hooks-fingerprint.ts";
 import { prepareClaudeCompensation, printHelp } from "./lib/install-cmds.ts";
 import { cmdDryRun, printStatus, showCredit, showSummary } from "./lib/install-display.ts";
@@ -577,7 +576,6 @@ async function main(): Promise<number> {
   const optionalTools = args.migrateOnly
     ? {}
     : {
-        gitCow: await askGitCowUpfront(args.profile, args.fresh),
         rsrc: await askRsrcUpfront(args.profile, args.fresh),
       };
   const retiredAtStart = args.migrateOnly ? [] : await scanRetiredSkills(skillsDir).catch(() => []);
