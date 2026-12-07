@@ -67,6 +67,7 @@ export async function installSettings(
   // The team settings those overrides were checked against. Composing again
   // could merge a rule the source started shipping after the check.
   checkedTeamSettings?: Record<string, unknown>,
+  baseline: "write" | "preserve" = "write",
 ): Promise<{ overridden: string[]; mcpWritten: McpServers | null }> {
   const userSettingsPath = join(CLAUDE_DIR, "settings.json");
   // Compose team settings from config/ fragments (always the full baseline).
@@ -194,13 +195,15 @@ export async function installSettings(
   }
   // Keep the merged restoration snapshot separate from the team's contribution
   // used by the next merge. A failed ownership write must fail the install.
-  await writeSettingsBaseline(
-    CLAUDE_DIR,
-    version,
-    mergedReadBack as Record<string, unknown>,
-    settingsForMerge,
-    applied,
-  );
+  if (baseline === "write") {
+    await writeSettingsBaseline(
+      CLAUDE_DIR,
+      version,
+      mergedReadBack as Record<string, unknown>,
+      settingsForMerge,
+      applied,
+    );
+  }
   // teamMcp is post-engine-rewrite, so the tldr entry recorded here is the
   // resolved engine's — same value the old tldr-only branch reconstructed.
   return { overridden: mcpOverridden, mcpWritten: teamMcp };

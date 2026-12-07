@@ -736,6 +736,42 @@ describe("install E2E — fresh HOME", () => {
     120_000,
   );
 
+  test.each([
+    ["full", "light"],
+    ["light", "full"],
+  ] as const)(
+    "migrate-only from %s to %s preserves ownership for the next setup",
+    async (installedProfile, settingsProfile) => {
+      const home = await mkdtemp(join(tmpdir(), "cc-e2e-migrate-profile-"));
+      const sentinelPath = join(home, ".claude", ".cc-settings-version");
+      const readOwnership = async () => JSON.parse(await readFile(sentinelPath, "utf8"));
+      try {
+        const install = await runInstall(home, installedProfile === "light" ? ["--light"] : []);
+        expect(install.exitCode, install.stderr).toBe(0);
+        const before = await readOwnership();
+        const migrate = await runInstall(home, [
+          "--migrate-only",
+          ...(settingsProfile === "light" ? ["--light"] : []),
+        ]);
+        expect(migrate.exitCode, migrate.stderr).toBe(0);
+        const after = await readOwnership();
+        const settings = JSON.parse(await readFile(join(home, ".claude", "settings.json"), "utf8"));
+        expect(Boolean(settings.hooks)).toBe(settingsProfile === "full");
+        expect(Boolean(after.mcp_written)).toBe(settingsProfile === "full");
+        const reinstall = await runInstall(home, settingsProfile === "light" ? ["--light"] : []);
+        expect(reinstall.exitCode, reinstall.stderr).toBe(0);
+        expect(after.profile).toBe(installedProfile);
+        expect(after.version).toBe(before.version);
+        expect(after.managed_files_manifest_version).toBe(before.managed_files_manifest_version);
+        expect(Object.keys(after.managed_files).sort()).toEqual(
+          Object.keys(before.managed_files).sort(),
+        );
+      } finally {
+        await rm(home, { recursive: true, force: true });
+      }
+    },
+  );
+
   test("migrate-only rejects a changed generated file before ownership mutation", async () => {
     const home = await mkdtemp(join(tmpdir(), "cc-e2e-migrate-versioned-"));
     const claudeDir = join(home, ".claude");

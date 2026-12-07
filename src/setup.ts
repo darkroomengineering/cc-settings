@@ -36,14 +36,16 @@ import { existsSync } from "node:fs";
 import { readFile, rename, rm } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import {
-  addGeneratedManagedFiles,
   assertClaudeLifecycleOwnershipUnchanged,
   captureClaudeSharedExplicitDrift,
   captureClaudeSharedExplicitState,
   claudeManagedPath,
   ensurePersonalInstructionsFile,
+  type InstallEvent,
+  installStateFromSentinel,
   prepareClaudeInstallOwnership,
   regularFileHash,
+  transitionInstall,
   unownedClaudeUninstallError,
   validateClaudeManagedFiles,
   writeVersionSentinel,
@@ -123,7 +125,6 @@ import {
   buildVersionDelta,
   compareVersion,
   readDestructiveSentinel,
-  readSentinel,
   readSentinelInfo,
   SentinelSchema,
   sentinelOwnership,
@@ -524,15 +525,8 @@ async function main(): Promise<number> {
     }
   }
 
-  // Single sentinel read for the whole run (N10) — version (for the
-  // version-delta summary), autoUpdate (prior enrollment decision), and the
-  // engine id all come from the same on-disk read instead of three
-  // sequential ones. Captured BEFORE we overwrite the sentinel later.
-  // `let`, not `const`: --fresh nulls these after physically deleting
-  // .cc-settings-version below, so the rest of the run takes the exact same
-  // branches it already takes on a genuine first install (see the --fresh
-  // cleanup block inside underInstallLock).
-  let priorDestructiveSentinel = await readDestructiveSentinel(CLAUDE_DIR);
+  const priorDestructiveSentinel = await readDestructiveSentinel(CLAUDE_DIR);
+  const priorInstall = installStateFromSentinel(priorDestructiveSentinel);
   if (priorDestructiveSentinel !== null) {
     await validateClaudeManagedFiles(
       priorDestructiveSentinel.ownership,
@@ -547,7 +541,6 @@ async function main(): Promise<number> {
     args.migrateOnly ? { validateTargetCollisions: false, claimManagedAbsentGenerated: false } : {},
   );
   const sentinel = await readSentinelInfo(CLAUDE_DIR);
-  const sentinelState = await readSentinel(CLAUDE_DIR);
   const enrolledRepoPath = await resolveEnrolledRepoPath(args.sourceDir);
   let prevInstalledVersion = sentinel.version;
   let priorAutoUpdate = sentinel.autoUpdate;
@@ -608,7 +601,6 @@ async function main(): Promise<number> {
   // cc-settings' definition of each managed server this run — stamped into the
   // sentinel so a later install can recognize it as our own prior output.
   let mcpWritten: McpServers | null = null;
-  let managedFiles = sentinelState.managed_files ?? null;
   const installCode = await underInstallLock(target, async () => {
     if (!(await normalInstallVersionGuard(target))) return 1;
     const txn = createCombinedTxn("install");
@@ -656,6 +648,10 @@ async function main(): Promise<number> {
         // ahead of installSettings, which threads this into the merge to prune
         // env keys cc-settings retired between versions.
         let priorSettingsBaseline: SettingsBaseline | null = null;
+        let installEvent: InstallEvent = { type: "settings-only", profile: args.profile };
+        const preserveOwnedFootprint = args.migrateOnly && priorInstall.kind === "owned";
+        const preserveOwnedBaseline =
+          preserveOwnedFootprint && Object.hasOwn(priorInstall.footprint.files, BASELINE_FILENAME);
         // Dispatch to migrate-only or full install path.
         if (args.migrateOnly) {
           priorSettingsBaseline = await readSettingsBaseline(CLAUDE_DIR);
@@ -667,7 +663,7 @@ async function main(): Promise<number> {
           await createDirectories(); // idempotent — ensures ~/.claude/ shape exists for merger
         } else {
           priorSettingsBaseline = await readSettingsBaseline(CLAUDE_DIR);
-          managedFiles = await runFullInstall(
+          const files = await runFullInstall(
             args,
             engine,
             preparedClaudeInstallOwnership.files,
@@ -677,6 +673,15 @@ async function main(): Promise<number> {
             backupId,
             optionalTools,
           );
+          installEvent = {
+            type: "replace",
+            footprint: {
+              profile: args.profile,
+              version: VERSION,
+              manifestVersion: CURRENT_CLAUDE_MANAGED_FILES_MANIFEST_VERSION,
+              files,
+            },
+          };
         }
 
         // --fresh: reinstall as if from scratch. Placed AFTER the migrate-only
@@ -701,7 +706,7 @@ async function main(): Promise<number> {
             progressArrow("Fresh: removed the prior-install sentinel (.cc-settings-version)");
           }
           const baselinePath = join(CLAUDE_DIR, BASELINE_FILENAME);
-          if (existsSync(baselinePath)) {
+          if (!preserveOwnedBaseline && existsSync(baselinePath)) {
             await rm(baselinePath, { force: true });
             progressArrow(`Fresh: removed the prior settings baseline (${BASELINE_FILENAME})`);
           }
@@ -730,16 +735,6 @@ async function main(): Promise<number> {
             progressArrow(`Fresh: moved aside ${localPath} → ${movedTo}`);
           }
 
-          // Everything above physically deleted the ONE file all four of
-          // these were read from (.cc-settings-version) — null them so the
-          // rest of this run takes the same branches it already takes on a
-          // genuine first install, instead of consulting now-deleted prior
-          // state. managedFiles is deliberately left alone: by this point it
-          // holds the freshly-copied content-hash map runFullInstall just
-          // produced (or, on the migrate-only path, the untouched pre-existing
-          // map), not stale prior-install state — nulling it here would drop
-          // real data the sentinel write below still needs.
-          priorDestructiveSentinel = null;
           priorMcpWritten = null;
           priorAutoUpdate = null;
           prevInstalledVersion = null;
@@ -758,6 +753,7 @@ async function main(): Promise<number> {
             priorSettingsBaseline,
             personalOverrides,
             checkedTeamSettings,
+            preserveOwnedFootprint && !preserveOwnedBaseline ? "preserve" : "write",
           ));
         } catch (err) {
           // JsonParseError is the one we want to surface loudly — see lib/json-io.ts.
@@ -796,41 +792,27 @@ async function main(): Promise<number> {
           autoUpdateAnswer,
         );
         await txn.schedulerPhase.after();
-        if (args.profile === "light" && priorDestructiveSentinel?.profile === "full") {
-          const baselinePath = claudeManagedPath(".cc-settings-baseline.json");
-          const baselineHash =
-            priorDestructiveSentinel.managed_files?.[".cc-settings-baseline.json"];
+        if (
+          !args.migrateOnly &&
+          !args.fresh &&
+          args.profile === "light" &&
+          priorDestructiveSentinel?.profile === "full"
+        ) {
+          const baselinePath = claudeManagedPath(BASELINE_FILENAME);
+          const baselineHash = priorDestructiveSentinel.managed_files?.[BASELINE_FILENAME];
           if (baselineHash && (await regularFileHash(baselinePath)) === baselineHash) {
             await rm(baselinePath, { force: true });
           }
         }
-        if (!args.migrateOnly || managedFiles) {
-          const refreshedGenerated = await addGeneratedManagedFiles(managedFiles, args.profile);
-          managedFiles = args.migrateOnly
-            ? Object.fromEntries(
-                Object.entries(refreshedGenerated).filter(([path]) => path in (managedFiles ?? {})),
-              )
-            : refreshedGenerated;
-        }
+        const installed = await transitionInstall(priorInstall, installEvent);
         await writeVersionSentinel(
           enrolledRepoPath,
-          VERSION,
+          installed,
           args.profile,
           engine,
           autoUpdateEnrolled,
           engineExplicit,
           mcpWritten,
-          managedFiles,
-          args.migrateOnly
-            ? (priorDestructiveSentinel?.managed_files_manifest_version ?? null)
-            : CURRENT_CLAUDE_MANAGED_FILES_MANIFEST_VERSION,
-          args.migrateOnly ? (priorDestructiveSentinel?.version ?? null) : VERSION,
-          args.migrateOnly &&
-            !managedFiles &&
-            (!priorDestructiveSentinel ||
-              priorDestructiveSentinel.managed_files_state === "managed-absent")
-            ? "managed-absent"
-            : undefined,
         );
         return 0;
       },
