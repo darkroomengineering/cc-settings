@@ -51,6 +51,17 @@ export const SkillRequirement = SkillRequirementShapeGuard.pipe(
 // Tools list reuses the same permission-rule strings as settings.json.permissions.
 // We keep it as a string array here; the actual allow/deny check happens when
 // Claude Code evaluates the skill.
+// Claude Code accepts yes/no/on/off/1/0 in any case for boolean frontmatter
+// fields, so a strict z.boolean() would reject skills that work.
+const FrontmatterBoolean = z.preprocess((value) => {
+  if (value === 1 || value === 0) return value === 1;
+  if (typeof value !== "string") return value;
+  const word = value.toLowerCase();
+  if (["true", "yes", "on", "1"].includes(word)) return true;
+  if (["false", "no", "off", "0"].includes(word)) return false;
+  return value;
+}, z.boolean());
+
 export const SkillFrontmatter = z.looseObject({
   name: z
     .string()
@@ -58,6 +69,7 @@ export const SkillFrontmatter = z.looseObject({
     .regex(KEBAB_CASE_RE, "name must be kebab-case (a-z, 0-9, single hyphens)"),
   description: z.string().min(1),
   context: SkillContext.optional(),
+  background: FrontmatterBoolean.optional(),
   agent: z.string().optional(), // delegates to an agent type by name
   "allowed-tools": z.array(z.string()).optional(),
   requires: z.array(SkillRequirement).optional(),

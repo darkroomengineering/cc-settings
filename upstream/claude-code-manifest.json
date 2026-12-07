@@ -1,6 +1,6 @@
 {
-  "lastScan": "2026-12-03T00:00:00.000Z",
-  "claudeCodeVersion": "2.1.335",
+  "lastScan": "2026-12-07T00:00:00.000Z",
+  "claudeCodeVersion": "2.1.337",
   "knownSettingsKeys": [
     "$schema",
     "additionalMarketplaces",
@@ -8,6 +8,7 @@
     "agent",
     "allowAllClaudeAiMcps",
     "allowClaudeInChromeWithManagedMcp",
+    "allowedAdminConsoleOrgUUIDs",
     "allowedChannelPlugins",
     "allowedHttpHookUrls",
     "allowedMarketplaces",
@@ -55,6 +56,7 @@
     "disabledMcpjsonServers",
     "disableRemoteControl",
     "disableSkillShellExecution",
+    "disableWindowsBashCommandSplit",
     "editorMode",
     "effortLevel",
     "emojiCompletionEnabled",
@@ -197,6 +199,7 @@
     "ANTHROPIC_DEFAULT_MODEL",
     "ANTHROPIC_WORKSPACE_ID",
     "API_FORCE_IDLE_TIMEOUT",
+    "BASH_DEFAULT_BACKGROUND_TIMEOUT_MS",
     "CLAUDE_AX_PREPARK_MS",
     "CLAUDE_AX_SCREEN_READER",
     "CLAUDE_CLIENT_PRESENCE_FILE",
@@ -212,6 +215,8 @@
     "CLAUDE_CODE_DISABLE_MOUSE",
     "CLAUDE_CODE_DISABLE_MOUSE_CLICKS",
     "CLAUDE_CODE_DISABLE_NONSTREAMING_FALLBACK",
+    "CLAUDE_CODE_DISABLE_TERMINAL_TITLE",
+    "CLAUDE_CODE_DISABLE_UNCHECKED_ACTIONS_ERROR",
     "CLAUDE_CODE_DISABLE_ULTRAREVIEW_TRUST_CHECK",
     "CLAUDE_CODE_DISABLE_UNKNOWN_MODEL_WINDOW_ENFORCEMENT",
     "CLAUDE_CODE_DISABLE_WEB_FETCH",
@@ -258,6 +263,7 @@
     "CLAUDE_CODE_RETRY_WATCHDOG",
     "CLAUDE_CODE_RETRY_WATCHDOG_MAX_WAIT_MS",
     "CLAUDE_CODE_RETRY_WATCHDOG_MAX_USAGE_LIMIT_WAIT_MS",
+    "CLAUDE_CODE_RETRY_WATCHDOG_MAX_SUBAGENT_MODEL_LIMIT_WAIT_MS",
     "CLAUDE_CODE_RETRY_WATCHDOG_USAGE_LIMIT_RECHECK_MS",
     "CLAUDE_CODE_SKIP_FAST_MODE_ORG_CHECK",
     "CLAUDE_CODE_GATEWAY_HINT_HEADERS",
@@ -282,6 +288,7 @@
     "CLAUDE_CODE_USE_POWERSHELL_TOOL",
     "CLAUDE_CODE_WEBFETCH_CACHE_TTL_MS",
     "CLAUDE_CODE_WEBFETCH_DEADLINE_MS",
+    "CLAUDE_CODE_WEBFETCH_SILENCE_MS",
     "CLAUDE_CODE_WORKFLOW_PREFIX_STAGGER_MS",
     "CLAUDE_CODE_WORKFLOW_MAX_CONCURRENT_AGENTS",
     "CLAUDE_EFFORT",
@@ -438,6 +445,7 @@
     "v2.1.330 sync (2026-11-23). Tracked CLAUDE_CODE_FULL_SIGN_IN_LINK (documented, not set). Docs only: skill `model` scope (an inline skill's subagents, forks, compaction and /recap stay on the session model; context: fork skills excepted), prompt-hook model aliases, CLAUDE_CODE_SIMPLE_SYSTEM_PROMPT covering unrecognized sonnet/haiku names, deniedMcpServers name entries hiding only the named connector. No dedupe: native rm approval asks where the destructive-command hook blocks. Skipped: easel chart mod, 30-day /loop, self-hosted runner flags and metrics, Enterprise Admin Console sign-in, restored max_tokens retry, VSCode, Code Mode and bug fixes.",
     "v2.1.331\u20132.1.332 sync (2026-11-25). Adopted the PreSkillShellCommand hook event in the schema and docs, not wired (a settings file naming it opens a startup dialog on 2.1.331 and older). Tracked CLAUDE_CODE_DISABLE_RESPONSE_COMPRESSION (documented, not set). Docs only: PermissionDenied retry: true semantics, MCP server skills shown as server:skill. No dedupe. Skipped: plugin optionalDependencies (no plugin dependencies), managed extraKnownMarketplaces auto-update default (ours is user-level and SHA-pinned), computer-use reserved skill name (no conflict), OTel changes, gateway, Bedrock, Foundry, Vertex, self-hosted runner, VSCode, Code Mode and bug fixes.",
     "v2.1.333 sync (2026-12-01). Tracked CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS (documented, not set). Docs only: CLAUDE_CODE_STOP_HOOK_BLOCK_CAP also caps asyncRewake wakes; native /code-review follows a repo root REVIEW.md. Checked --allowedTools/--tools single-value launch rule against claude-bridge.ts and eval-triggers.ts (already one value). Skipped: mod API additions (vendored types still at 2.1.277, regenerate with /plugin-types), Windows/PowerShell, gateway, self-hosted runner, Desktop, built-in plugin moves, bug fixes with no local workaround.",
-    "v2.1.335 sync (2026-12-03). Adopted the Interrupt hook event in the schema (not wired). Skipped: claude mcp add --web, /claude-api audits, mod API additions (vendored types still at 2.1.277), gateway, self-hosted runner, web, Claude Tag, Code Review settings, IDE, computer use, Windows and Bitbucket changes, auto-compact window near 400K on 1M models (the 200K working ceiling in CLAUDE-FULL.md is guidance, not a setting), folder-level REVIEW.md for /code-review, and bug fixes with no local workaround."
+    "v2.1.335 sync (2026-12-03). Adopted the Interrupt hook event in the schema (not wired). Skipped: claude mcp add --web, /claude-api audits, mod API additions (vendored types still at 2.1.277), gateway, self-hosted runner, web, Claude Tag, Code Review settings, IDE, computer use, Windows and Bitbucket changes, auto-compact window near 400K on 1M models (the 200K working ceiling in CLAUDE-FULL.md is guidance, not a setting), folder-level REVIEW.md for /code-review, and bug fixes with no local workaround.",
+    "v2.1.336 and v2.1.337 sync (2026-12-07). Adopted: allowedAdminConsoleOrgUUIDs, disableWindowsBashCommandSplit, skill background, five tracked environment variables, and the native status-line input-token count. Docs only: MCP tool-hook built_in, Enterprise Admin Console settings, Artifacts policy, plugin installs, auto-mode behavior, and VS Code traffic controls. Skipped: native runtime and UI fixes. Bundled hook types await a repository generator."
   ]
 }

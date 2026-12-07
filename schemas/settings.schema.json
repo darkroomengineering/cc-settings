@@ -1529,6 +1529,9 @@
         "powershell"
       ]
     },
+    "disableWindowsBashCommandSplit": {
+      "type": "boolean"
+    },
     "enableAllProjectMcpServers": {
       "type": "boolean"
     },
@@ -1792,6 +1795,19 @@
     },
     "wslInheritsWindowsSettings": {
       "type": "boolean"
+    },
+    "allowedAdminConsoleOrgUUIDs": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      ]
     },
     "apiKeyHelper": {
       "type": "string"

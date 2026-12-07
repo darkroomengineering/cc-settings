@@ -13,7 +13,7 @@ import type { Profile } from "./light-profile.ts";
 import { CLAUDE_DIR, isWindows } from "./platform.ts";
 import { isInteractive, promptYn } from "./prompts.ts";
 
-export const GIT_COW_VERSION = "0.6.0";
+export const GIT_COW_VERSION = "0.7.1";
 export const GIT_COW_INSTALL = [
   "cargo",
   "install",
@@ -89,8 +89,7 @@ export function findUsableGitCow(path?: string, home: string = homedir()): strin
   return version && versionAtLeast(version, GIT_COW_MIN_VERSION) ? bin : null;
 }
 
-/** True when setup should wire the worktree hooks: a usable git-cow is installed
- *  and the platform can clone (git-cow has no Windows clone path). */
+/** Setup wires the hooks on macOS and Linux when a usable git-cow is installed. */
 export function gitCowUsable(path?: string, home?: string): boolean {
   return !isWindows() && findUsableGitCow(path, home) !== null;
 }
@@ -124,7 +123,7 @@ export async function installGitCow(
 ): Promise<void> {
   if (!offerApplies(profile) || process.env.CC_GIT_COW === "0") return;
   if (isWindows()) {
-    info("git-cow can't clone on Windows, so agent worktrees stay native.");
+    info("cc-settings uses native agent worktrees on Windows.");
     return;
   }
   if (findUsableGitCow() !== null) return;

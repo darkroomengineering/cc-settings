@@ -36,7 +36,7 @@ cc-settings publishes its own extended schemas at `raw.githubusercontent.com/dar
 
 ### `env`
 
-The full install writes these values from `config/*.json` into the user settings `env` block. The light install (`setup.sh --light`) sets none of them.
+The table shows values the full install writes from `config/*.json` into the user settings `env` block, plus optional Claude Code overrides that setup leaves unset. The light install (`setup.sh --light`) sets none of them.
 
 | Variable | Value in config | What it does |
 |----------|-----------------|--------------|
@@ -103,6 +103,8 @@ Added in v2.1.224. One of your Claude Code sessions can send a plain-text messag
 
 Available on macOS and Linux (including WSL 2), not native Windows, and not on Bedrock, Claude Platform on AWS, Google Cloud's Agent Platform, or Microsoft Foundry. It also depends on feature-flag evaluation, so `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`, `DISABLE_TELEMETRY`, `DO_NOT_TRACK`, or `DISABLE_GROWTHBOOK` can each turn it off as a side effect.
 
+In VS Code, `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` also disables voice dictation and can cause cloud sessions to be refused after a chat starts. Open cloud sessions directly at [Claude Code on the web](https://claude.ai/code).
+
 Since v2.1.236, `SendMessage` also takes `notify_when_idle` for same-machine peers: the receiving session sends back one notice when it next goes idle or exits — opt-in, one-shot, and a replacement for polling `ListAgents` or sending "are you done?" messages. Sent without a message body it's a pure subscription that costs the other session nothing.
 
 Since v2.1.271 a message the receiving session holds for approval under its permission-mode policy leaves a trace: headless senders get a delivery notice, and the `SendMessage` result no longer implies the message was read.
@@ -168,7 +170,11 @@ Custom status bar displayed in the Claude Code terminal.
 
 The `statusline.ts` script displays model name, git branch, context usage percentage, and running subagent counts by model (for example `2 fable · 1 sonnet`).
 
-It also shows a count of what needs you, for example `2 agents · 1 PR · 1 question`, with zero parts left out and the whole segment hidden when all are zero. Agents are the other live Claude Code sessions on this machine (`~/.claude/sessions`). PRs are your open PRs in the current repo (a detached HEAD counts), read from a 60-second cache with one file per directory under `~/.claude/tmp/needs-me-prs/`: when the entry is stale, the one statusline that wins an exclusive claim file starts `needs-me.ts --refresh-prs` in the background, and every render shows the old count, so none waits on `gh`. The count reads `100+` when a full page of 100 PRs comes back. A question is an unanswered AskUserQuestion, or a turn that ended in a prose question, in this session's transcript. `bun run needs-me` prints the full list behind the counts.
+The context bar and percentage use Claude Code's `used_percentage`, which measures usage against the auto-compact window. When the payload supplies both `total_input_tokens` and `context_window_size`, the status line also shows the last response's input tokens, including cached tokens, over the full model window. With either count missing, the bar and percentage still display on their own.
+
+On sign-in to an Enterprise Admin Console organization, Claude Code can load the organization's hooks and status line. It keeps the computer's managed allow rules and default permission mode. The computer's managed status line and MCP server list apply unless the console supplies its own.
+
+The script also shows a count of what needs you, for example `2 agents · 1 PR · 1 question`, with zero parts left out and the whole segment hidden when all are zero. Agents are the other live Claude Code sessions on this machine (`~/.claude/sessions`). PRs are your open PRs in the current repo (a detached HEAD counts), read from a 60-second cache with one file per directory under `~/.claude/tmp/needs-me-prs/`: when the entry is stale, the one statusline that wins an exclusive claim file starts `needs-me.ts --refresh-prs` in the background, and every render shows the old count, so none waits on `gh`. The count reads `100+` when a full page of 100 PRs comes back. A question is an unanswered AskUserQuestion, or a turn that ended in a prose question, in this session's transcript. `bun run needs-me` prints the full list behind the counts.
 
 ♻NN% is the session's prompt-cache hit ratio from the `prompt_cache` payload (v2.1.251+): green ≥80%, yellow ≥50%, red below; `cold` means the cached prefix has expired. Hidden until three requests have been recorded. When cold, the chip appends the diagnosed cause of the last miss from `prompt_cache.last_miss_cause` (v2.1.260), e.g. `♻42% cold ttl_expired_1h`; causes are `system_prompt_changed`, `tools_changed`, `model_changed`, `messages_rewritten`, `ttl_expired_5m`, `ttl_expired_1h`, `likely_server_side`, `unknown`.
 ### `plansDirectory`
@@ -521,9 +527,13 @@ Since v2.1.259 these lists govern only servers **users add**: user, project, and
 }
 ```
 
+Claude Code's built-in Artifacts server is exempt from `allowedMcpServers`. Use `deniedMcpServers` or the organization's Artifacts setting to block it.
+
 ### `managedMcpServers`
 
 Managed setting (v2.1.259) that delivers HTTP/SSE MCP servers from the organization. The value is an object keyed by server name in the `.mcp.json` `mcpServers` shape, using `type` (not Claude Desktop's `transport`, and not its array form). It is honored only from managed settings and ignored from every other scope. Servers listed here are not filtered by `allowedMcpServers` / `deniedMcpServers`.
+
+Claude Code uses the Enterprise Admin Console's MCP server list when the console supplies one. Managed MCP servers, managed hooks, and credential helpers run without the `ANTHROPIC_BASE_URL` value supplied by the console.
 
 ```json
 {
@@ -678,6 +688,7 @@ Class column: **G** = General, **E** = Enterprise/Managed, **A** = Auth/Provider
 | `allowManagedHooksOnly` | boolean | E | Block user-defined hooks; only managed hooks run |
 | `allowManagedMcpServersOnly` | boolean | E | Block user-defined MCP servers |
 | `allowManagedPermissionRulesOnly` | boolean | E | Block user-defined permission rules |
+| `allowedAdminConsoleOrgUUIDs` | string \| string[] | E | Managed settings only (MDM policy or a managed settings file). Claude Code refuses a sign-in to any Enterprise Admin Console organization not listed, and applies settings only from the listed ones. API keys and tokens still work, and claude.ai and Claude Console logins are not limited. Do not combine it with `forceLoginOrgUUID` in one source (v2.1.336). |
 | `allowedChannelPlugins` | string[] | E | Allowlist of plugin identifiers channel admins can push (v2.1.107) |
 | `allowedHttpHookUrls` | string[] | E | Allowlist of HTTP endpoints hooks may call |
 | `allowedMarketplaces` | string[] | E | Friendlier alias for `strictKnownMarketplaces` (v2.1.232) |
@@ -721,6 +732,7 @@ Class column: **G** = General, **E** = Enterprise/Managed, **A** = Auth/Provider
 | `disableDeepLinkRegistration` | boolean | G | Disable deep-link URL handler registration on first launch (v2.1.103) |
 | `disableRemoteControl` | boolean | E | Prevent remote-control / programmatic session takeover |
 | `disableSkillShellExecution` | boolean | G | Block Skill tool inline shell execution (v2.1.98) |
+| `disableWindowsBashCommandSplit` | boolean | E | Managed settings only. On Windows, set `true` if endpoint tooling matches text in process command lines: Claude Code then passes the Bash command as a single argument instead of splitting it (v2.1.319). |
 | `disabledMcpjsonServers` | string[] | G | Blocklist for project .mcp.json server names |
 | `editorMode` | `"normal"` \| `"vim"` | U | Input editor keybindings |
 | `effortLevel` | `"low"` \| `"medium"` \| `"high"` \| `"xhigh"` \| `"max"` | G | Persist effort level across sessions (counterpart of `CLAUDE_CODE_EFFORT_LEVEL`; `max` is a superset beyond the key's docs) |
@@ -899,6 +911,8 @@ As of v2.1.178, rules can also match a tool's input parameters with `Tool(param:
 - **MCP and plugin config (ask):** editing or writing `.mcp.json`, `.claude-plugin/plugin.json` or `.claude-plugin/marketplace.json` in any project prompts, as do shell `cp`, `mv` and `ln` onto `.mcp.json` or into a `.claude-plugin` directory (a symlink swap, or creating the file when it is missing) and `claude mcp add`, `add-json`, `add-from-claude-desktop`, `remove`, `claude plugin install` and `claude plugin marketplace add`. These files and commands load code into every session. The `config-guard` hook asks for the shell writes a rule cannot match: a redirect (`> .mcp.json`), `tee`, and `sed -i` or `perl -i`. `~/.claude.json` is left out of `ask`: Claude Code rewrites it constantly, and the deny on `Edit(~/.claude.json)` and shell `cp`/`mv` into it already covers agent writes.
 - **Privilege / dangerous:** `sudo`, `chmod 777`, `gh repo delete`, `gh secret`. `gh api` DELETE and `gh release delete` are allowed; the safety-net hook blocks a DELETE on a repository's root endpoint.
 - **Remote code execution:** `node -e|-p|--eval|--print`, `awk … system(`, `find * -exec`.
+
+In the terminal, `/plugin install <git address>` accepts `git@`, `https://`, and `owner/repo` addresses. If your organization blocks a plugin, `/plugin install`, `claude plugin install --config`, and `claude plugin configure` reject options for it. In VS Code, installation prompts only for required options without defaults, and saving them needs no restart.
 
 #### Complete current rule list
 
@@ -1161,11 +1175,13 @@ Bash(curl *--output ~/.bash_profile*)
 
 Top-level key (not under `permissions`) that tells the auto-mode classifier what counts as routine. The classifier reads it only from user settings (`~/.claude/settings.json`), managed settings, and `--settings`; a project's `.claude/settings.json` is ignored. cc-settings ships team entries in `config/10-core.json`. Setup merges each array as a union, so entries the user adds to `~/.claude/settings.json` (a home server, personal repos) survive a rerun. `claude auto-mode config` prints the effective rules; see the [auto mode config docs](https://code.claude.com/docs/en/auto-mode-config).
 
-A matching `permissions.allow`, `ask`, or `deny` rule resolves before the classifier runs. An `ask` rule always prompts, even in auto mode, and Remote Control forwards that prompt to the phone. A classifier block has no prompt fallback.
+A matching `permissions.allow`, `ask`, or `deny` rule resolves before the classifier runs. An `ask` rule always prompts, even in auto mode, and Remote Control forwards that prompt to the phone. Claude Code 2.1.336 broadens the set of Bash and PowerShell commands the classifier reviews. If the classifier is unavailable in VS Code, the Claude Desktop Code tab, or a background agent, Claude asks for approval for most actions. An explicit classifier block has no prompt fallback.
+
+When auto mode cannot check an action in `claude -p` or an Agent SDK run, the run ends with `is_error: true` and exit code 1. Set `CLAUDE_CODE_DISABLE_UNCHECKED_ACTIONS_ERROR=1` to opt out.
 
 Two v2.1.271 behavior changes in auto mode need no config: a skill's or slash command's inline `!` shell commands now follow default-mode permission rules instead of the classifier, and a command no rule decides runs as a reviewed tool call; and a subagent hands its result back through a dedicated call the classifier reviews, instead of its last message being reviewed after the fact. Monitor watches also always carry a deadline now (30 minutes at most, 10 in `-p` runs) and ask Claude to re-arm; the no-timeout `persistent` option is gone.
 
-In unattended sessions (`-p`, the Agent SDK, CI and cloud), background Bash and PowerShell commands stop at their time limit: the `timeout` given with `run_in_background`, 30 minutes by default (10 minutes in `claude -p` runs) and 2 hours at most. Claude is notified when one is stopped. Pass a longer `timeout` for a background job that legitimately runs past the default, such as a full test suite on a slow runner. Since v2.1.288, terminal, desktop app and VS Code sessions have no limit.
+In unattended sessions (`-p`, the Agent SDK, CI and cloud), background Bash and PowerShell commands stop at their time limit. The default is 30 minutes (10 minutes in `claude -p` runs), with a maximum of 2 hours. Claude receives a notification when a command stops. Pass an explicit `timeout` with `run_in_background` for a job that needs more time. Set `BASH_DEFAULT_BACKGROUND_TIMEOUT_MS` to override the default for background Bash commands in Agent SDK and cloud sessions. Foreground timeouts and explicit per-command timeouts keep their own behavior. Terminal, desktop app and VS Code sessions have no background time limit.
 
 ```json
 {

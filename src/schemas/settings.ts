@@ -362,6 +362,7 @@ export const Settings = z.looseObject({
   autoUpdatesChannel: z.enum(["stable", "latest"]).optional(), // which release channel to track for updates
   claudeMdExcludes: z.array(z.string()).optional(), // glob patterns for CLAUDE.md files to exclude
   defaultShell: z.enum(["bash", "powershell"]).optional(), // shell used by the Bash tool
+  disableWindowsBashCommandSplit: z.boolean().optional(),
   enableAllProjectMcpServers: z.boolean().optional(), // auto-enable every server listed in .mcp.json
   // 2.1.275 — skills and plugins enabled on the signed-in claude.ai account
   // sync into terminal sessions; `false` opts a machine out of either.
@@ -434,6 +435,7 @@ export const Settings = z.looseObject({
   wslInheritsWindowsSettings: z.boolean().optional(), // WSL sessions inherit the Windows-side managed settings
 
   // --- AUTH/PROVIDER ---
+  allowedAdminConsoleOrgUUIDs: z.union([z.string(), z.array(z.string())]).optional(),
   apiKeyHelper: z.string().optional(), // shell command that emits an Anthropic API key
   awsAuthRefresh: z.string().optional(), // shell command called to refresh AWS credentials
   awsCredentialExport: z.string().optional(), // shell command that exports AWS credential env vars

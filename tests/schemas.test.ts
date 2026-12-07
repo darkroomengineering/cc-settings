@@ -202,3 +202,27 @@ describe("SkillFrontmatter schema vs every SKILL.md in skills/", () => {
     expect(checked).toBeGreaterThan(0);
   });
 });
+
+describe("SkillFrontmatter background field", () => {
+  const base = { name: "demo", description: "demo skill" };
+  test.each([
+    ["no", false],
+    ["NO", false],
+    ["off", false],
+    [0, false],
+    ["0", false],
+    [false, false],
+    ["yes", true],
+    ["On", true],
+    [1, true],
+    [true, true],
+  ] as const)("accepts %p as %p", (value, expected) => {
+    const result = SkillFrontmatter.safeParse({ ...base, background: value });
+    expect(result.success).toBe(true);
+    expect(result.success && result.data.background).toBe(expected);
+  });
+
+  test("rejects a word Claude Code does not accept", () => {
+    expect(SkillFrontmatter.safeParse({ ...base, background: "maybe" }).success).toBe(false);
+  });
+});

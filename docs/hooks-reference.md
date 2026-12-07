@@ -2,6 +2,10 @@
 
 cc-settings installs command hooks from [`config/40-hooks.json`](../config/40-hooks.json). Claude Code runs these TypeScript scripts through Bun. See the [Claude Code hook reference](https://code.claude.com/docs/en/hooks) for the event catalog, input fields, and supported action types.
 
+Claude Code can also load hooks from an Enterprise Admin Console organization after sign-in. Managed hooks run without the `ANTHROPIC_BASE_URL` value supplied by the console. See [managed settings behavior](./settings-reference.md#statusline).
+
+On tool-hook inputs for MCP tools, `mcp_server.built_in` is an optional literal `true` that identifies Claude Desktop's own MCP servers. Some of these servers run commands or control the computer.
+
 ## Function hooks (early access)
 
 Function hooks run in process and require `CLAUDE_CODE_ENABLE_FUNCTION_HOOKS=1`. cc-settings sets it in `config/10-core.json`.
@@ -193,7 +197,7 @@ Claude Code runs the agent's `Stop` hook as `SubagentStop` before stopping its M
 | Event | Handler matcher | Handler source | Purpose |
 |---|---|---|---|
 | `PostToolUse` | `Agent\|Task\|EnterWorktree` | `src/hooks/session-worktrees.ts` | Tracks worktrees created by the session for cleanup. |
-| `PostToolUse` | `Write\|Edit` | `src/scripts/post-edit.ts` | Formats edited files with Biome. |
+| `PostToolUse` | `Write\|Edit` | `src/scripts/post-edit.ts` | Formats edited files with Biome and reports SwiftLint violations in edited Swift files. |
 | `PostToolUse` | `Bash\|Agent` | `src/hooks/tool-cadence.ts` | Reminds the agent to review queued subagent results. |
 | `PostToolUse` | `Write\|Edit` | `src/hooks/promote-memory.ts` | Suggests sharing team-relevant project or feedback memory. |
 | `PostToolUse` | `Agent` | `src/hooks/escalate-acted.ts` | Records when an agent acts on a model-escalation suggestion. |
@@ -273,6 +277,8 @@ Cleanup considers worktrees the session creates through `EnterWorktree` or Agent
 <!-- END AUTOGEN:hooks WorktreeCreate WorktreeRemove -->
 
 Setup enables the two worktree entries when a supported git-cow is installed on macOS or Linux. git-cow has no version flag, so setup uses Cargo's install record to verify the version.
+
+On Windows, cc-settings uses native worktrees. Upstream git-cow supports ReFS block cloning. Enabling these hooks on Windows requires coverage for supported filesystems, the shell, and the worktree lifecycle.
 
 A `WorktreeCreate` command replaces native creation. The hook honors `worktree.baseRef`, falls back to `git worktree add` when git-cow fails, and reserves stdout for the final path. It refuses symlinked worktree parents and copies `.worktreeinclude` files only within the worktree. Removal operates on registered, unlocked worktrees in the managed directory and protects the spare checkout. Claude Code does not fire `WorktreeRemove` when an isolated subagent finishes, so session cleanup uses the recorded worktree paths.
 

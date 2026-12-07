@@ -1,0 +1,22 @@
+only_rules:
+  - file_length
+  - type_body_length
+  - function_body_length
+  - cyclomatic_complexity
+  - force_unwrapping
+  - force_cast
+  - force_try
+  - implicitly_unwrapped_optional
+file_length:
+  warning: 500
+  error: 800
+  ignore_comment_only_lines: true
+type_body_length:
+  warning: 300
+  error: 500
+function_body_length:
+  warning: 60
+  error: 100
+cyclomatic_complexity:
+  warning: 10
+  error: 20

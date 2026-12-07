@@ -815,6 +815,8 @@ describe("install E2E — uninstall ownership", () => {
             "src/lib/rsrc.ts",
             "src/lib/hooks-block.ts",
             "src/schemas/knowledge-index.ts",
+            "rules/code-shape.md",
+            "src/lib/swiftlint-default.yml",
           ].sort(),
         );
         for (const path of newlyManaged) delete sentinel.managed_files[path];
