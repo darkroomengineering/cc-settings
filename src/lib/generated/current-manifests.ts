@@ -122,6 +122,11 @@ export const CLAUDE_MANIFEST_RECORDS: readonly ClaudeManifestRecord[] = [
   },
   {
     version: 67,
+    full: { added: ["src/lib/cow-worktree.ts"], removed: ["src/lib/git-cow.ts"] },
+    light: { added: ["src/lib/cow-worktree.ts"], removed: ["src/lib/git-cow.ts"] },
+  },
+  {
+    version: 68,
     full: { added: ["src/hooks/agent-priority.ts"], removed: [] },
     light: { added: ["src/hooks/agent-priority.ts"], removed: [] },
   },
@@ -178,4 +183,5 @@ export const CODEX_RUNTIME_MANIFEST_RECORDS: readonly RuntimeManifestRecord[] = 
   },
   { version: 50, added: ["profiles/android.md", "profiles/swift.md"], removed: [] },
   { version: 51, added: ["src/lib/swiftlint-default.yml"], removed: [] },
+  { version: 52, added: [], removed: ["src/lib/git-cow.ts"] },
 ];

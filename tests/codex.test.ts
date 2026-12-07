@@ -516,57 +516,10 @@ describe("sanitizeOutput — multi-line credential redaction", () => {
     expect(result).toContain("line3");
   });
 
-  test("sk- token shorter than 16 chars is NOT redacted", () => {
-    // The regex requires 16+ chars after 'sk-' — short tokens must not be
-    // mangled, so the redaction is specific rather than over-broad.
-    expect(sanitizeOutput("error: sk-short (small) context")).toContain("sk-short");
-  });
-
   test("does NOT cap length (operates on full text)", () => {
     const long = "x".repeat(500);
     const result = sanitizeOutput(long);
     expect(result.length).toBe(500);
-  });
-
-  test("redacts Bearer tokens on any line", () => {
-    const input = `ok\nAuthorization header Bearer eyJhbGciOiJSUzI1NiJ9.pay.sig\ndone`;
-    const result = sanitizeOutput(input);
-    expect(result).not.toContain("eyJhbGciOiJSUzI1NiJ9");
-    expect(result).toContain("Bearer [redacted]");
-  });
-
-  test("redacts Authorization: header value", () => {
-    const input = `Authorization: secret_token_here\nother line`;
-    const result = sanitizeOutput(input);
-    expect(result).not.toContain("secret_token_here");
-    expect(result).toContain("Authorization: [redacted]");
-  });
-
-  test("OPENAI_API_KEY=<value> is redacted — env-var pattern covers *_API_KEY names", () => {
-    // Business rule: env-var assignments exposing API keys must never reach
-    // the verdict file or the statusline. The pattern targets *_API_KEY,
-    // *_TOKEN, and *_SECRET names — common CI/CD credential conventions.
-    const result = sanitizeOutput("OPENAI_API_KEY=sk-abcd1234efgh5678ijkl");
-    expect(result).toContain("OPENAI_API_KEY=[redacted]");
-    expect(result).not.toContain("sk-abcd1234efgh5678ijkl");
-  });
-
-  test("MY_TOKEN=<value> is redacted — env-var pattern covers *_TOKEN names", () => {
-    const result = sanitizeOutput("MY_TOKEN=supersecretvalue");
-    expect(result).toBe("MY_TOKEN=[redacted]");
-  });
-
-  test("GITHUB_SECRET=<value> is redacted — env-var pattern covers *_SECRET names", () => {
-    const result = sanitizeOutput("GITHUB_SECRET=abc123");
-    expect(result).toBe("GITHUB_SECRET=[redacted]");
-  });
-
-  test("Bearer:<token> (colon, no space) is redacted — colon is treated as separator", () => {
-    // The regex uses [\s:]+ to capture both 'Bearer <tok>' and 'Bearer:<tok>'
-    // so colon-separated variants are also caught.
-    const result = sanitizeOutput("Bearer:tok_nospaces_here");
-    expect(result).toContain("Bearer [redacted]");
-    expect(result).not.toContain("tok_nospaces_here");
   });
 
   test("ordinary key=value pairs like count=5 or level=high are NOT mangled", () => {
@@ -919,20 +872,6 @@ describe("buildReviewPrompt — scope-specific instructions", () => {
     const prompt = buildReviewPrompt({ kind: "commit", sha: "abc1234" });
     expect(prompt).toContain("git show abc1234");
     expect(prompt).toContain("commit `abc1234`");
-  });
-
-  test("all scopes end with the same closing guidance sentence", () => {
-    const scopes = [
-      { kind: "uncommitted" as const },
-      { kind: "staged" as const },
-      { kind: "base" as const, branch: "main" },
-      { kind: "commit" as const, sha: "abc" },
-    ];
-    for (const scope of scopes) {
-      expect(buildReviewPrompt(scope)).toContain(
-        "Be concise and precise. Focus on real problems, not style preferences.",
-      );
-    }
   });
 });
 

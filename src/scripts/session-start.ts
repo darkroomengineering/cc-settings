@@ -28,11 +28,7 @@ import { readHookInput, readState, writeState } from "../lib/hook-runtime.ts";
 import { readJsonOrNull } from "../lib/json-io.ts";
 import { CLAUDE_DIR, hasCommand, hookBunArgv, localDatetime } from "../lib/platform.ts";
 import { projectAwareness } from "../lib/project-awareness.ts";
-import {
-  onHeadObserved,
-  parseReviewQueueState,
-  serializeReviewQueueState,
-} from "../lib/review-queue.ts";
+import { reconcileReviewQueue } from "../lib/review-queue.ts";
 import { LEDGER_DIR, readDigest, toProjectRelative } from "../lib/session-ledger.ts";
 import { linearMapAwareness, teamKnowledgeAwareness } from "../lib/team-knowledge.ts";
 import { consumeUpdateResume } from "../lib/update-resume.ts";
@@ -567,12 +563,10 @@ try {
 // see commits Claude didn't run. Only runs git when there's a non-empty queue to
 // avoid a rev-parse on every session start. Fail-soft: any problem ⇒ untouched.
 try {
-  const rqRaw = await readState<unknown>("review-queue.json", null);
-  const rq = parseReviewQueueState(rqRaw);
-  if (rq.kind === "pending") {
-    const head = (await runGit(["rev-parse", "HEAD"], { cwd: PROJECT_DIR })).trim() || undefined;
-    await writeState("review-queue.json", serializeReviewQueueState(onHeadObserved(rq, head)));
-  }
+  await reconcileReviewQueue(
+    async () => (await runGit(["rev-parse", "HEAD"], { cwd: PROJECT_DIR })).trim() || undefined,
+    true,
+  );
 } catch {
   // never let the reconcile disrupt session start
 }

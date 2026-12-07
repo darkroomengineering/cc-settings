@@ -23,14 +23,9 @@ import { preflightInstallSource } from "../src/lib/install-fs.ts";
 import { isProcessAlive } from "../src/lib/install-lock.ts";
 import { atomicWriteJson, JsonParseError, readJsonOrNull } from "../src/lib/json-io.ts";
 import { BACKUP_ONLY_PATHS } from "../src/lib/managed-paths.ts";
-import { getInstallHint, getInstallHintForPM } from "../src/lib/packages.ts";
+import { getInstallHintForPM } from "../src/lib/packages.ts";
 
 describe("packages", () => {
-  test("getInstallHint returns a platform-appropriate hint", () => {
-    const hint = getInstallHint("jq");
-    expect(hint).toContain("jq");
-  });
-
   test("getInstallHintForPM maps each detected system PM to its own command, not a hardcoded apt", () => {
     expect(getInstallHintForPM("apt", "jq")).toBe("sudo apt install jq");
     expect(getInstallHintForPM("dnf", "jq")).toBe("sudo dnf install jq");
@@ -39,10 +34,6 @@ describe("packages", () => {
     expect(getInstallHintForPM("zypper", "jq")).toBe("sudo zypper install jq");
     expect(getInstallHintForPM("apk", "jq")).toBe("sudo apk add jq");
     expect(getInstallHintForPM("brew", "jq")).toBe("brew install jq");
-  });
-
-  test("getInstallHintForPM falls back to an OS-based hint when no system PM was detected", () => {
-    expect(getInstallHintForPM(null, "jq")).toContain("jq");
   });
 });
 

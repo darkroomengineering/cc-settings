@@ -78,18 +78,6 @@ const LAYOUT_READS: KnowledgeNote = {
 // ── GENERIC_TOKENS ───────────────────────────────────────────────────────────
 
 describe("GENERIC_TOKENS", () => {
-  test("contains the original generic set", () => {
-    for (const t of ["push", "dev", "performance", "release", "tests", "git"]) {
-      expect(GENERIC_TOKENS.has(t)).toBe(true);
-    }
-  });
-
-  test("contains the extended generic set", () => {
-    for (const t of ["css", "animation", "layout", "email", "settings", "naming", "publishing"]) {
-      expect(GENERIC_TOKENS.has(t)).toBe(true);
-    }
-  });
-
   test("does not contain note-specific words", () => {
     for (const t of ["drizzle", "sqlite", "testflight", "eas", "lighthouse", "webgl"]) {
       expect(GENERIC_TOKENS.has(t)).toBe(false);

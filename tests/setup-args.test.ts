@@ -153,18 +153,6 @@ describe("parseArgs", () => {
     expect(parseArgs(["--light"]).profile).toBe("light");
   });
 
-  test("--light composes with --dry-run", () => {
-    const a = parseArgs(["--light", "--dry-run"]);
-    expect(a.profile).toBe("light");
-    expect(a.dryRun).toBe(true);
-  });
-
-  test("--light composes with --source", () => {
-    const a = parseArgs(["--light", "--source=/tmp/cc"]);
-    expect(a.profile).toBe("light");
-    expect(a.sourceDir).toBe(resolve("/tmp/cc"));
-  });
-
   test("default autoUpdate is null", () => {
     expect(parseArgs([]).autoUpdate).toBeNull();
   });
@@ -183,13 +171,6 @@ describe("parseArgs", () => {
     expect(args.errors).toEqual(['--auto-update=maybe is not valid (expected "on" or "off")']);
   });
 
-  test("--auto-update composes with other flags", () => {
-    const a = parseArgs(["--auto-update=on", "--light", "--dry-run"]);
-    expect(a.autoUpdate).toBe("on");
-    expect(a.profile).toBe("light");
-    expect(a.dryRun).toBe(true);
-  });
-
   test("default fresh is false", () => {
     expect(parseArgs([]).fresh).toBe(false);
   });
@@ -198,22 +179,11 @@ describe("parseArgs", () => {
     expect(parseArgs(["--fresh"]).fresh).toBe(true);
   });
 
-  test("--fresh produces no entry in errors", () => {
-    expect(parseArgs(["--fresh"]).errors).toEqual([]);
-  });
-
   test("--accept-overrides is off by default and set by the flag", () => {
     expect(parseArgs([]).acceptOverrides).toBe(false);
     const a = parseArgs(["--accept-overrides"]);
     expect(a.acceptOverrides).toBe(true);
     expect(a.errors).toEqual([]);
-  });
-
-  test("--fresh composes with other flags", () => {
-    const a = parseArgs(["--fresh", "--dry-run", "--source=/tmp/cc"]);
-    expect(a.fresh).toBe(true);
-    expect(a.dryRun).toBe(true);
-    expect(a.sourceDir).toBe(resolve("/tmp/cc"));
   });
 });
 

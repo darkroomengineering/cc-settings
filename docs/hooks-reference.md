@@ -277,16 +277,16 @@ Cleanup considers worktrees the session creates through `EnterWorktree` or Agent
 
 | Event | Matcher | `if` filter | Async | Timeout | Source and arguments | `onFailure` | Purpose |
 |---|---|---|---|---|---|---|---|
-| `WorktreeCreate` | None | None | No | 180 s | `src/hooks/worktree-cow.ts` `create` | None | Creates a copy-on-write worktree using git-cow. |
-| `WorktreeRemove` | None | None | No | 60 s | `src/hooks/worktree-cow.ts` `remove` | None | Removes a discarded worktree and warms the git-cow spare. |
+| `WorktreeCreate` | None | None | No | 180 s | `src/hooks/worktree-cow.ts` `create` | None | Creates a copy-on-write worktree. |
+| `WorktreeRemove` | None | None | No | 60 s | `src/hooks/worktree-cow.ts` `remove` | None | Removes a discarded worktree. |
 
 <!-- END AUTOGEN:hooks WorktreeCreate WorktreeRemove -->
 
-Setup enables the two worktree entries when a supported git-cow is installed on macOS or Linux. git-cow has no version flag, so setup uses Cargo's install record to verify the version.
+Full setup enables the worktree hooks on macOS and Linux. Windows uses native worktrees.
 
-On Windows, cc-settings uses native worktrees. Upstream git-cow supports ReFS block cloning. Enabling these hooks on Windows requires coverage for supported filesystems, the shell, and the worktree lifecycle.
+The create hook honors `worktree.baseRef` and clones clean files that match the target commit on filesystems that support copy-on-write. Git verifies the cloned files and checks out the rest. The hook clones `node_modules` at the root and in workspace directories when the corresponding lockfiles match byte for byte. If cloning fails, it falls back to `git worktree add`.
 
-A `WorktreeCreate` command replaces native creation. The hook honors `worktree.baseRef`, falls back to `git worktree add` when git-cow fails, and reserves stdout for the final path. It refuses symlinked worktree parents and copies `.worktreeinclude` files only within the worktree. Removal operates on registered, unlocked worktrees in the managed directory and protects the spare checkout. Claude Code does not fire `WorktreeRemove` when an isolated subagent finishes, so session cleanup uses the recorded worktree paths.
+The hook reserves stdout for the final path, refuses symlinked worktree parents, and copies `.worktreeinclude` files only within the worktree. The remove hook operates on registered, unlocked worktrees in the managed directory. Claude Code does not fire `WorktreeRemove` when an isolated subagent finishes, so session cleanup uses the recorded worktree paths.
 
 ## Adding New Hooks
 

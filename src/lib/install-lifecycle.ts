@@ -33,7 +33,6 @@ import {
 } from "./codex-install.ts";
 import { error, info, phase, success, warn } from "./colors.ts";
 import { composeSettings } from "./compose-settings.ts";
-import { installGitCow } from "./git-cow.ts";
 import { writeSrcManifest } from "./hooks-fingerprint.ts";
 import {
   ClaudePrewriteOwnershipChangedError,
@@ -668,7 +667,6 @@ export async function runSelectedUninstall(
 /** Answers to the optional-tool questions setup asks before the install;
  *  undefined means the question was not asked. */
 export interface OptionalToolAnswers {
-  gitCow?: boolean;
   rsrc?: boolean;
 }
 
@@ -703,7 +701,6 @@ export async function runFullInstall(
   phase("Dependencies");
   await installDependencies(args.profile, engine);
   await installPinnedTools(args.profile);
-  await installGitCow(args.profile, optionalTools.gitCow, args.fresh);
   await installRsrc(args.profile, optionalTools.rsrc, args.fresh);
   printPreflightReport(checkCliTools());
 

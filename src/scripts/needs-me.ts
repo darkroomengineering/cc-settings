@@ -259,7 +259,7 @@ async function main(argv: string[]): Promise<number> {
         (prs) => prs.length,
         () => null,
       );
-      await writePrCount(cwd, open).catch(() => {});
+      await writePrCount(cwd, open, Date.now(), generation).catch(() => {});
       await prunePrCache();
     } finally {
       await releasePrRefresh(cwd, generation);
