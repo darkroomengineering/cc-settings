@@ -18,8 +18,10 @@ import {
   writeSync,
 } from "node:fs";
 import { createServer, type IncomingMessage, request, type ServerResponse } from "node:http";
+import { createConnection } from "node:net";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { withStateLock } from "../lib/hook-runtime.ts";
 
 const TTL_MS = 15 * 60_000;
 const GRACE_MS = 60_000;
@@ -40,8 +42,9 @@ const USAGE = `Usage: process-lease start <owner> [--id <uuid>] [--ttl-ms <ms>] 
 Manage foreground commands in the background on macOS and Linux. Start prints
 JSON with the lease ID and its private log path. Pass a UUID with --id to
 retry an interrupted start, or use the ID printed to stderr before commit.
-Retrying a committed ID returns its original start result. Use distinct owners for work
-that shares a command. Claims last 15 minutes and can be renewed with claim.
+Retrying a committed ID returns its original start result. An indeterminate ID
+may have executed and cannot be retried. Use distinct owners for work that
+shares a command. Claims last 15 minutes and can be renewed with claim.
 After the last claim is gone, the default grace period is 60 seconds. Once
 eligible, stop sends TERM to the managed process group. --apply does this
 automatically. Commands and descendants stay managed while in the original
@@ -180,6 +183,47 @@ function logFile(directory: string, id: string): string {
   return join(directory, `${id}.log`);
 }
 
+function intentFile(directory: string, id: string): string {
+  return join(directory, `${id}.intent`);
+}
+
+function artifact(path: string) {
+  try {
+    return lstatSync(path);
+  } catch (error) {
+    if (!hasCode(error, "ENOENT")) throw error;
+  }
+}
+
+async function reclaimStartupFiles(endpoint: string, logPath: string): Promise<void> {
+  const uid = process.getuid?.();
+  const socket = artifact(endpoint);
+  if (socket) {
+    const mode = socket.mode & 0o7777;
+    if (!socket.isSocket() || socket.uid !== uid || (mode !== 0o600 && mode !== 0o700)) {
+      throw new Error("Invalid lease control socket");
+    }
+    // A supervisor from another version may still own this socket.
+    const connection = createConnection(endpoint);
+    try {
+      await once(connection, "connect", { signal: AbortSignal.timeout(1000) });
+      throw new Error("Lease control socket is still active");
+    } catch (error) {
+      if (hasCode(error, "ECONNREFUSED")) unlinkSync(endpoint);
+      else if (!hasCode(error, "ENOENT")) throw error;
+    } finally {
+      connection.destroy();
+    }
+  }
+  const log = artifact(logPath);
+  if (log) {
+    if (!log.isFile() || log.uid !== uid || (log.mode & 0o7777) !== 0o600 || log.nlink !== 1) {
+      throw new Error("Invalid lease log");
+    }
+    unlinkSync(logPath);
+  }
+}
+
 function startOptions(argv: string[]): Start {
   const divider = argv.indexOf("--");
   const command = argv[divider + 1];
@@ -259,7 +303,7 @@ function writeReply(res: ServerResponse, status: number, value: unknown): void {
   res.end(JSON.stringify(value));
 }
 
-function removeOwnLog(path: string): void {
+function removeOwnFile(path: string): void {
   try {
     unlinkSync(path);
   } catch (error) {
@@ -303,8 +347,47 @@ async function supervise(directory: string, id: string, argv: string[]): Promise
   process.kill(-process.pid, 0);
   const endpoint = socketFile(directory, id);
   const logPath = logFile(directory, id);
+  try {
+    await withStateLock(
+      id,
+      async () => {
+        if (launchReceipt(directory, id) !== undefined) throw new Error("Lease already started");
+        if (artifact(intentFile(directory, id))) {
+          throw new Error(`Lease ${id} launch is indeterminate. The command may have run.`);
+        }
+        if (!process.connected) return;
+        await reclaimStartupFiles(endpoint, logPath);
+        if (!process.connected) return;
+        const logFd = openSync(logPath, "wx", 0o600);
+        try {
+          await runSupervisor(directory, id, argv, logFd);
+        } finally {
+          closeSync(logFd);
+          removeOwnFile(logPath);
+        }
+      },
+      directory,
+      0,
+    );
+  } catch (error) {
+    if (hasCode(error, "SQLITE_BUSY")) {
+      throw new Error(`Lease ${id} is still starting. Retry with --id ${id}.`);
+    }
+    throw error;
+  }
+}
+
+async function runSupervisor(
+  directory: string,
+  id: string,
+  argv: string[],
+  logFd: number,
+): Promise<void> {
+  const endpoint = socketFile(directory, id);
+  const logPath = logFile(directory, id);
   const { owner, ttlMs, graceMs, apply, command, args } = startOptions(argv);
   const cwd = process.cwd();
+  const intent = intentFile(directory, id);
   const claims = new Map<string, number>();
   let kept = false;
   let state: Lifecycle = { kind: "held" };
@@ -433,6 +516,7 @@ async function supervise(directory: string, id: string, argv: string[]): Promise
       }
       return;
     }
+    removeOwnFile(intent);
     launch = transitionLaunch(launch, { kind: "committed" });
     clearTimeout(startupTimer);
     if (process.connected) process.send?.({ kind: "committed" }, disconnect);
@@ -454,9 +538,10 @@ async function supervise(directory: string, id: string, argv: string[]): Promise
       if (remaining <= 0) return;
       const chunk = data.subarray(0, remaining);
       remaining -= chunk.byteLength;
-      process.stdout.write(chunk);
-      if (remaining === 0) process.stdout.write("\nProcess lease log reached its 1 MiB limit.\n");
+      writeFileSync(logFd, chunk);
+      if (remaining === 0) writeFileSync(logFd, "\nProcess lease log reached its 1 MiB limit.\n");
     }
+    writeFileSync(intent, "", { flag: "wx", mode: 0o600 });
     const child = spawn(command, args, { stdio: ["ignore", "pipe", "pipe"] });
     child.stdout.on("data", log);
     child.stderr.on("data", log);
@@ -472,7 +557,12 @@ async function supervise(directory: string, id: string, argv: string[]): Promise
         });
       }
     });
-    await closed;
+    try {
+      await closed;
+    } catch (error) {
+      if (child.pid === undefined) removeOwnFile(intent);
+      throw error;
+    }
     commandExited();
     group = "unverified";
     // The child may be a shell whose background descendants redirected the
@@ -486,8 +576,7 @@ async function supervise(directory: string, id: string, argv: string[]): Promise
   } finally {
     clearTimeout(timer);
     clearTimeout(startupTimer);
-    server.close();
-    removeOwnLog(logPath);
+    await new Promise<void>((resolve) => server.close(() => resolve()));
   }
 }
 
@@ -498,7 +587,7 @@ function recordLaunch(directory: string, status: Status): void {
     writeFileSync(tmp, JSON.stringify(status), { flag: "wx", mode: 0o600 });
     linkSync(tmp, receipt);
   } finally {
-    removeOwnLog(tmp);
+    removeOwnFile(tmp);
   }
 }
 
@@ -511,37 +600,25 @@ function launchReceipt(directory: string, id: string): string | undefined {
 }
 
 async function start(directory: string, argv: string[]): Promise<unknown> {
-  const id = startOptions(argv).id ?? randomUUID();
+  const options = startOptions(argv);
+  const id = options.id ?? randomUUID();
   const prior = launchReceipt(directory, id);
   if (prior !== undefined) return JSON.parse(prior);
 
   const logPath = logFile(directory, id);
-  let file: number;
+  const diagnostic = `Process lease ID: ${id}\n`;
+  if (!options.id) writeSync(2, diagnostic);
   try {
-    file = openSync(logPath, "wx", 0o600);
-  } catch (error) {
-    if (!hasCode(error, "EEXIST")) throw error;
-    const committed = launchReceipt(directory, id);
-    if (committed !== undefined) return JSON.parse(committed);
-    throw new Error(`Lease ${id} is still starting. Retry with --id ${id}.`);
-  }
-  try {
-    // A prior supervisor can commit and remove its log between our lookup and open.
-    const committed = launchReceipt(directory, id);
-    if (committed !== undefined) {
-      removeOwnLog(logPath);
-      return JSON.parse(committed);
-    }
     const worker = spawn(
       process.execPath,
       ["--no-env-file", fileURLToPath(import.meta.url), "_supervise", id, ...argv],
       {
         detached: true,
-        stdio: ["ignore", file, file, "ipc"],
+        stdio: ["ignore", "ignore", "ignore", "ipc"],
       },
     );
     worker.unref();
-    const result = await new Promise<Status>((resolve, reject) => {
+    return await new Promise<Status>((resolve, reject) => {
       let launch: Launch = { kind: "starting", id };
       function fail(error: unknown): void {
         clearTimeout(timer);
@@ -556,8 +633,14 @@ async function start(directory: string, argv: string[]): Promise<unknown> {
         if (value.kind === "prepared") {
           launch = transitionLaunch(launch, { kind: "prepared", status: value.status });
           if (launch.kind !== "prepared") return;
+          if (options.id) {
+            try {
+              writeSync(2, diagnostic);
+            } catch {
+              // The caller already has the recovery ID.
+            }
+          }
           try {
-            writeSync(2, `Process lease ID: ${launch.id}\n`);
             worker.send("commit", (error) => {
               if (error) fail(error);
             });
@@ -576,19 +659,17 @@ async function start(directory: string, argv: string[]): Promise<unknown> {
         }
         fail(new Error(value.kind === "error" ? value.error : "Unexpected startup response"));
       });
-      worker.once("error", (error) => {
-        if (worker.pid === undefined) removeOwnLog(logPath);
-        fail(error);
-      });
+      worker.once("error", fail);
       worker.once("disconnect", () => {
         if (launch.kind !== "committed") {
           fail(new Error(`Supervisor exited before reporting readiness. See ${logPath}`));
         }
       });
     });
-    return result;
-  } finally {
-    closeSync(file);
+  } catch (error) {
+    const committed = launchReceipt(directory, id);
+    if (committed !== undefined) return JSON.parse(committed);
+    throw error;
   }
 }
 
