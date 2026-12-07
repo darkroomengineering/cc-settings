@@ -14,7 +14,7 @@
 
 import { constants, Database, SQLiteError } from "bun:sqlite";
 import { randomUUID } from "node:crypto";
-import { mkdir, open, readFile, realpath, rename, rm, stat } from "node:fs/promises";
+import { link, lstat, mkdir, open, readFile, realpath, rename, rm, stat } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { claudePath } from "./platform.ts";
 
@@ -156,6 +156,25 @@ function tryTransitionLock(path: string): Database | null {
   }
 }
 
+async function tryLegacyGuard(transitionPath: string, legacyPath: string): Promise<boolean> {
+  try {
+    await link(transitionPath, legacyPath);
+    return true;
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
+  }
+  // Only a transition-lock holder can publish this hard link. Holding that
+  // lock proves a matching link was abandoned, so it can be adopted in place.
+  const transition = await lstat(transitionPath, { bigint: true });
+  try {
+    const legacy = await lstat(legacyPath, { bigint: true });
+    return legacy.dev === transition.dev && legacy.ino === transition.ino;
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return false;
+    throw err;
+  }
+}
+
 async function withTransitionGuard<T>(
   lockPath: string,
   operation: () => Promise<T>,
@@ -163,19 +182,27 @@ async function withTransitionGuard<T>(
 ): Promise<T> {
   // Keep the sidecar inode stable. Unlinking it could let two holders lock different inodes.
   const guardPath = join(await realpath(dirname(lockPath)), `${basename(lockPath)}.transition`);
+  const legacyPath = `${lockPath}.guard`;
   const deadline = Date.now() + (wait ? 2000 : 0);
   while (true) {
     const guard = tryTransitionLock(guardPath);
     if (guard) {
       try {
-        return await operation();
+        if (await tryLegacyGuard(guardPath, legacyPath)) {
+          try {
+            return await operation();
+          } finally {
+            await rm(legacyPath);
+          }
+        }
       } finally {
         guard.close();
       }
     }
     if (Date.now() >= deadline) {
       throw new InstallLockError(
-        `Another install is changing lock ownership (lock: ${lockPath}). Re-run in a moment.`,
+        `Another install is changing lock ownership (lock: ${lockPath}). Re-run in a moment. ` +
+          `If the guard remains, verify no install is running before removing ${legacyPath} manually.`,
       );
     }
     await Bun.sleep(25);
