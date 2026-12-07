@@ -23,6 +23,7 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
+import type { InstallTarget } from "../../src/lib/install-types.ts";
 import { GIT_ISOLATION_ENV } from "./git.ts";
 import { gitBashPath, prependTestPath } from "./portable-process.ts";
 
@@ -43,7 +44,7 @@ interface InstallResult {
 export async function runInstall(
   home: string,
   extraArgs: string[] = [],
-  target: "claude" | "codex" | "both" = "claude",
+  target: Exclude<InstallTarget, "auto"> = "claude",
   extraEnv: Record<string, string> = {},
   source: string = REPO,
   preload?: string,

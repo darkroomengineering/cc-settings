@@ -15,10 +15,9 @@ async function adapterIn(pluginRoot: string): Promise<string> {
   await mkdir(join(pluginRoot, "src", "lib"), { recursive: true });
   const copy = join(pluginRoot, "src", "scripts", "codex-hook.ts");
   await copyFile(ADAPTER, copy);
-  await copyFile(
-    join(REPO, "src", "lib", "merge-keyed.ts"),
-    join(pluginRoot, "src", "lib", "merge-keyed.ts"),
-  );
+  for (const file of ["merge-keyed.ts", "installed-hook-runner.ts"]) {
+    await copyFile(join(REPO, "src", "lib", file), join(pluginRoot, "src", "lib", file));
+  }
   await copyFile(join(REPO, "src", "bunfig.toml"), join(pluginRoot, "src", "bunfig.toml"));
   return copy;
 }
@@ -137,17 +136,7 @@ describe("Codex hook adapter", () => {
     const tree = await mkdtemp(join(tmpdir(), "cc-codex-hook-self-"));
     const codexHome = join(tree, "codex-home");
     try {
-      await mkdir(join(tree, "checkout", "src", "scripts"), { recursive: true });
-      await mkdir(join(tree, "checkout", "src", "lib"), { recursive: true });
-      await copyFile(ADAPTER, join(tree, "checkout", "src", "scripts", "codex-hook.ts"));
-      await copyFile(
-        resolve(import.meta.dir, "../src/lib/merge-keyed.ts"),
-        join(tree, "checkout", "src", "lib", "merge-keyed.ts"),
-      );
-      await copyFile(
-        resolve(import.meta.dir, "../src/bunfig.toml"),
-        join(tree, "checkout", "src", "bunfig.toml"),
-      );
+      const adapter = await adapterIn(join(tree, "checkout"));
       await writeFile(
         join(tree, "checkout", "src", "probe.ts"),
         "console.log(JSON.stringify({ home: process.env.CC_SETTINGS_HOME, source: process.env.CC_SETTINGS_SOURCE }));\n",
@@ -157,16 +146,13 @@ describe("Codex hook adapter", () => {
       delete env.CLAUDE_PLUGIN_ROOT;
       delete env.PLUGIN_DATA;
       const run = async (target: string) => {
-        const child = Bun.spawn(
-          ["bun", join(tree, "checkout", "src", "scripts", "codex-hook.ts"), target],
-          {
-            cwd: tree,
-            env: env as Record<string, string>,
-            stdin: new Blob(["{}\n"]),
-            stdout: "pipe",
-            stderr: "pipe",
-          },
-        );
+        const child = Bun.spawn(["bun", adapter, target], {
+          cwd: tree,
+          env: env as Record<string, string>,
+          stdin: new Blob(["{}\n"]),
+          stdout: "pipe",
+          stderr: "pipe",
+        });
         const [exitCode, stdout, stderr] = await Promise.all([
           child.exited,
           new Response(child.stdout).text(),
