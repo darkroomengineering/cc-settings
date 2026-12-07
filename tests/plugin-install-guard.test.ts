@@ -271,22 +271,33 @@ describe("marketplaceCloneMatchesSource", () => {
     return dir;
   }
 
-  test("matches when the clone offers every version the checkout ships", async () => {
-    const dir = await sourceWith({
-      "compaction-trigger": "0.3.0",
-      "context-report": "0.1.0",
-      "drift-fuse": "0.1.1",
-    });
+  const git = (dir: string, ...args: string[]) =>
+    Bun.spawnSync(["git", "-C", dir, "-c", "user.email=t@t", "-c", "user.name=t", ...args]);
+  const offeredAll = {
+    "compaction-trigger": "0.3.0",
+    "context-report": "0.1.0",
+    "drift-fuse": "0.1.1",
+  };
+
+  test("skips the refresh only when the clone holds the checkout's commit", async () => {
+    const dir = await sourceWith(offeredAll);
+    const clone = await mkdtemp(join(tmpdir(), "cc-mkt-clone-"));
     try {
-      expect(
-        await marketplaceCloneMatchesSource(dir, {
-          "compaction-trigger": "0.3.0",
-          "context-report": "0.1.0",
-          "drift-fuse": "0.1.1",
-        }),
-      ).toBe(true);
+      git(dir, "init", "-q");
+      git(dir, "add", "-A");
+      git(dir, "commit", "-qm", "one");
+      git(clone, "clone", "-q", dir, ".");
+      expect(await marketplaceCloneMatchesSource(dir, offeredAll, clone)).toBe(true);
+
+      // A skill rename lands without a plugin version bump.
+      await writeFile(join(dir, "README.md"), "ship is now land");
+      git(dir, "add", "-A");
+      git(dir, "commit", "-qm", "two");
+      expect(await marketplaceCloneMatchesSource(dir, offeredAll, clone)).toBe(false);
+      expect(await marketplaceCloneMatchesSource(dir, offeredAll)).toBe(false);
     } finally {
       await rm(dir, { recursive: true, force: true });
+      await rm(clone, { recursive: true, force: true });
     }
   });
 
