@@ -230,50 +230,86 @@ test("wait log matches a complete iOS log line across chunks and kills the strea
   expect(child.kill).toHaveBeenCalledTimes(1);
 });
 
-test("wait log starts at the Android emulator clock and kills all PID streams on timeout", async () => {
+function androidWaitLogs(lines: string[], timeoutMs = 300) {
   androidFixture();
   cli(["init"]);
   cli(["device", "android", "emulator-5554"]);
-  const children = [fakeChild(["unrelated\n"]), fakeChild([])];
-  const start = "1780000000.123456789";
-  const spawn = mock((argv: string[]) => {
-    const pid = argv[7];
-    const child = children[Number(pid) - 42];
-    if (pid === undefined || !child) throw new Error(`unexpected PID: ${pid}`);
-    expect(argv.slice(1)).toEqual([
-      "-s",
-      "emulator-5554",
+  const serial = ["-s", "emulator-5554"];
+  const clock = "1780000000.123456789";
+  const child = fakeChild(lines);
+  const spawn = mock(([, ...args]: string[]) => {
+    expect(args).toEqual([
+      ...serial,
       "logcat",
       "-T",
-      start,
-      "--pid",
-      pid,
+      clock,
+      "-v",
+      "threadtime",
       "-v",
       "epoch",
+      "-v",
+      "uid",
     ]);
     return child;
   });
+  const run = mock(([, ...args]: string[], dir: string, timeout?: number) => {
+    expect(dir).toBe(cwd);
+    expect(timeout).toBeGreaterThan(0);
+    expect(timeout).toBeLessThanOrEqual(timeoutMs);
+    if (args[0] === "devices") return "emulator-5554\tdevice";
+    if (args.includes("date")) {
+      expect(args).toEqual([...serial, "shell", "date", "+%s.%N"]);
+      return clock;
+    }
+    expect(args).toEqual([...serial, "shell", "pm", "list", "packages", "-U", "dev.test.camera"]);
+    return "package:dev.test.camera uid:10123";
+  });
+  return { child, spawn, run };
+}
+
+test("wait log accepts a line from an Android service process", async () => {
+  const service = "  1780000001.100 10123    43    93 I Record  : ready";
+  const adb = androidWaitLogs([`${service}\n`]);
+  const print = mock(() => {});
+  await drive(["wait", "log", "ready", "--timeout", "300ms"], { cwd, home, ...adb, print });
+  expect(print).toHaveBeenCalledWith(service);
+  expect(adb.child.kill).toHaveBeenCalledTimes(1);
+});
+
+test("wait log accepts the first line from the replacement Android PID", async () => {
+  const restarted = "  1780000002.100 10123    44    44 I Record  : ready";
+  const adb = androidWaitLogs([
+    "  1780000001.100 10123    42    42 I Record  : stopping\n",
+    `${restarted}\n`,
+  ]);
+  const print = mock(() => {});
+  await drive(["wait", "log", "ready", "--timeout", "300ms"], { cwd, home, ...adb, print });
+  expect(print).toHaveBeenCalledWith(restarted);
+  expect(adb.run.mock.calls.filter(([argv]) => argv[4] === "pm")).toHaveLength(1);
+  expect(adb.spawn).toHaveBeenCalledTimes(1);
+  expect(adb.child.kill).toHaveBeenCalledTimes(1);
+});
+
+test("wait log ignores a matching line from an unrelated Android process", async () => {
+  const service = "  1780000001.200 10123    43    43 I Record  : ready";
+  const adb = androidWaitLogs([
+    `  1780000001.100 10124    99    99 I Record  : ready\n${service}\n`,
+  ]);
+  const print = mock(() => {});
+  await drive(["wait", "log", "ready", "--timeout", "300ms"], { cwd, home, ...adb, print });
+  expect(print).toHaveBeenCalledTimes(1);
+  expect(print).toHaveBeenCalledWith(service);
+});
+
+test("wait log starts at the Android emulator clock and kills the stream on timeout", async () => {
+  const adb = androidWaitLogs(["  1780000001.100 10124    99    99 I Record  : ready\n"], 50);
+  const print = mock(() => {});
   await expect(
-    drive(["wait", "log", "ready", "--timeout", "50ms"], {
-      cwd,
-      home,
-      spawn,
-      run: ([, ...args], dir, timeout) => {
-        expect(dir).toBe(cwd);
-        expect(timeout).toBeGreaterThan(0);
-        expect(timeout).toBeLessThanOrEqual(50);
-        if (args[0] === "devices") return "emulator-5554\tdevice";
-        if (args.includes("date")) {
-          expect(args).toEqual(["-s", "emulator-5554", "shell", "date", "+%s.%N"]);
-          return start;
-        }
-        expect(args).toEqual(["-s", "emulator-5554", "shell", "pidof", "dev.test.camera"]);
-        return "42 43";
-      },
-    }),
+    drive(["wait", "log", "ready", "--timeout", "50ms"], { cwd, home, ...adb, print }),
   ).rejects.toThrow("timed out after 50ms waiting for log /ready/");
-  expect(spawn).toHaveBeenCalledTimes(2);
-  for (const child of children) expect(child.kill).toHaveBeenCalledTimes(1);
+  expect(print).not.toHaveBeenCalled();
+  expect(adb.spawn).toHaveBeenCalledTimes(1);
+  expect(adb.child.kill).toHaveBeenCalledTimes(1);
 });
 
 test("a backtracking log pattern cannot block the stream deadline", async () => {
@@ -592,21 +628,85 @@ test("iOS logs include debug entries only when requested", () => {
   }
 });
 
-test("Android logs select only the app PID and apply the time window", () => {
+function androidHistoryLogs(output: string, packages = "package:dev.test.camera uid:10123") {
   androidFixture();
   cli(["init"]);
   cli(["device", "android", "emulator-5554"]);
-  const now = Math.floor(Date.now() / 1000);
-  const entry = `${now}.100 42 42 I Record: recording started`;
-  const [output] = cli(["logs", "android", "--since", "1m"], ([tool, ...args]) => {
+  return ([tool, ...args]: string[]) => {
     expect(tool).toEndWith("/platform-tools/adb");
     if (args[0] === "devices") return "List of devices attached\nemulator-5554\tdevice\n";
-    if (args.includes("pidof")) {
-      expect(args).toEqual(["-s", "emulator-5554", "shell", "pidof", "dev.test.camera"]);
-      return "42";
+    if (args[2] === "shell") {
+      expect(args).toEqual([
+        "-s",
+        "emulator-5554",
+        "shell",
+        "pm",
+        "list",
+        "packages",
+        "-U",
+        "dev.test.camera",
+      ]);
+      return packages;
     }
-    expect(args).toEqual(["-s", "emulator-5554", "logcat", "-d", "--pid", "42", "-v", "epoch"]);
-    return `--------- beginning of main\n${now - 90}.000 42 42 I Record: old entry\n${entry}`;
-  });
-  expect(output).toBe(entry);
+    expect(args).toEqual([
+      "-s",
+      "emulator-5554",
+      "logcat",
+      "-d",
+      "-v",
+      "threadtime",
+      "-v",
+      "epoch",
+      "-v",
+      "uid",
+    ]);
+    return output;
+  };
+}
+
+test("Android logs select all package UIDs within the time window", () => {
+  const now = Math.floor(Date.now() / 1000);
+  const entry = `${now}.100 10123    42    42 I Record  : recording started`;
+  const service = `${now}.200 10124    43    93 I Record  : service started`;
+  const run = androidHistoryLogs(
+    [
+      "--------- beginning of main",
+      `${now - 90}.000 10123    42    42 I Record  : old entry`,
+      service,
+      `${now}.150 10125    99    99 I Record  : unrelated`,
+      entry,
+    ].join("\n"),
+    "package:dev.test.camera.other uid:10125\npackage:dev.test.camera uid:10123,10124",
+  );
+  const [output] = cli(["logs", "android", "--since", "1m"], run);
+  expect(output).toBe(`${entry}\n${service}`);
+});
+
+test("Android log history keeps crash lines from a process that has exited", () => {
+  const now = Math.floor(Date.now() / 1000);
+  const crash = `${now - 180}.123 10123  1234  1256 E AndroidRuntime: FATAL EXCEPTION`;
+  const run = androidHistoryLogs(`--------- beginning of crash\n${crash}`);
+  expect(cli(["logs", "android", "--since", "5m"], run)).toEqual([crash]);
+});
+
+test("Android logs match the u0_a123 name to UID 10123", () => {
+  const now = Math.floor(Date.now() / 1000);
+  const entry = `${now}.123 u0_a123  1234  1256 I Record  : ready`;
+  const otherUser = `${now}.123 u1_a123  2345  2367 I Record  : unrelated`;
+  const run = androidHistoryLogs(`${entry}\n${otherUser}`);
+  expect(cli(["logs", "android", "--since", "5m"], run)).toEqual([entry]);
+});
+
+test("Android logs report when the exact package is not installed", () => {
+  const run = mock(androidHistoryLogs("", "package:dev.test.camera.other uid:10123"));
+  expect(() => cli(["logs", "android", "--since", "5m"], run)).toThrow(
+    "dev.test.camera is not installed; run drive launch android",
+  );
+  expect(run).toHaveBeenCalledTimes(2);
+});
+
+test("Android logs produce empty output when the installed package has no matching lines", () => {
+  const now = Math.floor(Date.now() / 1000);
+  const run = androidHistoryLogs(`${now}.123 10124  1234  1256 I Record  : unrelated`);
+  expect(cli(["logs", "android", "--since", "5m"], run).join("\n")).toBe("");
 });
