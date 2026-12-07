@@ -5,9 +5,12 @@
 // Held-out outputs and their per-item verdicts never leave this module: they are
 // judged in memory, and only their mean score and counts are returned.
 
+import { Database, SQLiteError } from "bun:sqlite";
+import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { FRONTMATTER_RE } from "./frontmatter.ts";
+import { atomicWriteJson, atomicWriteString } from "./json-io.ts";
 import { CHECKLIST_ITEM_RE, INPUT_HEADING_RE, parseSections, SETTING_RE } from "./lint-research.ts";
 
 export const DEFAULT_MODEL = "claude-sonnet-5-5";
@@ -1116,15 +1119,14 @@ function load(deps: CommandDeps, skill: string): Loaded | string {
   if (typeof config === "string") {
     return `${config} (check it with \`bun run lint:research skills/${skill}/RESEARCH.md\`)`;
   }
-  mkdirSync(deps.dir, { recursive: true });
   const tsvPath = join(deps.dir, "results.tsv");
   if (!existsSync(tsvPath)) writeFileSync(tsvPath, `${TSV_HEADER}\n`);
   return { config, rows: parseResults(readFileSync(tsvPath, "utf8")), tsvPath };
 }
 
-function appendRow(loaded: Loaded, row: ResultRow): ResultRow[] {
+async function appendRow(loaded: Loaded, row: ResultRow): Promise<ResultRow[]> {
   const text = readFileSync(loaded.tsvPath, "utf8");
-  writeFileSync(loaded.tsvPath, `${text.replace(/\n*$/, "\n")}${formatRow(row)}\n`);
+  await atomicWriteString(loaded.tsvPath, `${text.replace(/\n*$/, "\n")}${formatRow(row)}\n`);
   return [...loaded.rows, row];
 }
 
@@ -1184,8 +1186,7 @@ export interface Pending extends Pin {
 
 const pendingPath = (dir: string) => join(dir, "pending.json");
 
-/** The round a previous call started and never logged, if any. */
-export function readPending(dir: string): Pending | null {
+function readPendingMarker(dir: string): Pending | null {
   try {
     const raw: unknown = JSON.parse(readFileSync(pendingPath(dir), "utf8"));
     if (typeof raw !== "object" || raw === null) return null;
@@ -1201,21 +1202,97 @@ export function readPending(dir: string): Pending | null {
   }
 }
 
-function writePending(dir: string, pending: Pending): void {
-  writeFileSync(pendingPath(dir), `${JSON.stringify(pending, null, 2)}\n`);
-}
-
 function clearPending(dir: string): void {
   rmSync(pendingPath(dir), { force: true });
 }
 
-export async function runBaseline(
+type ResearchRun =
+  | { kind: "ready"; lastRound: number }
+  | { kind: "interrupted"; pin: Pin; round: number }
+  | { kind: "evaluating"; pin: Pin; round: number; owner: string }
+  | { kind: "publishing"; pin: Pin; round: number; result: ResultRow };
+
+type RoundEvent =
+  | { kind: "recover"; marker: Pending | null }
+  | { kind: "claim"; pin: Pin; round: number; owner: string }
+  | { kind: "publish"; owner: string; result: ResultRow };
+
+function transitionRun(state: ResearchRun, event: RoundEvent): ResearchRun {
+  if (event.kind === "recover" && state.kind === "ready") {
+    if (event.marker === null || event.marker.round <= state.lastRound) return state;
+    const { round, ...pin } = event.marker;
+    return { kind: "interrupted", pin, round };
+  }
+  if (event.kind === "claim" && (state.kind === "ready" || state.kind === "interrupted")) {
+    const { pin, round, owner } = event;
+    return { kind: "evaluating", pin, round, owner };
+  }
+  if (
+    event.kind === "publish" &&
+    state.kind === "evaluating" &&
+    state.owner === event.owner &&
+    state.round === event.result.round
+  ) {
+    return { kind: "publishing", pin: state.pin, round: state.round, result: event.result };
+  }
+  throw new Error(`Cannot ${event.kind} a research run in state ${state.kind}`);
+}
+
+function recoverRun(rows: ResultRow[], marker: Pending | null): ResearchRun {
+  const lastRound = rows.reduce((last, row) => Math.max(last, row.round), -1);
+  return transitionRun({ kind: "ready", lastRound }, { kind: "recover", marker });
+}
+
+/** The unlogged round in the results directory, if any. */
+export function readPending(dir: string): Pending | null {
+  const marker = readPendingMarker(dir);
+  if (marker === null) return null;
+  const tsvPath = join(dir, "results.tsv");
+  const rows = existsSync(tsvPath) ? parseResults(readFileSync(tsvPath, "utf8")) : [];
+  return recoverRun(rows, marker).kind === "interrupted" ? marker : null;
+}
+
+function reconcileRun(dir: string, rows: ResultRow[]): ResearchRun {
+  const marker = readPendingMarker(dir);
+  const run = recoverRun(rows, marker);
+  if (marker && run.kind === "ready") clearPending(dir);
+  return run;
+}
+
+async function withResearchClaim(
+  dir: string,
+  operation: (owner: string) => Promise<CommandResult>,
+): Promise<CommandResult> {
+  mkdirSync(dir, { recursive: true });
+  const lock = new Database(join(dir, "run.lock"));
+  try {
+    // Keep this file in place so contenders lock the same inode after a process exits.
+    try {
+      lock.exec("PRAGMA busy_timeout = 0; BEGIN IMMEDIATE");
+    } catch (err) {
+      if (err instanceof SQLiteError && err.code === "SQLITE_BUSY") {
+        return { exitCode: 2, lines: ["Another autoresearch run is in progress."] };
+      }
+      throw err;
+    }
+    return await operation(randomUUID());
+  } finally {
+    lock.close();
+  }
+}
+
+export function runBaseline(deps: CommandDeps, opts: CommandOptions & { rebaseline: boolean }) {
+  return withResearchClaim(deps.dir, () => evaluateBaseline(deps, opts));
+}
+
+async function evaluateBaseline(
   deps: CommandDeps,
   opts: CommandOptions & { rebaseline: boolean },
 ): Promise<CommandResult> {
   const fail = (line: string): CommandResult => ({ exitCode: 2, lines: [line] });
   const loaded = load(deps, opts.skill);
   if (typeof loaded === "string") return fail(loaded);
+  reconcileRun(deps.dir, loaded.rows);
   const { config } = loaded;
   const hasRows = loaded.rows.length > 0;
   if (hasRows && !opts.rebaseline) {
@@ -1311,7 +1388,7 @@ export async function runBaseline(
 
   const round = hasRows ? Math.max(...loaded.rows.map((r) => r.round)) + 1 : 0;
   const trainPaths = writeTrainFiles(deps.dir, round, train, config.checklist);
-  const rows = appendRow(loaded, {
+  const rows = await appendRow(loaded, {
     round,
     commit: hasRows ? short(head) : "baseline",
     score: m.score,
@@ -1345,9 +1422,17 @@ export async function runBaseline(
   return { exitCode: 0, lines };
 }
 
-export async function runRound(
+export function runRound(
   deps: CommandDeps,
   opts: CommandOptions & { type: MutationType; description: string },
+): Promise<CommandResult> {
+  return withResearchClaim(deps.dir, (owner) => evaluateRound(deps, opts, owner));
+}
+
+async function evaluateRound(
+  deps: CommandDeps,
+  opts: CommandOptions & { type: MutationType; description: string },
+  owner: string,
 ): Promise<CommandResult> {
   const fail = (line: string): CommandResult => ({ exitCode: 2, lines: [line] });
   const path = skillPath(opts.skill);
@@ -1368,6 +1453,7 @@ export async function runRound(
   if (before === null || after === null) return fail(`${path} must exist at both HEAD~1 and HEAD`);
   const loaded = load(deps, opts.skill);
   if (typeof loaded === "string") return fail(loaded);
+  const run = reconcileRun(deps.dir, loaded.rows);
   const state = deriveState(loaded.rows);
   if (typeof state === "string") return fail(state);
   const logged = loaded.rows.find((r) => sameCommit(r.commit, pin.head));
@@ -1377,10 +1463,9 @@ export async function runRound(
     );
   }
   if (state.accepted && !sameCommit(state.accepted.commit, pin.parent)) {
-    const pending = readPending(deps.dir);
     const interrupted =
-      pending && pending.head !== pin.head
-        ? ` Round ${pending.round} was interrupted while evaluating ${short(pending.head)}, which was never logged.`
+      run.kind === "interrupted" && run.pin.head !== pin.head
+        ? ` Round ${run.round} was interrupted while evaluating ${short(run.pin.head)}, which was never logged.`
         : "";
     return fail(
       `HEAD~1 is ${short(pin.parent)}, but the accepted commit is ${state.accepted.commit} (round ${state.accepted.round}).${interrupted} A mutation must sit directly on the accepted commit: run \`git reset --keep ${state.accepted.commit}\`, then commit the mutation again.`,
@@ -1397,8 +1482,10 @@ export async function runRound(
   const items = config.checklist.length;
   const body = splitFrontmatter(after).body;
   const words = { before: wordCount(splitFrontmatter(before).body), after: wordCount(body) };
-  const round = state.lastRound + 1;
-  writePending(deps.dir, { round, ...pin });
+  const round = (run.kind === "ready" ? run.lastRound : state.lastRound) + 1;
+  const evaluating = transitionRun(run, { kind: "claim", pin, round, owner });
+  if (evaluating.kind !== "evaluating") throw new Error("Round claim did not enter evaluation");
+  await atomicWriteJson(pendingPath(deps.dir), { round: evaluating.round, ...evaluating.pin });
   const budget = new Budget(opts.maxCostUsd, opts.concurrency);
   const ctx: EvalContext = {
     claude: deps.claude,
@@ -1440,7 +1527,7 @@ export async function runRound(
   if (m.crashed > 0) notes.push(`${m.crashed} sample(s) crashed, scored 0`);
   if (rollbackError !== null) notes.push(`rollback refused: ${rollbackError}`);
   const trainPaths = writeTrainFiles(deps.dir, round, train, config.checklist);
-  const rows = appendRow(loaded, {
+  const result: ResultRow = {
     round,
     commit: short(pin.head),
     score: m.score,
@@ -1450,7 +1537,10 @@ export async function runRound(
     samples: state.samples,
     status: decision.status,
     description: `${opts.description} · ${notes.join("; ")}`,
-  });
+  };
+  const publishing = transitionRun(evaluating, { kind: "publish", owner, result });
+  if (publishing.kind !== "publishing") throw new Error("Round did not enter publication");
+  const rows = await appendRow(loaded, publishing.result);
   clearPending(deps.dir);
   writeDashboard(deps, opts.skill, rows, config.checklist, model);
   const next = deriveState(rows);

@@ -37,6 +37,7 @@ import {
 } from "../src/lib/autoresearch.ts";
 import { measurementEnv } from "../src/lib/process-tree.ts";
 import { claudeArgs, claudeRunner, gitOps } from "../src/scripts/autoresearch-round.ts";
+import { GIT_ISOLATION_ENV } from "./support/git.ts";
 import { recordedEnv, stubClaude, withStubOnPath } from "./support/stub-claude.ts";
 import { cleanup, sandbox } from "./support/tmp.ts";
 
@@ -997,6 +998,24 @@ describe("runRound", () => {
     assertNoHeldOut(dir, result.lines);
   });
 
+  test("records a refused rollback and clears the claim", async () => {
+    const { root, dir } = await withBaseline();
+    const claude = fakeClaude({ trainYes: () => [true, true], blocker: true });
+    const git = { ...fakeGit(SKILL_V1, SKILL_V2), resetKeep: () => false };
+    const result = await runRound(deps(root, dir, claude.runner, git), {
+      ...opts,
+      type: "a",
+      description: "x",
+    });
+    expect(result.exitCode).toBe(1);
+    expect(result.lines[1]).toContain("NOT rolled back");
+    const rows = parseResults(readFileSync(join(dir, "results.tsv"), "utf8"));
+    expect(rows[1]?.status).toBe("vetoed");
+    expect(rows[1]?.description).toContain("rollback refused");
+    expect(readPending(dir)).toBeNull();
+    expect(git.revParse("HEAD")).toBe(HEAD);
+  });
+
   test("reverts on every non-keep outcome", async () => {
     const { root, dir } = await withBaseline();
     const claude = fakeClaude({ trainYes: () => [true, true], blocker: true });
@@ -1124,16 +1143,18 @@ describe("runRound", () => {
 });
 
 describe("runRound against a real git repo", () => {
-  const run = (cwd: string, ...args: string[]) =>
-    new TextDecoder()
-      .decode(
-        Bun.spawnSync({
-          cmd: ["git", "-c", "user.email=t@example.com", "-c", "user.name=t", ...args],
-          cwd,
-          stdout: "pipe",
-        }).stdout,
-      )
-      .trim();
+  const run = (cwd: string, ...args: string[]) => {
+    const proc = Bun.spawnSync({
+      cmd: ["git", "-c", "user.email=t@example.com", "-c", "user.name=t", ...args],
+      cwd,
+      env: { ...process.env, ...GIT_ISOLATION_ENV },
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    const decoder = new TextDecoder();
+    if (proc.exitCode !== 0) throw new Error(decoder.decode(proc.stderr));
+    return decoder.decode(proc.stdout).trim();
+  };
 
   async function repoWithMutation(after: string) {
     const { root, dir } = await withBaseline();
@@ -1190,6 +1211,47 @@ describe("runRound against a real git repo", () => {
     });
     expect(result.lines[0]).toStartWith("Round 1: kept");
     expect(run(root, "rev-parse", "HEAD")).toBe(head);
+  });
+
+  test("another process cannot sample a live claim and can retry after its owner exits", async () => {
+    const { root, dir } = await repoWithMutation(SKILL_V2);
+    const script = `
+      import { runRound } from ${JSON.stringify(join(import.meta.dir, "../src/lib/autoresearch.ts"))};
+      import { gitOps } from ${JSON.stringify(join(import.meta.dir, "../src/scripts/autoresearch-round.ts"))};
+      const root = ${JSON.stringify(root)};
+      await runRound({
+        root,
+        dir: ${JSON.stringify(dir)},
+        git: gitOps(root),
+        env: {},
+        now: () => new Date(0),
+        claude: async () => {
+          console.log("sampling");
+          await Bun.stdin.stream().getReader().read();
+          throw new Error("sample unexpectedly released");
+        },
+      }, { ...${JSON.stringify(opts)}, concurrency: 1, type: "a", description: "x" });
+    `;
+    const owner = Bun.spawn([process.execPath, "--eval", script], {
+      stdin: "pipe",
+      stdout: "pipe",
+      timeout: 10_000,
+    });
+    const claude = fakeClaude({ trainYes: () => [true, true] });
+    const d = deps(root, dir, claude.runner, gitOps(root));
+    const roundOpts = { ...opts, type: "a" as const, description: "x" };
+    try {
+      const started = await owner.stdout.getReader().read();
+      expect(new TextDecoder().decode(started.value)).toContain("sampling");
+      expect((await runRound(d, roundOpts)).exitCode).toBe(2);
+      expect(claude.calls).toHaveLength(0);
+    } finally {
+      owner.kill();
+      await owner.exited;
+    }
+    expect(readPending(dir)).not.toBeNull();
+    expect((await runRound(d, roundOpts)).lines[0]).toStartWith("Round 1: kept");
+    expect(readPending(dir)).toBeNull();
   });
 
   test("a frontmatter edit is refused and HEAD stays", async () => {
@@ -1249,6 +1311,54 @@ describe("runRound against a real git repo", () => {
 });
 
 describe("runRound commit identity", () => {
+  test("one results directory has a single live owner across rounds and rebaselines", async () => {
+    const { root, dir } = await withBaseline();
+    const git = fakeGit(SKILL_V1, SKILL_V2);
+    const first = fakeClaude({ trainYes: () => [true, true] });
+    const other = fakeClaude({ trainYes: () => [true, true] });
+    const started = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const runner = async (req: ClaudeRequest) => {
+      started.resolve();
+      await release.promise;
+      return first.runner(req);
+    };
+    const roundOpts = { ...opts, type: "a" as const, description: "x" };
+    const run = runRound(deps(root, dir, runner, git), roundOpts);
+    await started.promise;
+    const otherDeps = deps(root, dir, other.runner, git);
+    const duplicate = await runRound(otherDeps, roundOpts);
+    const rebaseline = await runBaseline(otherDeps, { ...opts, rebaseline: true });
+    release.resolve();
+    expect((await run).lines[0]).toStartWith("Round 1: kept");
+    expect(duplicate.exitCode).toBe(2);
+    expect(rebaseline.exitCode).toBe(2);
+    expect(other.calls).toHaveLength(0);
+    expect(
+      parseResults(readFileSync(join(dir, "results.tsv"), "utf8")).map((r) => r.round),
+    ).toEqual([0, 1]);
+  });
+
+  test("clears an interrupted publication's marker when the round is already logged", async () => {
+    const { root, dir } = await withBaseline();
+    const git = fakeGit(SKILL_V1, SKILL_V2);
+    const claude = fakeClaude({ trainYes: () => [true, true] });
+    const roundOpts = { ...opts, type: "a" as const, description: "x" };
+    const d = deps(root, dir, claude.runner, git);
+    expect((await runRound(d, roundOpts)).exitCode).toBe(0);
+    const marker = join(dir, "pending.json");
+    writeFileSync(
+      marker,
+      JSON.stringify({ round: 1, branch: git.branch(), head: HEAD, parent: PARENT }),
+    );
+
+    expect(readPending(dir)).toBeNull();
+    const calls = claude.calls.length;
+    expect((await runRound(d, roundOpts)).lines[0]).toContain("already evaluated");
+    expect(claude.calls).toHaveLength(calls);
+    expect(existsSync(marker)).toBe(false);
+  });
+
   test("refuses to re-run a commit that is already logged", async () => {
     const { root, dir } = await withBaseline();
     const git = fakeGit(SKILL_V1, SKILL_V2);
