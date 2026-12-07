@@ -123,6 +123,164 @@ function iosWaitFixture() {
   cli(["device", "ios", udid]);
 }
 
+test("macOS config accepts a bundle ID or app name and has no device selection", () => {
+  expect(cli(["device", "macos"])).toEqual(["macos: this Mac is the only device"]);
+  expect(() => cli(["device", "macos", "other"])).toThrow("macOS has only this Mac");
+  for (const [macos, app] of [
+    [{ bundleId: "com.apple.TextEdit" }, "com.apple.TextEdit"],
+    [{ appName: "Example Editor" }, "Example Editor"],
+  ] as const) {
+    file(".claude/drive.json", JSON.stringify({ macos }));
+    const run = mock(() => "opened");
+    expect(cli(["launch", "macos"], run)).toEqual(["opened"]);
+    expect(run).toHaveBeenCalledWith(
+      ["agent-device", "open", app, "--platform", "macos", "--surface", "app"],
+      cwd,
+    );
+  }
+  expect(existsSync(home)).toBe(false);
+  for (const macos of [
+    {},
+    { bundleId: "invalid" },
+    { appName: " " },
+    { appName: "Editor", scheme: "QA" },
+  ]) {
+    file(".claude/drive.json", JSON.stringify({ macos }));
+    expect(() => cli(["launch", "macos"])).toThrow(/invalid .*macos/);
+  }
+});
+
+test("macOS wait needs no device selection", async () => {
+  file(".claude/drive.json", JSON.stringify({ macos: { appName: "TextEdit" } }));
+  const selector = 'label="New Document"';
+  const spawn = mock((argv: string[], dir: string) => {
+    expect(dir).toBe(cwd);
+    expect(argv.slice(0, 4)).toEqual(["agent-device", "wait", "absent", selector]);
+    expect(Number(argv[4])).toBeGreaterThan(1000);
+    expect(Number(argv[4])).toBeLessThanOrEqual(2000);
+    expect(argv.slice(5)).toEqual(["--platform", "macos", "--json"]);
+    return fakeChild([], 0);
+  });
+  await drive(["wait", "gone", selector, "--timeout", "2s"], { cwd, home, spawn });
+  expect(spawn).toHaveBeenCalledTimes(1);
+  expect(existsSync(home)).toBe(false);
+});
+
+test("macOS history and wait log filter by subsystem or executable", async () => {
+  file(
+    ".claude/drive.json",
+    JSON.stringify({
+      macos: { bundleId: "dev.test.editor", processName: 'QA "Editor"' },
+    }),
+  );
+  const filter = [
+    "--style",
+    "compact",
+    "--predicate",
+    'subsystem == "dev.test.editor" OR process == "QA \\"Editor\\""',
+  ];
+  expect(
+    cli(["logs", "macos", "--since", "2m", "--grep", "ready"], (argv) => {
+      expect(argv).toEqual(["/usr/bin/log", "show", "--info", ...filter, "--last", "2m"]);
+      return "noise\napp ready";
+    }),
+  ).toEqual(["app ready"]);
+  const child = fakeChild(["app ", "ready\n"]);
+  const print = mock(() => {});
+  await drive(["wait", "log", "app ready"], {
+    cwd,
+    home,
+    print,
+    spawn: (argv) => {
+      expect(argv).toEqual(["/usr/bin/log", "stream", ...filter]);
+      return child;
+    },
+  });
+  expect(print).toHaveBeenCalledWith("app ready");
+  expect(child.kill).toHaveBeenCalledTimes(1);
+});
+
+test("macOS command and wait failures explain how to grant permissions", async () => {
+  file(".claude/drive.json", JSON.stringify({ macos: { appName: "TextEdit" } }));
+  for (const [detail, permission] of [
+    [
+      "macOS requires Accessibility access to be changed manually in System Settings.",
+      "Accessibility",
+    ],
+    [
+      "screenshot requires Screen Recording permission on the macOS app surface",
+      "Screen Recording",
+    ],
+    ["screencapture: could not create image from display", "Screen Recording"],
+  ] as const) {
+    expect(() =>
+      cli(["launch", "macos"], () => {
+        throw new Error(detail);
+      }),
+    ).toThrow(
+      `Grant ${permission} permission to your terminal app in System Settings > Privacy & Security > ${permission}`,
+    );
+  }
+  expect(() =>
+    cli(["launch", "macos"], () => {
+      throw new Error("no active app session");
+    }),
+  ).toThrow("no active app session");
+  await expect(
+    drive(["wait", 'id="ready"'], {
+      cwd,
+      home,
+      spawn: () =>
+        fakeChild(
+          [
+            JSON.stringify({
+              error: { message: "Accessibility permission denied" },
+            }),
+          ],
+          1,
+        ),
+    }),
+  ).rejects.toThrow("System Settings > Privacy & Security > Accessibility");
+});
+
+test("macOS builds an optional Xcode project and launches the saved product without a device", () => {
+  file("Editor.xcodeproj/project.pbxproj", "");
+  const app = {
+    appName: "Editor",
+    scheme: "Editor",
+    project: "Editor.xcodeproj",
+  };
+  file(".claude/drive.json", JSON.stringify({ macos: app }));
+  const products = join(cwd, ".claude/drive-build/macos");
+  const product = join(products, "Editor.app");
+  expect(
+    cli(["build", "macos"], (argv) => {
+      expect(argv).toContain("platform=macOS");
+      expect(argv).toContain(products);
+      if (argv.includes("build")) {
+        file(".claude/drive-build/macos/Editor.app/Contents/Info.plist", "");
+        return "";
+      }
+      return JSON.stringify([
+        {
+          buildSettings: {
+            WRAPPER_EXTENSION: "app",
+            FULL_PRODUCT_NAME: "Editor.app",
+            TARGET_BUILD_DIR: products,
+          },
+        },
+      ]);
+    }),
+  ).toEqual([product]);
+  const run = mock((_argv: string[], _dir: string) => "");
+  cli(["launch", "macos"], run);
+  expect(run.mock.calls).toEqual([
+    [["/usr/bin/open", "-g", product], cwd],
+    [["agent-device", "open", "Editor", "--platform", "macos", "--surface", "app"], cwd],
+  ]);
+  expect(JSON.parse(readFileSync(driveStatePath(cwd, home), "utf8")).macos.device).toBeUndefined();
+});
+
 test("wait delegates a selector and the default timeout to the selected iOS simulator", async () => {
   iosWaitFixture();
   const selector = 'text="Turn off date stamp"';
