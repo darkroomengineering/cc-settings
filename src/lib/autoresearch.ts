@@ -327,34 +327,89 @@ export function parseClaudeOutput(stdout: string): ClaudeReply {
 // Below this a call cannot do useful work, so the budget counts as spent.
 const MIN_CALL_USD = 0.01;
 
+type BudgetState =
+  | { kind: "open"; spent: number; held: number }
+  | { kind: "closed"; spent: number; held: number; reason: "spent" | "provider-limit" };
+
+type BudgetEvent = { kind: "reserve" } | { kind: "record"; cap: number; reply: ClaudeReply };
+type ReservationResult = { kind: "reserved"; cap: number } | { kind: "wait" } | { kind: "closed" };
+
+function transitionBudget(
+  state: BudgetState,
+  event: BudgetEvent,
+  max: number,
+  concurrency: number,
+): { state: BudgetState; reservation?: ReservationResult } {
+  if (event.kind === "record") {
+    const spent = state.spent + (event.reply.costUsd ?? event.cap);
+    const held = Math.max(0, state.held - event.cap);
+    if (state.kind === "closed") return { state: { ...state, spent, held } };
+    if (event.reply.budgetHit || max - spent < MIN_CALL_USD - EPS) {
+      const reason = event.reply.budgetHit ? "provider-limit" : "spent";
+      return { state: { kind: "closed", spent, held, reason } };
+    }
+    return { state: { kind: "open", spent, held } };
+  }
+
+  if (state.kind === "closed") return { state, reservation: { kind: "closed" } };
+  const remaining = max - state.spent;
+  if (remaining < MIN_CALL_USD - EPS) {
+    return {
+      state: { ...state, kind: "closed", reason: "spent" },
+      reservation: { kind: "closed" },
+    };
+  }
+  const cap = Math.min(remaining - state.held, Math.max(MIN_CALL_USD, remaining / concurrency));
+  if (cap < MIN_CALL_USD - EPS) return { state, reservation: { kind: "wait" } };
+  return {
+    state: { ...state, held: state.held + cap },
+    reservation: { kind: "reserved", cap },
+  };
+}
+
 /** Keeps spend plus in-flight reservations under the ceiling. Each call gets a
  *  cap passed to `claude --max-budget-usd`; a call that reports no cost is
  *  charged its whole cap, the most it could have spent. */
 export class Budget {
-  spent = 0;
-  private reserved = 0;
-  exhausted = false;
+  private state: BudgetState = { kind: "open", spent: 0, held: 0 };
+  private released = Promise.withResolvers<void>();
   constructor(
     readonly max: number,
     private readonly concurrency: number,
   ) {}
 
-  /** The cap for one more call, or null when no call fits under the ceiling. */
-  reserve(): number | null {
-    const free = this.max - this.spent - this.reserved;
-    const cap = Math.min(free, (this.max - this.spent) / this.concurrency);
-    if (this.exhausted || cap < MIN_CALL_USD) {
-      this.exhausted = true;
-      return null;
+  get spent(): number {
+    return this.state.spent;
+  }
+
+  get exhausted(): boolean {
+    return this.state.kind === "closed";
+  }
+
+  async reserve(): Promise<number | null> {
+    for (;;) {
+      const { state, reservation } = transitionBudget(
+        this.state,
+        { kind: "reserve" },
+        this.max,
+        this.concurrency,
+      );
+      this.state = state;
+      if (reservation?.kind === "reserved") return reservation.cap;
+      if (reservation?.kind === "closed") return null;
+      await this.released.promise;
     }
-    this.reserved += cap;
-    return cap;
   }
 
   record(cap: number, reply: ClaudeReply): void {
-    this.reserved -= cap;
-    this.spent += reply.costUsd ?? cap;
-    if (reply.budgetHit || this.max - this.spent < MIN_CALL_USD) this.exhausted = true;
+    this.state = transitionBudget(
+      this.state,
+      { kind: "record", cap, reply },
+      this.max,
+      this.concurrency,
+    ).state;
+    this.released.resolve();
+    this.released = Promise.withResolvers<void>();
   }
 }
 
@@ -367,9 +422,12 @@ export async function runPool<T>(tasks: (() => Promise<T>)[], concurrency: numbe
       results[index] = await (tasks[index] as () => Promise<T>)();
     }
   };
-  await Promise.all(
+  const workers = await Promise.allSettled(
     Array.from({ length: Math.max(1, Math.min(concurrency, tasks.length)) }, worker),
   );
+  for (const outcome of workers) {
+    if (outcome.status === "rejected") throw outcome.reason;
+  }
   return results;
 }
 
@@ -400,19 +458,28 @@ export interface EvalContext {
   sampleTools: readonly string[];
 }
 
+async function budgetedCall(ctx: EvalContext, request: Omit<ClaudeRequest, "maxBudgetUsd">) {
+  const cap = await ctx.budget.reserve();
+  if (cap === null) return null;
+  let reply: ClaudeReply = { text: null, costUsd: null, budgetHit: false };
+  try {
+    reply = await ctx.claude({ ...request, maxBudgetUsd: cap });
+    return reply;
+  } finally {
+    ctx.budget.record(cap, reply);
+  }
+}
+
 /** A reply with any line missing is retried once; the later parseable reply wins. */
 async function judge(ctx: EvalContext, input: ResearchInput, output: string) {
   let best: JudgeVerdict | null = null;
   for (let attempt = 0; attempt < 2; attempt++) {
-    const cap = ctx.budget.reserve();
-    if (cap === null) return "budget" as const;
-    const reply = await ctx.claude({
+    const reply = await budgetedCall(ctx, {
       prompt: scoringPrompt(ctx.checklist, input.prompt, output),
       tools: [],
       model: ctx.model,
-      maxBudgetUsd: cap,
     });
-    ctx.budget.record(cap, reply);
+    if (reply === null) return "budget" as const;
     const verdict = reply.text === null ? null : parseJudgeReply(reply.text, ctx.checklist.length);
     if (verdict) best = verdict;
     if (verdict && verdict.missing.length === 0) break;
@@ -430,16 +497,13 @@ async function runSample(
   input: ResearchInput,
   body: string,
 ): Promise<SampleResult> {
-  const cap = ctx.budget.reserve();
-  if (cap === null) return { status: "crashed", input, reason: "budget spent" };
-  const reply = await ctx.claude({
+  const reply = await budgetedCall(ctx, {
     prompt: input.prompt,
     appendSystemPrompt: body,
     tools: ctx.sampleTools,
     model: ctx.model,
-    maxBudgetUsd: cap,
   });
-  ctx.budget.record(cap, reply);
+  if (reply === null) return { status: "crashed", input, reason: "budget spent" };
   if (reply.text === null) {
     return { status: "crashed", input, reason: reply.error ?? "no output" };
   }

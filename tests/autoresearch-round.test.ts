@@ -2,11 +2,12 @@
 // the dashboard, and the baseline/round commands with claude and git faked out.
 
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   Budget,
   baselineDescription,
+  type ClaudeReply,
   type ClaudeRequest,
   type CommandDeps,
   checkRoundCommit,
@@ -489,21 +490,40 @@ describe("claude -p plumbing", () => {
     },
   );
 
-  test("Budget keeps spend plus reservations under the ceiling", () => {
+  test("Budget keeps spend plus reservations under the ceiling", async () => {
     const budget = new Budget(3, 3);
-    const caps = [budget.reserve(), budget.reserve(), budget.reserve()];
+    const caps = await Promise.all([budget.reserve(), budget.reserve(), budget.reserve()]);
     expect(caps).toEqual([1, 1, 1]);
-    expect(budget.reserve()).toBeNull();
+    const next = budget.reserve();
+    for (const cap of caps) {
+      if (cap === null) throw new Error("expected a reservation");
+      budget.record(cap, { text: "ok", costUsd: cap, budgetHit: false });
+    }
+    expect(await next).toBeNull();
   });
 
-  test("Budget charges a call with unknown cost its whole cap", () => {
+  test("Budget charges a call with unknown cost its whole cap", async () => {
     const budget = new Budget(5, 2);
-    const cap = budget.reserve() as number;
+    const cap = await budget.reserve();
+    if (cap === null) throw new Error("expected a reservation");
     budget.record(cap, { text: null, costUsd: null, budgetHit: false });
     expect(budget.spent).toBe(2.5);
-    const next = budget.reserve() as number;
+    const next = await budget.reserve();
+    if (next === null) throw new Error("expected a reservation");
     budget.record(next, { text: "ok", costUsd: 0.1, budgetHit: false });
     expect(budget.spent).toBeCloseTo(2.6);
+  });
+
+  test("a provider budget stop closes the budget even when a reservation frees funds", async () => {
+    const budget = new Budget(0.04, 2);
+    const first = await budget.reserve();
+    const second = await budget.reserve();
+    if (first === null || second === null) throw new Error("expected two reservations");
+    const waiting = budget.reserve();
+    budget.record(first, { text: null, costUsd: 0.001, budgetHit: true });
+    budget.record(second, { text: "ok", costUsd: 0.001, budgetHit: false });
+    expect(await waiting).toBeNull();
+    expect(budget.exhausted).toBe(true);
   });
 
   test("claudeArgs isolates the run and appends the skill only for samples", () => {
@@ -877,6 +897,40 @@ async function withBaseline(best: Partial<ResultRow> = {}) {
 }
 
 describe("runRound", () => {
+  test("a judge waits for a held sample reservation to free budget", async () => {
+    const { root, dir } = await withBaseline();
+    const git = fakeGit(SKILL_V1, SKILL_V2);
+    const fake = fakeClaude({ trainYes: () => [true, true] });
+    const alpha = Promise.withResolvers<ClaudeReply>();
+    const beta = Promise.withResolvers<ClaudeReply>();
+    const started = Promise.withResolvers<void>();
+    const runner = async (req: ClaudeRequest) => {
+      if (req.appendSystemPrompt !== undefined && req.prompt === "TRAIN-ALPHA") {
+        return alpha.promise;
+      }
+      if (req.appendSystemPrompt !== undefined && req.prompt === "TRAIN-BETA") {
+        started.resolve();
+        return beta.promise;
+      }
+      return { ...(await fake.runner(req)), costUsd: 0.001 };
+    };
+    const run = runRound(deps(root, dir, runner, git), {
+      ...opts,
+      maxCostUsd: 0.04,
+      type: "a",
+      description: "x",
+    });
+    await started.promise;
+    alpha.resolve({ text: "alpha output", costUsd: 0.015, budgetHit: false });
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(fake.calls).toHaveLength(0);
+    beta.resolve({ text: "beta output", costUsd: 0.001, budgetHit: false });
+    const result = await run;
+    expect(result.exitCode).toBe(0);
+    expect(result.lines[0]).toStartWith("Round 1: kept");
+    expect(git.resets).toBe(0);
+  });
+
   test("refuses a commit that edits the frontmatter before spending anything", async () => {
     const { root, dir } = await withBaseline();
     const claude = fakeClaude({ trainYes: () => [true, true] });
