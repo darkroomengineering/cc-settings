@@ -472,7 +472,7 @@ helpers), plus the production code each test covers. Read the complete test
 and its production owner, callers, and overlapping tests before judging it.
 Read the repo's `AGENTS.md` first; a project rule can make a test a contract.
 
-**Hunt for:** the junk patterns T1–T15 in `references/test-audit.md`. Judge
+**Hunt for:** the junk patterns T1–T19 in `references/test-audit.md`. Judge
 every candidate against that file's retention bar before it becomes a finding.
 
 **Method addition:** fill the evidence record from `references/test-audit.md`
@@ -486,10 +486,10 @@ a few confirmed findings over a long speculative list.
 counts, so duplicate coverage (T6, T7) is visible.
 
 **Extra output:** a "Considered & rejected" entry for every candidate the
-retention bar kept, naming the contract it guards. Recommended remedies are
-deletion, consolidation into a table-driven case, or moving the test to its
-owning boundary; the `tester` agent executes them. Report test LOC and
-production LOC each remedy removes separately.
+retention bar kept, naming the contract it guards. Remedies are deletion,
+a table-driven case, or a move to the owning boundary, with test LOC and
+production LOC removed reported separately. When the user asks to delete or
+prune tests, follow "Prune" in `references/test-audit.md`.
 
 ## Mode: State
 
