@@ -1386,7 +1386,7 @@ describe("runRound commit identity", () => {
         })
       ).exitCode,
     ).toBe(0);
-    const other = { round: 1, branch: git.branch(), head: "f".repeat(40), parent: PARENT };
+    const other = { round: 1, branch: "main", head: "f".repeat(40), parent: PARENT };
     writeFileSync(join(dir, "pending.json"), JSON.stringify(other));
 
     expect(readPending(dir)).toEqual(other);
