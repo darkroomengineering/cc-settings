@@ -58,6 +58,7 @@ export const SkillFrontmatter = z.looseObject({
     .regex(KEBAB_CASE_RE, "name must be kebab-case (a-z, 0-9, single hyphens)"),
   description: z.string().min(1),
   context: SkillContext.optional(),
+  background: z.boolean().optional(),
   agent: z.string().optional(), // delegates to an agent type by name
   "allowed-tools": z.array(z.string()).optional(),
   requires: z.array(SkillRequirement).optional(),
