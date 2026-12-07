@@ -110,6 +110,11 @@ export const CLAUDE_MANIFEST_RECORDS: readonly ClaudeManifestRecord[] = [
     },
     light: { added: ["src/scripts/drive.ts"], removed: [] },
   },
+  {
+    version: 65,
+    full: { added: ["profiles/android.md", "profiles/swift.md"], removed: [] },
+    light: { added: [], removed: [] },
+  },
 ];
 
 export const CODEX_RUNTIME_MANIFEST_RECORDS: readonly RuntimeManifestRecord[] = [
@@ -161,4 +166,5 @@ export const CODEX_RUNTIME_MANIFEST_RECORDS: readonly RuntimeManifestRecord[] = 
     added: ["skills/proof-of-work/references/native.md", "src/scripts/drive.ts"],
     removed: [],
   },
+  { version: 50, added: ["profiles/android.md", "profiles/swift.md"], removed: [] },
 ];
