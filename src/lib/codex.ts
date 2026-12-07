@@ -819,6 +819,33 @@ export const WorkerResultSchema = z.strictObject({
 
 export type WorkerResult = z.infer<typeof WorkerResultSchema>;
 
+const VerificationCommand = z.string().trim().min(1).brand<"VerificationCommand">();
+type VerificationCommand = z.infer<typeof VerificationCommand>;
+
+type Verification =
+  | { kind: "not-run" }
+  | { kind: "passed"; command: VerificationCommand; output: string }
+  | { kind: "failed"; command: VerificationCommand; output: string };
+
+type NormalizedWorkerResult = Omit<WorkerResult, "verify_cmd" | "verify_result"> & {
+  verification: Verification;
+};
+
+function normalizeWorkerResult(raw: WorkerResult): NormalizedWorkerResult {
+  const { verify_cmd, verify_result, ...result } = raw;
+  const command = VerificationCommand.safeParse(verify_cmd);
+  return {
+    ...result,
+    verification: command.success
+      ? {
+          kind: verify_result.passed ? "passed" : "failed",
+          command: command.data,
+          output: verify_result.output_tail,
+        }
+      : { kind: "not-run" },
+  };
+}
+
 /** The JSON Schema handed to `codex exec --output-schema`. */
 export function workerResultJsonSchema(): Record<string, unknown> {
   const { $schema: _, ...schema } = z.toJSONSchema(WorkerResultSchema);
@@ -880,6 +907,7 @@ export interface WorkerTreeState {
 
 export interface WorkerAssessment {
   ready: boolean;
+  verification: Verification;
   /** Why the result is not ready; empty when ready. */
   reasons: string[];
   /** Changed paths the result does not list. The tree may hold earlier uncommitted work,
@@ -892,11 +920,14 @@ const normalizePath = (p: string) => p.trim().replace(/^\.\//, "");
 /** Check a worker's claim against the tree. Ready means: status completed, the check
  *  passed, and the claimed output exists, either as a commit that resolves with no
  *  uncommitted changes left, or as uncommitted changes covering every listed file. */
-export function assessWorkerResult(result: WorkerResult, tree: WorkerTreeState): WorkerAssessment {
+export function assessWorkerResult(raw: WorkerResult, tree: WorkerTreeState): WorkerAssessment {
+  const result = normalizeWorkerResult(raw);
+  const { verification } = result;
   const reasons: string[] = [];
   if (result.status !== "completed") reasons.push(`status is ${result.status}`);
-  if (!result.verify_result.passed) {
-    reasons.push(result.verify_cmd ? `\`${result.verify_cmd}\` failed` : "verification failed");
+  if (verification.kind === "not-run") reasons.push("verification did not run");
+  if (verification.kind === "failed") {
+    reasons.push(`\`${verification.command}\` failed`);
   }
   if (result.blockers.length > 0) reasons.push(`${result.blockers.length} blocker(s) reported`);
   const changed = new Set(tree.changed.map(normalizePath));
@@ -912,5 +943,5 @@ export function assessWorkerResult(result: WorkerResult, tree: WorkerTreeState):
   }
   const listedSet = new Set(listed);
   const undeclared = result.commit ? [] : [...changed].filter((p) => !listedSet.has(p));
-  return { ready: reasons.length === 0, reasons, undeclared };
+  return { ready: reasons.length === 0, verification, reasons, undeclared };
 }

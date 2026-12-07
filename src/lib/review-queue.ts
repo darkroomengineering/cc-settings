@@ -13,9 +13,10 @@
 // the statusline) and a cognitive-surrender proxy — committing a deep queue
 // faster than a real review could plausibly take is flagged on commit.
 //
-// Pure logic only (no I/O) so it's unit-testable; tool-cadence.ts wraps it.
 
+import { randomUUID } from "node:crypto";
 import { intEnv } from "./hook-config.ts";
+import { readState, withStateLock, writeState } from "./hook-runtime.ts";
 
 export type ReviewQueueState =
   | { kind: "empty"; lastHead?: string }
@@ -265,4 +266,69 @@ export function onHeadObserved(
   if (state.lastHead === undefined) return { ...state, lastHead: head };
   if (state.lastHead === head) return state;
   return onCommit(head);
+}
+
+type ReviewQueueEvent =
+  | { kind: "spawn"; now: number; max: number }
+  | { kind: "drain"; head?: string }
+  | { kind: "observe-head"; head?: string };
+
+export function reduceReviewQueue(
+  state: ReviewQueueState,
+  event: ReviewQueueEvent,
+): ReviewQueueState {
+  switch (event.kind) {
+    case "spawn": {
+      const next = onAgentSpawn(state, event.now);
+      return shouldNudge(next, event.max, event.now) ? onNudged(next, event.now) : next;
+    }
+    case "drain":
+      return onCommit(event.head);
+    case "observe-head":
+      return onHeadObserved(state, event.head);
+  }
+}
+
+const QUEUE_STATE = "review-queue.json";
+
+async function readQueueEntry() {
+  const raw = await readState<unknown>(QUEUE_STATE, null);
+  const revision =
+    typeof raw === "object" &&
+    raw !== null &&
+    "headRevision" in raw &&
+    typeof raw.headRevision === "string"
+      ? raw.headRevision
+      : undefined;
+  return { state: parseReviewQueueState(raw), revision };
+}
+
+export async function updateReviewQueue(
+  event: () => ReviewQueueEvent,
+  observed?: { revision: string | undefined },
+): Promise<{ before: ReviewQueueState; after: ReviewQueueState }> {
+  return withStateLock(QUEUE_STATE, async () => {
+    const { state: before, revision } = await readQueueEntry();
+    if (observed && observed.revision !== revision) return { before, after: before };
+    const input = event();
+    const after = reduceReviewQueue(before, input);
+    if (after !== before) {
+      await writeState(QUEUE_STATE, {
+        ...serializeReviewQueueState(after),
+        // A spawn can proceed during Git resolution without invalidating the HEAD baseline.
+        headRevision: input.kind === "spawn" ? revision : randomUUID(),
+      });
+    }
+    return { before, after };
+  });
+}
+
+export async function reconcileReviewQueue(
+  resolveHead: () => Promise<string | undefined>,
+  pendingOnly = false,
+): Promise<void> {
+  const { state, revision } = await readQueueEntry();
+  if (pendingOnly && state.kind === "empty") return;
+  const head = await resolveHead();
+  if (head) await updateReviewQueue(() => ({ kind: "observe-head", head }), { revision });
 }

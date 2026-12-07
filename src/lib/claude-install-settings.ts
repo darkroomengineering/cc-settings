@@ -8,7 +8,6 @@ import { Settings } from "../schemas/settings.ts";
 import { type EngineDescriptor, ensureEngineInstalled } from "./code-intel-engine.ts";
 import { debug, info, progressArrow, progressOk, warn, withProgress } from "./colors.ts";
 import { composeSettings } from "./compose-settings.ts";
-import { gitCowUsable } from "./git-cow.ts";
 import { writeFingerprint as writeHooksFingerprint } from "./hooks-fingerprint.ts";
 import { atomicWriteJson, readJsonOrNull } from "./json-io.ts";
 import { applyLightProfile, type Profile, stripManagedSettings } from "./light-profile.ts";
@@ -22,7 +21,7 @@ import {
 import { ensureSystemPackage, getInstallHint } from "./packages.ts";
 import { appliedByMerge, appliedOverrides, readPersonalOverrides } from "./personal-overrides.ts";
 import { ensurePinnedTool, TLDR_CODE_TOOL } from "./pinned-tools.ts";
-import { CLAUDE_DIR, hasCommand } from "./platform.ts";
+import { CLAUDE_DIR, hasCommand, isWindows } from "./platform.ts";
 import {
   collectText,
   KILL_DRAIN_GRACE_MS,
@@ -35,9 +34,6 @@ import { mergeSettings, printMergeAccounting } from "./settings-merge.ts";
 
 const WORKTREE_EVENTS = ["WorktreeCreate", "WorktreeRemove"] as const;
 
-/** The composed settings, minus the worktree-cow.ts hooks when git-cow is not
- *  usable. A hook a previous install wired survives as a user extra, and still
- *  works: create falls back to `git worktree add`. */
 export function withWorktreeHooks<T extends { hooks?: Record<string, unknown> }>(
   settings: T,
   wire: boolean,
@@ -160,7 +156,9 @@ export async function installSettings(
   // when their script is already installed.
   const settingsForMerge = withWorktreeHooks(
     composedForMerge,
-    gitCowUsable() && existsSync(join(CLAUDE_DIR, "src", "hooks", "worktree-cow.ts")),
+    !isWindows() &&
+      existsSync(join(CLAUDE_DIR, "src", "hooks", "worktree-cow.ts")) &&
+      existsSync(join(CLAUDE_DIR, "src", "lib", "cow-worktree.ts")),
   );
   // The previous team's contribution lets the merge decide three-way: prune
   // env keys cc-settings retired, and move values still equal to what that

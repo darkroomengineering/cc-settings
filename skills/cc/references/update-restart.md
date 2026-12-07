@@ -47,7 +47,7 @@ jq -n --arg cwd "<session's primary working directory>" --arg version "$LATEST" 
   '{cwd: $cwd, version: $version, at: $at,
     restartFor: ($restart | split("\n") | map(select(. != ""))),
     handoff: (if $handoff == "" then null else $handoff end)} | with_entries(select(.value != null))' \
-  > "$HOME/.claude/tmp/update-resume.json"
+  | bun "$HOME/.claude/src/lib/update-resume.ts"
 ```
 
 Tell the user which files need the restart, then the one action: run `/restart`

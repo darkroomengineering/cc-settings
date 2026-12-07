@@ -11,7 +11,7 @@
 		"typecheck": "bun check",
 		"typecheck:plugins": "tsc -p plugins/compaction-trigger/tsconfig.json && tsc -p plugins/context-report/tsconfig.json && tsc -p plugins/drift-fuse/tsconfig.json",
 		"test": "bun test --parallel --path-ignore-patterns '**/*.acceptance.test.ts' && bun run test:acceptance",
-		"test:acceptance": "bun test tests/codex-package.acceptance.test.ts",
+		"test:acceptance": "bun test tests/codex-package.acceptance.test.ts tests/antigravity-package.acceptance.test.ts",
 		"test:safety-net": "bun test tests/safety-net.test.ts",
 		"lint": "biome check .",
 	"lint:all": "bun audit && bun run lint && bun run lint:skills && bun run lint:agents && bun run lint:profiles && bun run lint:shortcuts && bun run lint:links && bun run lint:knowledge tests/fixtures/knowledge",

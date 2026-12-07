@@ -69,8 +69,9 @@ const CODEX_EXTRAS = [
   "rules/windows-design.md",
 ];
 // Hooks and scripts only Claude Code runs (dispatcher handlers, Claude-only hooks such as the
-// git-cow worktree hook, the browser sign-in helper, the /audit grader); Codex never calls them.
+// worktree hook, the browser sign-in helper, the /audit grader); Codex never calls them.
 const CLAUDE_ONLY_SOURCES = [
+  "src/hooks/agent-priority.ts",
   "src/hooks/ask-gate.ts",
   "src/hooks/browser-close.ts",
   "src/hooks/browser-guard.ts",
@@ -84,6 +85,7 @@ const CLAUDE_ONLY_SOURCES = [
   "src/hooks/visual-proof.ts",
   "src/hooks/worktree-cow.ts",
   "src/lib/cache-cold.ts",
+  "src/lib/cow-worktree.ts",
   "src/scripts/browser-signin.ts",
   "src/scripts/grade-findings.ts",
 ];

@@ -19,6 +19,7 @@ test("setup bakes known sorted overrides into fingerprinted hooks and replaces t
     const path = join(dir, "settings.json");
     const overridesPath = join(dir, "personal-overrides.json");
     const base = `${MANAGED_BUN_PREFIX}"$HOME/.claude/src/hooks/dispatch.ts" PreToolUse`;
+    const cap = `${MANAGED_BUN_PREFIX}"$HOME/.claude/src/hooks/agent-priority.ts" cap`;
     const commands = async () => {
       const settings = JSON.parse(await readFile(path, "utf8"));
       return settings.hooks.PreToolUse.filter(
@@ -26,7 +27,7 @@ test("setup bakes known sorted overrides into fingerprinted hooks and replaces t
       ).flatMap((g: { hooks: { command: string }[] }) => g.hooks.map((h) => h.command));
     };
     await mergeSettings(path, hooks, path);
-    expect(await commands()).toEqual([base]);
+    expect(await commands()).toEqual([base, cap]);
     await writeFile(
       overridesPath,
       JSON.stringify({
@@ -44,6 +45,7 @@ test("setup bakes known sorted overrides into fingerprinted hooks and replaces t
     await mergeSettings(path, hooks, path, { personalOverrides: readPersonalOverrides(dir) });
     expect(await commands()).toEqual([
       `${base} --safety-net-allow=git-discard-worktree,git-stash-clear`,
+      cap,
     ]);
     const settings = JSON.parse(await readFile(path, "utf8"));
     const record = await writeFingerprint(settings, dir);
@@ -51,10 +53,10 @@ test("setup bakes known sorted overrides into fingerprinted hooks and replaces t
     await writeFile(overridesPath, JSON.stringify({ safetyNet: { allow: ["git-push-main"] } }));
     expect((await verifyAgainstSettings(path, dir)).status).toBe("match");
     await mergeSettings(path, hooks, path, { personalOverrides: readPersonalOverrides(dir) });
-    expect(await commands()).toEqual([`${base} --safety-net-allow=git-push-main`]);
+    expect(await commands()).toEqual([`${base} --safety-net-allow=git-push-main`, cap]);
     expect((await verifyAgainstSettings(path, dir)).status).toBe("mismatch");
     await mergeSettings(path, hooks, path, { personalOverrides: { safetyNet: { allow: [] } } });
-    expect(await commands()).toEqual([base]);
+    expect(await commands()).toEqual([base, cap]);
     await rm(overridesPath);
     await writeFile(overridesPath, "invalid");
     await writeFingerprint(JSON.parse(await readFile(path, "utf8")), dir);

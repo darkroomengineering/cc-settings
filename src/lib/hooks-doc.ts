@@ -264,10 +264,12 @@ export async function updateHooksDoc(
 export const HOOK_DESCRIPTIONS: Record<string, string> = {
   "UserPromptSubmit dispatch UserPromptSubmit": "Runs the prompt handlers in one process.",
   "PreToolUse dispatch PreToolUse": "Runs the matching tool guards and advisory handlers.",
+  "PreToolUse agent-priority cap": "Waits for a build slot before a matching Bash command.",
   "PostToolUse dispatch PostToolUse": "Runs the matching handlers after a successful tool call.",
   "SessionStart verify-hooks":
     "Checks the installed hook fingerprint and reports safety-net overrides.",
   "SessionStart session-start": "Reports memory and Git push setup and warms the TLDR index.",
+  "SessionStart agent-priority priority": "Sets the Claude Code process nice value to at least 10.",
   "SessionStart codex-verify": "Checks Codex CLI login for the statusline badge.",
   "SessionStart cache-cold": "Warns of a large cache write when a session resumes or forks.",
   "UserPromptSubmit cache-cold": "Warns before a prompt resends a large, uncached context.",
@@ -304,8 +306,8 @@ export const HOOK_DESCRIPTIONS: Record<string, string> = {
   "PostToolUseFailure post-failure": "Logs tool failures and updates the escalation tallies.",
   "PreCompact handoff create --from-hook": "Saves task state before compaction.",
   "PostCompact post-compact": "Attaches the native compaction summary to the session's handoff.",
-  "WorktreeCreate worktree-cow create": "Creates a copy-on-write worktree using git-cow.",
-  "WorktreeRemove worktree-cow remove": "Removes a discarded worktree and warms the git-cow spare.",
+  "WorktreeCreate worktree-cow create": "Creates a copy-on-write worktree.",
+  "WorktreeRemove worktree-cow remove": "Removes a discarded worktree.",
   "Stop ask-gate": "Blocks a turn ending in a prose question that should use AskUserQuestion.",
   "SubagentStart swarm-log start": "Logs the subagent spawn.",
   "SubagentStop swarm-log stop": "Logs the subagent stop.",

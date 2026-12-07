@@ -116,8 +116,7 @@ async function withSpareLock(spare: Spare, work: () => Promise<void>): Promise<v
   );
   if (!lock) return;
   try {
-    // git-cow's Rust File::lock uses flock on macOS and Linux. Warming can use
-    // the spare without its path appearing in argv.
+    // The spare's owner uses flock and can warm it without its path appearing in argv.
     const { dlopen } = await import("bun:ffi");
     const libc = dlopen(flockLibrary, { flock: { args: ["i32", "i32"], returns: "i32" } });
     let acquired: boolean;

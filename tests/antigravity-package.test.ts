@@ -1,0 +1,74 @@
+import { expect, test } from "bun:test";
+import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+  ANTIGRAVITY_RULE_BYTES,
+  assertAntigravityRuleSize,
+} from "../src/lib/antigravity-package.ts";
+import { parseFrontmatter } from "../src/lib/frontmatter.ts";
+
+const ROOT = join(import.meta.dir, "..");
+
+test("the package carries the shared skills and agents, rules, hooks and MCP servers", async () => {
+  const home = await mkdtemp(join(tmpdir(), "cc-agy-package-test-"));
+  const destination = join(home, "plugin");
+  try {
+    const build = Bun.spawnSync(
+      [
+        process.execPath,
+        "-e",
+        'import { buildAntigravityPackage } from "./src/lib/antigravity-package.ts"; await buildAntigravityPackage(Bun.argv[1], Bun.argv[2], "16.10.0", Bun.argv[3]);',
+        ROOT,
+        destination,
+        home,
+      ],
+      {
+        cwd: ROOT,
+        env: { ...process.env, CC_SKIP_DEPS: "1" },
+      },
+    );
+    expect(build.exitCode, build.stderr.toString()).toBe(0);
+    const read = (path: string) => readFile(join(destination, path), "utf8");
+    expect(JSON.parse(await read("plugin.json"))).toMatchObject({ name: "darkroom" });
+    expect(await read("rules/AGENTS.md")).toBe(await readFile(join(ROOT, "AGENTS.md"), "utf8"));
+    expect(parseFrontmatter(await read("rules/darkroom-antigravity.md"))).toEqual({
+      trigger: "always_on",
+    });
+    expect(await read("skills/codex/SKILL.md")).toBe(
+      await readFile(join(ROOT, "skills/codex/SKILL.md"), "utf8"),
+    );
+    expect((await readdir(join(destination, "agents"))).sort()).toEqual(
+      (await readdir(join(ROOT, "agents"))).sort(),
+    );
+    expect(parseFrontmatter(await read("agents/implementer.md"))).toEqual({
+      name: "implementer",
+      description: expect.any(String),
+      mainAgent: false,
+      subagent: true,
+      tools: ["read_file", "write_file", "edit_file", "run_command", "manage_task"],
+    });
+    expect(JSON.parse(await read("hooks.json"))).toMatchObject({
+      darkroom: { PreToolUse: expect.any(Array) },
+    });
+    expect(JSON.parse(await read("mcp_config.json"))).toEqual({
+      mcpServers: {
+        figma: { serverUrl: "https://mcp.figma.com/mcp" },
+        context7: { serverUrl: "https://mcp.context7.com/mcp/oauth" },
+        tldr: { command: "tldr-mcp", args: ["--project", "."] },
+      },
+    });
+  } finally {
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+test("both Antigravity rules enforce the byte limit for multibyte text", () => {
+  for (const path of ["rules/AGENTS.md", "rules/darkroom-antigravity.md"]) {
+    const max = "é".repeat(ANTIGRAVITY_RULE_BYTES / 2);
+    expect(() => assertAntigravityRuleSize(path, max)).not.toThrow();
+    expect(() => assertAntigravityRuleSize(path, `${max}x`)).toThrow(
+      `Antigravity rule ${path} is 24001 bytes (limit 24000)`,
+    );
+  }
+});

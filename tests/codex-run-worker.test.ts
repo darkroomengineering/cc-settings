@@ -163,6 +163,18 @@ describe("codex-run.ts exec worker result", () => {
     expect(run.stdout).toContain("verify: bun test → passed");
   });
 
+  test("a passing claim without a verification command is not ready", async () => {
+    for (const verify_cmd of ["", "  "]) {
+      const run = await runCodexRun(["exec", "add b.ts"], {
+        result: result({ verify_cmd }),
+        touch: "b.ts",
+      });
+      expect(run.code, run.stderr).toBe(0);
+      expect(run.stdout).toContain("ready: no");
+      expect(run.stdout).toContain("verify: not run");
+    }
+  });
+
   test("a completed claim with a clean tree and no commit is not ready", async () => {
     const run = await runCodexRun(["exec", "add b.ts"], { result: result() });
     expect(run.code, run.stderr).toBe(0);

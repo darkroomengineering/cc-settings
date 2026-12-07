@@ -2,6 +2,7 @@
 // parsing (hook input and tool_input) with env fallback, ~/.claude/tmp/<name>.json
 // state IO, top-level fail-open wrapper.
 
+import { Database } from "bun:sqlite";
 import { writeSync } from "node:fs";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
@@ -109,14 +110,46 @@ export async function readValidatedState<T>(
 
 /** Atomic write to ~/.claude/tmp/<name> (`name` may include a subdirectory). Creates the dir if missing.
  *  Uses a tmp-file + rename so a crash never leaves a half-written target. */
-export async function writeState(name: string, data: unknown): Promise<void> {
-  const target = join(TMP_DIR, name);
+export async function writeState(name: string, data: unknown, tmpDir = TMP_DIR): Promise<void> {
+  const target = join(tmpDir, name);
   await mkdir(dirname(target), { recursive: true });
   // pid + a per-process counter: two writes in one process can start in the
   // same millisecond and must never share a temp file.
   const tmp = join(dirname(target), `.${process.pid}-${++tmpWrites}.tmp`);
   await writeFile(tmp, JSON.stringify(data));
   await rename(tmp, target);
+}
+
+export async function withStateLock<T>(
+  name: string,
+  operation: () => Promise<T>,
+  tmpDir = TMP_DIR,
+  waitMs = 20_000,
+): Promise<T> {
+  const path = join(tmpDir, `${name}.lock.sqlite`);
+  await mkdir(dirname(path), { recursive: true });
+  const db = new Database(path);
+  try {
+    const deadline = performance.now() + waitMs;
+    for (;;) {
+      try {
+        // SQLite releases the writer lock when the connection or process exits.
+        db.run("BEGIN IMMEDIATE");
+        break;
+      } catch (error) {
+        if (
+          !(error instanceof Error && "code" in error && error.code === "SQLITE_BUSY") ||
+          performance.now() >= deadline
+        ) {
+          throw error;
+        }
+        await Bun.sleep(5);
+      }
+    }
+    return await operation();
+  } finally {
+    db.close();
+  }
 }
 
 /** Parse the tool input of a PreToolUse/PostToolUse payload. Claude Code

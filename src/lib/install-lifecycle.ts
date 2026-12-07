@@ -2,6 +2,13 @@ import { realpath, rm } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import {
+  listAntigravityBackupIds,
+  restoreAntigravityCompensation,
+  rollbackAntigravity,
+  uninstallAntigravity,
+} from "./antigravity-install.ts";
+import { antigravityPaths, validateAntigravityStatePaths } from "./antigravity-state.ts";
+import {
   assertClaudeLifecycleOwnershipUnchanged,
   type ClaudeLifecycleOwnershipSnapshot,
   type ClaudeSharedExplicitDrift,
@@ -33,7 +40,6 @@ import {
 } from "./codex-install.ts";
 import { error, info, phase, success, warn } from "./colors.ts";
 import { composeSettings } from "./compose-settings.ts";
-import { installGitCow } from "./git-cow.ts";
 import { writeSrcManifest } from "./hooks-fingerprint.ts";
 import {
   ClaudePrewriteOwnershipChangedError,
@@ -50,7 +56,12 @@ import {
   preflightInstallSource,
 } from "./install-fs.ts";
 import { acquireInstallLock, InstallLockError } from "./install-lock.ts";
-import { type InstallArgs, type InstallTarget, includesTarget } from "./install-types.ts";
+import {
+  type InstallArgs,
+  includesTarget,
+  isCombinedTarget,
+  type ResolvedInstallTarget,
+} from "./install-types.ts";
 import { atomicWriteJson, readJsonOrNull } from "./json-io.ts";
 import { stripManagedSettings } from "./light-profile.ts";
 import {
@@ -59,7 +70,7 @@ import {
   pruneSettingsMcpServers,
   removeManagedMcpServers,
 } from "./mcp.ts";
-import { CLAUDE_DIR, getTimestamp, os } from "./platform.ts";
+import { CLAUDE_DIR, createInstallBackupId as createSharedBackupId, os } from "./platform.ts";
 import { isInteractive, promptYn } from "./prompts.ts";
 import { installRsrc } from "./rsrc.ts";
 import {
@@ -74,12 +85,7 @@ import {
 import { readSettingsBaseline } from "./settings-baseline.ts";
 import { type ParsedSentinel, readDestructiveSentinel } from "./version-delta.ts";
 
-let sharedBackupSequence = 0;
-
-export function createSharedBackupId(): string {
-  const now = new Date();
-  return `${getTimestamp(now)}-${String(now.getMilliseconds()).padStart(3, "0")}-${process.pid}-${sharedBackupSequence++}`;
-}
+export { createSharedBackupId };
 
 // --- Auto-update enrollment ----------------------------------------------
 
@@ -301,12 +307,13 @@ type CombinedOperation = "install" | "rollback" | "uninstall";
 
 interface CombinedHeld {
   codex: string | null;
+  antigravity: string | null;
   autoUpdate: AutoUpdateStateSnapshot | null;
   drift: ClaudeSharedExplicitDrift;
 }
 
 /**
- * One combined Claude/Codex lifecycle. Compensation restores Codex in every
+ * Compensation restores the other selected products in every
  * phase, Claude files from "files" on, and the auto-update job only in
  * "scheduler". `baseline` is the shared-state snapshot taken when the scheduler
  * step began; null once its drift has been recorded.
@@ -324,6 +331,7 @@ export type CombinedTxnEvent =
   | { type: "autoUpdate"; snapshot: AutoUpdateStateSnapshot | null }
   | { type: "claude"; compensation: PreparedClaudeRollback }
   | { type: "codex"; compensation: string | null }
+  | { type: "antigravity"; compensation: string }
   | { type: "drift"; drift: ClaudeSharedExplicitDrift }
   | { type: "files" }
   | { type: "scheduler"; baseline: ClaudeSharedExplicitSnapshot }
@@ -334,12 +342,13 @@ function advanceCombinedTxn(txn: CombinedTxn, event: CombinedTxnEvent): Combined
     case "autoUpdate":
     case "claude":
     case "codex":
+    case "antigravity":
       if (txn.phase !== "unstarted") {
         throw new Error(`Combined ${event.type} compensation must be held before Claude mutates`);
       }
       if (event.type === "autoUpdate") return { ...txn, autoUpdate: event.snapshot };
       if (event.type === "claude") return { ...txn, claude: event.compensation };
-      return { ...txn, codex: event.compensation };
+      return { ...txn, [event.type]: event.compensation };
     case "drift":
       return { ...txn, drift: { ...txn.drift, ...event.drift } };
     case "files":
@@ -362,6 +371,13 @@ function advanceCombinedTxn(txn: CombinedTxn, event: CombinedTxnEvent): Combined
 
 async function restoreCombinedAfterClaudeFailure(txn: CombinedTxn, cause: unknown): Promise<void> {
   const restoreFailures: unknown[] = [];
+  if (txn.antigravity) {
+    try {
+      await restoreAntigravityCompensation(txn.antigravity);
+    } catch (restoreCause) {
+      restoreFailures.push(restoreCause);
+    }
+  }
   if (txn.codex) {
     try {
       await restoreCodexCompensation(txn.codex);
@@ -393,7 +409,7 @@ async function restoreCombinedAfterClaudeFailure(txn: CombinedTxn, cause: unknow
   if (restoreFailures.length > 0) {
     throw new AggregateError(
       [cause, ...restoreFailures],
-      "Combined Claude/Codex operation failed and exact compensation was incomplete",
+      "Combined install operation failed and exact compensation was incomplete",
     );
   }
 }
@@ -434,6 +450,7 @@ export function createCombinedTxn(operation: CombinedOperation): CombinedTransac
     phase: "unstarted",
     claude: null,
     codex: null,
+    antigravity: null,
     autoUpdate: null,
     drift: {},
   };
@@ -442,9 +459,16 @@ export function createCombinedTxn(operation: CombinedOperation): CombinedTransac
   };
   const compensate = async (cause: unknown): Promise<void> => {
     const held = txn;
-    if (held.claude === null && held.codex === null) return;
+    if (held.claude === null && held.codex === null && held.antigravity === null) return;
     if (cause instanceof ClaudePrewriteOwnershipChangedError) {
-      await restoreCodexAfterClaudePrewriteChange(held.codex, cause, operation);
+      if (held.antigravity) {
+        await restoreCombinedAfterClaudeFailure(
+          { ...held, phase: "unstarted", claude: null },
+          cause,
+        );
+      } else {
+        await restoreCodexAfterClaudePrewriteChange(held.codex, cause, operation);
+      }
       return;
     }
     if (held.phase === "scheduler" && held.baseline) {
@@ -497,34 +521,40 @@ export function createCombinedTxn(operation: CombinedOperation): CombinedTransac
 }
 
 export async function runSelectedRollback(
-  target: Exclude<InstallTarget, "auto">,
+  target: ResolvedInstallTarget,
   backup: string | true,
   sourceDir: string,
 ): Promise<number> {
   let selectedBackup = backup;
-  if (target === "both") {
-    const [claudeIds, codexIds] = await Promise.all([
+  const combined = isCombinedTarget(target);
+  const antigravity = includesTarget(target, "antigravity");
+  const backupProducts = antigravity ? "selected products" : "Claude/Codex";
+  if (combined) {
+    const [claudeIds, codexIds, antigravityIds] = await Promise.all([
       listClaudeSharedBackupIds(),
-      listCodexSharedBackupIds(),
+      includesTarget(target, "codex") ? listCodexSharedBackupIds() : null,
+      antigravity ? listAntigravityBackupIds() : null,
     ]);
-    const codexIdSet = new Set(codexIds);
-    const commonIds = claudeIds.filter((id) => codexIdSet.has(id));
+    const index = [codexIds, antigravityIds]
+      .filter((ids) => ids !== null)
+      .map((ids) => new Set(ids));
+    const commonIds = claudeIds.filter((id) => index.every((ids) => ids.has(id)));
     if (backup === true) {
       const newestCommonId = commonIds[0];
       if (!newestCommonId) {
-        throw new Error("No paired Claude/Codex backup found for combined rollback");
+        throw new Error(`No paired ${backupProducts} backup found for combined rollback`);
       }
       selectedBackup = newestCommonId;
     } else {
       const matches = commonIds.filter((id) => id.includes(backup));
       if (matches.length === 0) {
         throw new Error(
-          `No paired Claude/Codex backup matches ${backup}. Available paired backups: ${commonIds.slice(0, 5).join(", ") || "none"}`,
+          `No paired ${backupProducts} backup matches ${backup}. Available paired backups: ${commonIds.slice(0, 5).join(", ") || "none"}`,
         );
       }
       if (matches.length > 1) {
         throw new Error(
-          `Paired Claude/Codex backup target ${backup} is ambiguous. Use a longer or full backup ID.`,
+          `Paired ${backupProducts} backup target ${backup} is ambiguous. Use a longer or full backup ID.`,
         );
       }
       selectedBackup = matches[0] as string;
@@ -556,13 +586,14 @@ export async function runSelectedRollback(
   if (typeof claudePreparation === "number") return claudePreparation;
 
   let restoredCodexBackup: string | null = null;
-  const backupId = target === "both" ? createSharedBackupId() : undefined;
+  let restoredAntigravityBackup: string | null = null;
+  const backupId = combined ? createSharedBackupId() : undefined;
   const code = await txn.run(
     [
       async () => {
         if (!claudePreparation) return;
         txn.dispatch({ type: "autoUpdate", snapshot: await snapshotAutoUpdateState() });
-        if (target === "both") {
+        if (combined) {
           await createBackup({
             preserveBackupName: claudePreparation.selectedArchiveName,
             backupId,
@@ -583,6 +614,12 @@ export async function runSelectedRollback(
         restoredCodexBackup = result.restoredBackup;
       },
       async () => {
+        if (!antigravity) return;
+        const result = await rollbackAntigravity(selectedBackup, backupId);
+        txn.dispatch({ type: "antigravity", compensation: result.compensationBackup });
+        restoredAntigravityBackup = result.restoredBackup;
+      },
+      async () => {
         if (!claudePreparation) return;
         txn.dispatch({ type: "files" });
         return claudePreparation.execute();
@@ -594,21 +631,23 @@ export async function runSelectedRollback(
   );
   if (code !== 0) return code;
   if (restoredCodexBackup) success(`Codex restored from backup ${restoredCodexBackup}`);
+  if (restoredAntigravityBackup)
+    success(`Antigravity restored from backup ${restoredAntigravityBackup}`);
   return 0;
 }
 
 export async function runSelectedUninstall(
-  target: Exclude<InstallTarget, "auto">,
+  target: ResolvedInstallTarget,
   sourceDir: string,
 ): Promise<number> {
   const claudePreparation = includesTarget(target, "claude")
     ? await prepareClaudeUninstall(sourceDir)
     : null;
   const txn = createCombinedTxn("uninstall");
-  const backupId = target === "both" ? createSharedBackupId() : undefined;
+  const backupId = isCombinedTarget(target) ? createSharedBackupId() : undefined;
   await txn.run([
     async () => {
-      if (includesTarget(target, "claude") && target === "both") {
+      if (includesTarget(target, "claude") && isCombinedTarget(target)) {
         await createBackup({ backupId, managedAbsent: claudePreparation === null });
       }
       if (!claudePreparation) return;
@@ -630,6 +669,10 @@ export async function runSelectedUninstall(
           compensation: await uninstallCodex({ sourceDir, backupId }),
         });
       }
+      if (includesTarget(target, "antigravity")) {
+        const compensation = await uninstallAntigravity(backupId);
+        if (compensation) txn.dispatch({ type: "antigravity", compensation });
+      }
       if (claudeSharedBaseline) {
         txn.dispatch({
           type: "drift",
@@ -647,7 +690,12 @@ export async function runSelectedUninstall(
       );
     },
   ]);
-  success(`Removed cc-settings from ${target === "both" ? "Claude and Codex" : target}`);
+  const products = [
+    ...(includesTarget(target, "claude") ? ["Claude Code"] : []),
+    ...(includesTarget(target, "codex") ? ["Codex"] : []),
+    ...(includesTarget(target, "antigravity") ? ["Antigravity"] : []),
+  ];
+  success(`Removed cc-settings from ${products.join(" + ")}`);
   // Plugins are never auto-removed (a user may still want fast-jev-compaction
   // or compaction-trigger without the rest of cc-settings) — just point at
   // the command that does.
@@ -668,7 +716,6 @@ export async function runSelectedUninstall(
 /** Answers to the optional-tool questions setup asks before the install;
  *  undefined means the question was not asked. */
 export interface OptionalToolAnswers {
-  gitCow?: boolean;
   rsrc?: boolean;
 }
 
@@ -703,7 +750,6 @@ export async function runFullInstall(
   phase("Dependencies");
   await installDependencies(args.profile, engine);
   await installPinnedTools(args.profile);
-  await installGitCow(args.profile, optionalTools.gitCow, args.fresh);
   await installRsrc(args.profile, optionalTools.rsrc, args.fresh);
   printPreflightReport(checkCliTools());
 
@@ -739,12 +785,13 @@ export async function runFullInstall(
   return await hashInstalledProfileFiles(args.sourceDir, args.profile);
 }
 
-function installLockPaths(target: Exclude<InstallTarget, "auto">): string[] {
+function installLockPaths(target: ResolvedInstallTarget): string[] {
   const paths: string[] = [];
   if (includesTarget(target, "claude")) paths.push(join(CLAUDE_DIR, "tmp", "install.lock"));
   if (includesTarget(target, "codex")) {
     paths.push(join(codexInstallPaths().codexHome, "tmp", "install.lock"));
   }
+  if (includesTarget(target, "antigravity")) paths.push(antigravityPaths().lock);
   return [...new Set(paths)].sort();
 }
 
@@ -752,11 +799,12 @@ function installLockPaths(target: Exclude<InstallTarget, "auto">): string[] {
  *  Returns 1 with a message if another install already holds it; otherwise
  *  returns fn's exit code and releases locks in reverse acquisition order. */
 export async function underInstallLock(
-  target: Exclude<InstallTarget, "auto">,
+  target: ResolvedInstallTarget,
   fn: () => Promise<number>,
 ): Promise<number> {
   if (includesTarget(target, "claude")) await validateClaudeInstallBoundaries();
   if (includesTarget(target, "codex")) await validateCodexInstallBoundaries();
+  if (includesTarget(target, "antigravity")) await validateAntigravityStatePaths();
   const releases: Array<() => Promise<void>> = [];
   const releaseAll = async (): Promise<unknown[]> => {
     const failures: unknown[] = [];
