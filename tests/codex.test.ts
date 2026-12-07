@@ -1098,8 +1098,9 @@ describe("assessWorkerResult", () => {
   });
 
   test("completed, passed, uncommitted changes covering the listed files: ready", () => {
-    expect(assessWorkerResult(workerResult(), tree(["src/a.ts"]))).toEqual({
+    expect<object>(assessWorkerResult(workerResult(), tree(["src/a.ts"]))).toEqual({
       ready: true,
+      verification: { kind: "passed", command: "bun test", output: "3 pass" },
       reasons: [],
       undeclared: [],
     });

@@ -75,11 +75,14 @@ async function workerResultSummary(lastMessage: string): Promise<string> {
     // Not a git repo: the claim cannot be checked against a tree.
   }
   const a = assessWorkerResult(r, { changed, commitExists });
+  const { verification } = a;
   const lines = [
     header,
     `ready: ${a.ready ? "yes" : "no"}`,
     `status: ${r.status}`,
-    `verify: ${r.verify_cmd || "(none)"} → ${r.verify_result.passed ? "passed" : "failed"}`,
+    verification.kind === "not-run"
+      ? "verify: not run"
+      : `verify: ${verification.command} → ${verification.kind}`,
     ...a.reasons.map((reason) => `not ready: ${reason}`),
     ...r.blockers.map((b) => `blocker: ${b}`),
     ...(a.undeclared.length ? [`changed but not listed: ${a.undeclared.join(", ")}`] : []),
