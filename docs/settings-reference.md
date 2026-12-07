@@ -742,7 +742,7 @@ Class column: **G** = General, **E** = Enterprise/Managed, **A** = Auth/Provider
 | `enabledPlugins` | Record\<string,boolean\> | G | Plugins to enable, keyed `"<plugin>@<marketplace>"` |
 | `enforceAvailableModels` | boolean | E | Make the `availableModels` allowlist also constrain the Default model; user/project cannot widen a managed list (v2.1.175) |
 | `env` | Record\<string,string\> | G | Environment variables injected into every session |
-| `extraKnownMarketplaces` | object | E | Register additional marketplaces without installing them; map of marketplace ID → source object |
+| `extraKnownMarketplaces` | object | E | Register additional marketplaces without installing them; map of marketplace ID → `{ source, autoUpdate }`. cc-settings sets `autoUpdate: true` on its own entry so its clone in `~/.claude/plugins/marketplaces` follows `main`; third-party marketplaces default to off |
 | `fallbackModel` | string \| string[] | G | Up to three fallback models tried in order when the primary is overloaded/unavailable; settings.json counterpart of `--fallback-model` (v2.1.166) |
 | `fastModePerSessionOptIn` | boolean | G | Per-session fast-mode opt-in flag |
 | `feedbackDrafts` | `"notify"` \| `"quiet"` \| `"off"` | U | Claude-drafted feedback via SendFeedback: card, silent, or tool removed (v2.1.247) |
