@@ -18,8 +18,8 @@ read-only setup check.
 
 ## Install Codex
 
-The default target is `auto`. It installs both Claude Code and Codex when the `codex` executable is
-on `PATH`, and Claude Code only otherwise.
+The default target is `auto`. It selects Claude Code and detects `codex` and `agy` on `PATH`.
+Use `--target=both` to select Claude Code and Codex explicitly.
 
 ```bash
 # Default target selection

@@ -18,6 +18,7 @@ Start with [the repository README](../README.md) to install and learn the daily 
 | [Troubleshooting](./troubleshooting.md) | Installed users | Canonical | Health checks, hook trust, missing tools, host boundaries, rollback, and uninstall |
 | [What is shaping Claude](./whats-on.md) | Claude Code users | Canonical | Read-only inspection of installed user-scope behavior |
 | [Codex support](./codex.md) | Codex users | Supporting | Codex-native installation and lifecycle details |
+| [Antigravity support](./antigravity.md) | Antigravity users | Supporting | Plugin and global installation, skill invocation, hook coverage, and lifecycle |
 | [GitHub workflow](./github-workflow.md) | Teams using GitHub | Supporting | Issues, Projects, branch links, handoffs, and progress updates |
 | [Knowledge system](./knowledge-system.md) | Darkroom teammates | Canonical | Shared knowledge versus local memory and the `share-learning` prerequisite |
 | [Profiles](./profiles.md) | Web, mobile, desktop, and 3D teams | Supporting | What profile files mean and what each stack profile covers |

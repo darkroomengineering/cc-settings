@@ -4,13 +4,12 @@
 > **Purpose:** document requirements, choices, flags, side effects, ownership, rollback, and uninstall
 > **Status:** canonical installer reference
 
-One installer configures Claude Code, Codex, or both. Preview from a checkout when you want to see
-every planned action before the installer changes product state.
+One installer configures Claude Code, Codex, and Antigravity. Preview from a checkout when you
+want to see every planned action before the installer changes product state.
 
 ```mermaid
 flowchart LR
-    A[Choose host] --> B{Claude, Codex, or both?}
-    B --> C{Full or light?}
+    A[Choose hosts] --> C{Full or light for Claude and Codex?}
     C --> D[Preview with dry-run]
     D --> E[Install managed files]
     E --> F[Restart host]
@@ -27,6 +26,7 @@ Install and authenticate at least one supported product first:
 
 - [Claude Code setup](https://docs.anthropic.com/en/docs/claude-code/getting-started)
 - [Codex CLI](https://developers.openai.com/codex/cli/)
+- [Antigravity setup](./antigravity.md)
 
 cc-settings also needs Git and Bun 1.2.21 or newer. The shell and PowerShell bootstraps install Bun
 when it is missing. That may create `~/.bun`; cc-settings uninstall does not remove Bun. The
@@ -117,20 +117,22 @@ On Windows, use `.\setup.ps1` in place of `bash setup.sh`.
 
 ## Select a target
 
-Use `--target=auto|claude|codex|both` with installation and every lifecycle command. Unknown flags
-and invalid values fail closed before either product changes.
+Use `--target=auto|claude|codex|antigravity|both|all` with installation and every lifecycle
+command. Unknown flags and invalid values fail before any product changes.
 
 | Target | Behavior |
 |---|---|
-| `auto` | Default. Installs both when `codex` is on `PATH`; installs Claude Code only otherwise. |
+| `auto` | Default. Selects Claude Code and detects `codex` and `agy` on `PATH`. |
 | `claude` | Manages only `~/.claude` and the cc-settings-owned Claude entries in `~/.claude.json`. |
 | `codex` | Manages only `$CODEX_HOME`, or `~/.codex` when `CODEX_HOME` is unset. |
+| `antigravity` | Manages the Antigravity plugin or global configuration under `~/.gemini`. |
 | `both` | Manages Claude Code and Codex in one compensated operation. |
+| `all` | Manages Claude Code, Codex, and Antigravity in one compensated operation. |
 
 ## Full and light profiles
 
-Full is the default. `--light` means the smallest useful native layer for each product, so the two
-light profiles are intentionally different.
+Full is the default. `--light` selects the smaller profiles for Claude Code and Codex.
+Antigravity uses its full package whenever selected.
 
 | Surface | Claude light | Claude full | Codex light | Codex full |
 |---|---|---|---|---|
@@ -148,8 +150,8 @@ cc-settings-owned.
 
 Run `bash setup.sh --help` or `.\setup.ps1 --help` for the wrapper you use.
 
-An interactive install asks all of its questions before it changes anything: whether to install
-for Codex too (with `--target=auto`), the TypeSafe key when none is set, daily auto-update on a
+An interactive install asks all of its questions before it changes anything: target selection
+with `--target=auto`, the TypeSafe key when none is set, daily auto-update on a
 first macOS install, whether to install rsrc, and whether to remove skills cc-settings
 no longer ships. After that it runs
 unattended, printing numbered phases and a live spinner with elapsed seconds on each slow step.
@@ -157,7 +159,7 @@ Without a terminal (CI, the auto-update job), it prints plain lines and uses the
 
 | Flag | Effect |
 |---|---|
-| `--target=auto|claude|codex|both` | Select the product boundary. |
+| `--target=auto|claude|codex|antigravity|both|all` | Select the products to manage. |
 | `--source=<dir>` | Use an explicit cc-settings source checkout. The wrappers normally set this. |
 | `--dry-run` | Print the planned operation without changing product state. |
 | `--light` | Install or switch to the light profile. Omit for full. |
@@ -168,7 +170,7 @@ Without a terminal (CI, the auto-update job), it prints plain lines and uses the
 | `--uninstall` | Remove managed state for the selected target and keep backups. |
 | `--auto-update=on|off` | Enable or disable the macOS daily update job. |
 | `--interactive` | Prompt on supported Claude settings conflicts instead of using non-interactive merge defaults. `CC_INTERACTIVE=1` is equivalent. |
-| `--migrate-only` | Run only the Claude settings migration and sentinel path. Codex rejects it; `both` skips Codex. It stops when personal overrides add an entry since the last install; run a full setup for those. |
+| `--migrate-only` | Run only the Claude settings migration and sentinel path. Select a target that includes Claude Code. Changed personal overrides require a full setup. |
 | `--help`, `-h` | Show public wrapper usage and every supported flag. |
 
 ## Side effects and ownership
@@ -287,7 +289,7 @@ bash setup.sh --target=both --uninstall
 Claude and Codex keep separate backup stores. A successful `both` operation gives the paired
 backups one shared ID. Bare combined rollback selects the newest common pair and ignores a newer
 one-sided backup left by a failed operation. An explicit combined timestamp must identify exactly
-one common pair.
+one common pair. `all` uses a shared backup ID across all three product stores.
 
 Rollback restores files and scheduler or plugin state captured in the backup. Uninstall removes
 managed product state and leaves backup stores, Bun, `jq`, the selected products, and manual source
@@ -305,4 +307,5 @@ checkouts in place.
 For a plugin-only install in Claude Code 2.1.337, use `/plugin install <git address>` with a `git@`, `https://`, or `owner/repo` address. An open session can also discover plugins installed from another terminal or by a SessionStart hook without `/reload-plugins`. If your organization blocks the plugin, Claude Code rejects configuration options for it. In VS Code, the install prompts only for required options without defaults, and saving them needs no restart.
 
 See [troubleshooting](./troubleshooting.md) for hook warnings, missing prerequisites, rollback, and
-host-specific inspection.
+host-specific inspection. For Antigravity paths, permission mapping, and hook coverage, see
+[Antigravity support](./antigravity.md).
