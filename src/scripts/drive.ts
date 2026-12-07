@@ -542,64 +542,110 @@ function launch(
   return `agent-device open ${id} --platform android --serial ${serial} --foreground`;
 }
 
-function logCommands(
-  root: string,
-  config: Config,
-  platform: Platform,
+function iosLogCommand(
+  config: IosConfig | undefined,
   device: string,
   since: string | undefined,
   debug: boolean,
+): string[] {
+  const subsystem = config?.logSubsystem;
+  if (!subsystem) throw new Error(`set ios.logSubsystem in ${CONFIG} to select app logs`);
+  const predicate = `subsystem == "${subsystem.replaceAll("\\", "\\\\").replaceAll('"', '\\"')}"`;
+  return [
+    "xcrun",
+    "simctl",
+    "spawn",
+    device,
+    "log",
+    ...(since === undefined ? ["stream", "--level", "info"] : ["show", "--info"]),
+    ...(debug ? ["--debug"] : []),
+    "--style",
+    "compact",
+    "--predicate",
+    predicate,
+    ...(since === undefined ? [] : ["--last", since]),
+  ];
+}
+
+function androidLogSource(
+  root: string,
+  config: Config,
+  device: string,
+  live: boolean,
   run: Runner,
-): string[][] {
-  if (platform === "ios" && config.ios) {
-    const subsystem = config.ios.logSubsystem;
-    if (!subsystem) throw new Error(`set ios.logSubsystem in ${CONFIG} to select app logs`);
-    const predicate = `subsystem == "${subsystem.replaceAll("\\", "\\\\").replaceAll('"', '\\"')}"`;
-    return [
-      [
-        "xcrun",
-        "simctl",
-        "spawn",
-        device,
-        "log",
-        ...(since === undefined ? ["stream", "--level", "info"] : ["show", "--info"]),
-        ...(debug ? ["--debug"] : []),
-        "--style",
-        "compact",
-        "--predicate",
-        predicate,
-        ...(since === undefined ? [] : ["--last", since]),
-      ],
-    ];
-  }
+) {
   if (!config.android) throw new Error("Android is not configured");
   const serial = androidSerial(device, run, root, false);
   const adb = [androidTool("adb"), "-s", serial];
-  const start = since === undefined ? run([...adb, "shell", "date", "+%s.%N"], root).trim() : "";
-  if (since === undefined && !/^\d+\.\d{9}$/.test(start))
+  const start = live ? run([...adb, "shell", "date", "+%s.%N"], root).trim() : "";
+  if (live && !/^\d+\.\d{9}$/.test(start))
     throw new Error("could not read the Android emulator clock");
+
   const id = config.android.applicationId;
-  let pids: string;
+  let user = "";
   try {
-    pids = run([...adb, "shell", "pidof", id], root).trim();
-  } catch (error) {
-    if (error instanceof Error && error.message === "adb failed (exit 1)")
-      throw new Error(`${id} is not running; run drive launch android`);
-    throw error;
+    user = run([...adb, "shell", "am", "get-current-user"], root).trim();
+  } catch {}
+  const listPackages = [
+    ...adb,
+    "shell",
+    "pm",
+    "list",
+    "packages",
+    "-U",
+    ...(/^\d+$/.test(user) ? ["--user", user] : []),
+  ];
+  const packageRow = /^package:(\S+)\s+uid:(\d+(?:,\d+)*)\s*$/gm;
+  const uids = new Set<number>();
+  for (const [, name, values] of run([...listPackages, id], root).matchAll(packageRow)) {
+    if (name !== id || !values) continue;
+    for (const value of values.split(",")) uids.add(Number(value));
   }
-  if (!/^\d+(?:\s+\d+)*$/.test(pids))
-    throw new Error(`${id} is not running; run drive launch android`);
-  return pids
-    .split(/\s+/)
-    .map((pid) => [
-      ...adb,
-      "logcat",
-      ...(since === undefined ? ["-T", start] : ["-d"]),
-      "--pid",
-      pid,
-      "-v",
-      "epoch",
-    ]);
+  if (!uids.size) throw new Error(`${id} is not installed; run drive launch android`);
+
+  const siblings = new Set<string>();
+  for (const [, name, values] of run(listPackages, root).matchAll(packageRow)) {
+    if (name && name !== id && values?.split(",").some((value) => uids.has(Number(value))))
+      siblings.add(name);
+  }
+  let pids: Set<string> | undefined;
+  if (siblings.size) {
+    console.warn(
+      `drive: ${id} shares its UID with ${[...siblings].join(", ")}; following its current processes only`,
+    );
+    let current = "";
+    try {
+      current = run([...adb, "shell", "pidof", id], root).trim();
+    } catch (error) {
+      if (!(error instanceof Error && error.message === "adb failed (exit 1)")) throw error;
+    }
+    if (!/^\d+(?:\s+\d+)*$/.test(current))
+      throw new Error(`${id} is not running; run drive launch android`);
+    pids = new Set(current.split(/\s+/));
+  }
+
+  const argv = [
+    ...adb,
+    "logcat",
+    ...(live ? ["-T", start] : ["-d"]),
+    "-v",
+    "threadtime",
+    "-v",
+    "epoch",
+    "-v",
+    "uid",
+  ];
+  function appEntries(lines: string[]) {
+    return lines.flatMap((line) => {
+      const [, time, uid, user, app, pid] =
+        line.match(/^\s*(\d{9,}\.\d+)\s+(\d+|u(\d+)_a(\d+))\s+(\d+)\s+\d+\s+[VDIWEFS]\s/) ?? [];
+      if (!time || !uid || (pids && !pids.has(pid ?? ""))) return [];
+      const appUid =
+        user === undefined ? Number(uid) : 100_000 * Number(user) + 10_000 + Number(app);
+      return uids.has(appUid) ? [{ line, epoch: Number(time) }] : [];
+    });
+  }
+  return { argv, appEntries };
 }
 
 function logs(
@@ -617,35 +663,26 @@ function logs(
   if (!duration || (unit !== "s" && unit !== "m" && unit !== "h" && unit !== "d"))
     throw new Error("--since expects a duration such as 5m");
   const cutoff = Date.now() / 1000 - Number(duration[1]) * units[unit];
-  const outputs = logCommands(root, config, platform, device, since, debug, run).map((argv) =>
-    run(argv, root),
-  );
-  if (platform === "ios") return outputs.join("\n");
-  const entries: { epoch: number; lines: string[] }[] = [];
-  for (const output of outputs) {
-    let entry: (typeof entries)[number] | undefined;
-    for (const line of output.split("\n")) {
-      const timestamp = line.match(/^\s*(\d{9,}\.\d+)\s/)?.[1];
-      if (timestamp) {
-        const epoch = Number(timestamp);
-        entry = epoch >= cutoff ? { epoch, lines: [line] } : undefined;
-        if (entry) entries.push(entry);
-      } else if (line && !line.startsWith("---------")) {
-        entry?.lines.push(line);
-      }
-    }
-  }
-  return entries
+  if (platform === "ios" && config.ios)
+    return run(iosLogCommand(config.ios, device, since, debug), root);
+  const { argv, appEntries } = androidLogSource(root, config, device, false, run);
+  return appEntries(run(argv, root).split("\n"))
+    .filter(({ epoch }) => epoch >= cutoff)
     .sort((a, b) => a.epoch - b.epoch)
-    .flatMap(({ lines }) => lines)
+    .map(({ line }) => line)
     .join("\n");
 }
 
-async function matchingLog(child: WaitProcess, worker: Worker): Promise<string> {
+async function matchingLog(
+  child: WaitProcess,
+  worker: Worker,
+  selectLines?: (lines: string[]) => string[],
+): Promise<string> {
   const stderr = new Response(child.stderr).text().catch(() => "");
   const reader = child.stdout.getReader();
   const decoder = new TextDecoder();
   const matchLines = (lines: string[]) => {
+    if (selectLines && lines.length) lines = selectLines(lines);
     if (!lines.length) return;
     return new Promise<string | undefined>((resolve, reject) => {
       worker.once("message", resolve);
@@ -727,7 +764,7 @@ async function waitFor(
   };
   const device = selectedDevice ?? defaultDevice(platform, boundedRun, root, print);
   const children: WaitProcess[] = [];
-  const workers: Worker[] = [];
+  let worker: Worker | undefined;
   const start = (argv: string[]) => {
     remaining();
     const child = spawn(argv, root);
@@ -741,20 +778,20 @@ async function waitFor(
       timer = setTimeout(() => reject(timedOut), delay);
     });
     if (pattern) {
-      const commands = logCommands(root, config, platform, device, undefined, false, boundedRun);
+      const android =
+        platform === "android"
+          ? androidLogSource(root, config, device, true, boundedRun)
+          : undefined;
+      const child = start(android?.argv ?? iosLogCommand(config.ios, device, undefined, false));
+      // A backtracking RegExp must not block the deadline that kills the stream.
+      worker = new Worker(import.meta.path, { workerData: pattern.source });
+      worker.unref();
       const match = await Promise.race([
-        Promise.any(
-          commands.map(async (argv) => {
-            const child = start(argv);
-            // A backtracking RegExp must not block the deadline that kills the stream.
-            const worker = new Worker(import.meta.path, { workerData: pattern.source });
-            workers.push(worker);
-            worker.unref();
-            return matchingLog(child, worker);
-          }),
-        ).catch((error: AggregateError) => {
-          throw error.errors[0];
-        }),
+        matchingLog(
+          child,
+          worker,
+          android && ((lines) => android.appEntries(lines).map(({ line }) => line)),
+        ),
         expired,
       ]);
       remaining();
@@ -794,7 +831,7 @@ async function waitFor(
   } finally {
     clearTimeout(timer);
     for (const child of children) child.kill("SIGKILL");
-    for (const worker of workers) void worker.terminate();
+    if (worker) void worker.terminate();
   }
 }
 
