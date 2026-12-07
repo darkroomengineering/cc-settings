@@ -23,6 +23,12 @@ import { ensureSystemPackage, getInstallHint } from "./packages.ts";
 import { appliedByMerge, appliedOverrides, readPersonalOverrides } from "./personal-overrides.ts";
 import { ensurePinnedTool, TLDR_CODE_TOOL } from "./pinned-tools.ts";
 import { CLAUDE_DIR, hasCommand } from "./platform.ts";
+import {
+  collectText,
+  KILL_DRAIN_GRACE_MS,
+  killProcessTree,
+  settlesWithin,
+} from "./process-tree.ts";
 import { isInteractive, promptSecret } from "./prompts.ts";
 import { type SettingsBaseline, writeSettingsBaseline } from "./settings-baseline.ts";
 import { mergeSettings, printMergeAccounting } from "./settings-merge.ts";
@@ -498,12 +504,48 @@ export async function persistTypesafeKeyToSettingsEnv(
   }
 }
 
-type ClaudeCommandResult = {
-  exitCode: number | null;
+interface CommandOutput {
   stdout: string;
   stderr: string;
-  timedOut: boolean;
-};
+}
+
+type PluginChild = Bun.Subprocess<"ignore" | Blob, "pipe", "pipe">;
+type ActivePluginCommand =
+  | { kind: "running"; child: PluginChild }
+  | { kind: "draining"; child: PluginChild; cause: "exit" | "deadline" };
+type ClaudeCommandResult =
+  | ({ kind: "exited"; exitCode: number } & CommandOutput)
+  | ({ kind: "timed-out" } & CommandOutput);
+type PluginCommand = ActivePluginCommand | ClaudeCommandResult;
+type ProcessEvent =
+  | { type: "exit" }
+  | { type: "deadline" }
+  | { type: "finished"; exitCode: number; output: CommandOutput }
+  | { type: "drain-ended"; output: CommandOutput };
+
+function transitionPluginCommand(state: PluginCommand, event: ProcessEvent): PluginCommand {
+  if (state.kind === "exited" || state.kind === "timed-out") return state;
+  if (state.kind === "draining" && state.cause === "deadline") {
+    return event.type === "drain-ended" ? { kind: "timed-out", ...event.output } : state;
+  }
+  switch (event.type) {
+    case "exit":
+      return { kind: "draining", child: state.child, cause: "exit" };
+    case "deadline":
+      if (
+        state.kind === "running" &&
+        state.child.exitCode === null &&
+        state.child.signalCode === null
+      ) {
+        killProcessTree(state.child);
+      }
+      return { kind: "draining", child: state.child, cause: "deadline" };
+    case "finished":
+      return { kind: "exited", exitCode: event.exitCode, ...event.output };
+    case "drain-ended":
+      return state;
+  }
+}
 
 // --- No-op skip detection --------------------------------------------------
 //
@@ -605,7 +647,7 @@ export function decidePluginCommands(
 }
 
 function parsePluginListJson(result: ClaudeCommandResult): ParsedPluginEntry[] | null {
-  if (result.timedOut || result.exitCode !== 0) return null;
+  if (result.kind === "timed-out" || result.exitCode !== 0) return null;
   try {
     const data = JSON.parse(result.stdout);
     if (!Array.isArray(data)) return null;
@@ -628,7 +670,7 @@ function parsePluginListJson(result: ClaudeCommandResult): ParsedPluginEntry[] |
 }
 
 function parseMarketplaceListJson(result: ClaudeCommandResult): ParsedMarketplaceEntry[] | null {
-  if (result.timedOut || result.exitCode !== 0) return null;
+  if (result.kind === "timed-out" || result.exitCode !== 0) return null;
   try {
     const data = JSON.parse(result.stdout);
     if (!Array.isArray(data)) return null;
@@ -748,20 +790,29 @@ async function runClaudeCommand(
     stdout: "pipe",
     stderr: "pipe",
   });
-  let timedOut = false;
-  const timer = setTimeout(() => {
-    timedOut = true;
-    child.kill();
-  }, PLUGIN_INSTALL_TIMEOUT_MS);
+  let state: PluginCommand = { kind: "running", child };
+  const stdout = collectText(child.stdout);
+  const stderr = collectText(child.stderr);
+  const output = () => ({ stdout: stdout.text(), stderr: stderr.text() });
+  const exited = child.exited.then((exitCode) => {
+    state = transitionPluginCommand(state, { type: "exit" });
+    return exitCode;
+  });
+  const finished = Promise.all([exited, stdout.done, stderr.done]);
   try {
-    const [exitCode, stdout, stderr] = await Promise.all([
-      child.exited,
-      new Response(child.stdout).text(),
-      new Response(child.stderr).text(),
-    ]);
-    return { exitCode, stdout, stderr, timedOut };
+    if (await settlesWithin(finished, PLUGIN_INSTALL_TIMEOUT_MS)) {
+      const [exitCode] = await finished;
+      state = transitionPluginCommand(state, { type: "finished", exitCode, output: output() });
+    } else {
+      state = transitionPluginCommand(state, { type: "deadline" });
+      await settlesWithin(finished, KILL_DRAIN_GRACE_MS);
+      state = transitionPluginCommand(state, { type: "drain-ended", output: output() });
+    }
+    if (state.kind === "exited" || state.kind === "timed-out") return state;
+    throw new Error("Plugin command settled without a result");
   } finally {
-    clearTimeout(timer);
+    stdout.cancel();
+    stderr.cancel();
   }
 }
 
@@ -769,7 +820,7 @@ async function runClaudeCommand(
 // with an "already exists"/"already installed" message — that's success, not
 // a failure to warn about.
 function claudeCommandSucceeded(result: ClaudeCommandResult): boolean {
-  if (result.timedOut) return false;
+  if (result.kind === "timed-out") return false;
   if (result.exitCode === 0) return true;
   const combined = `${result.stdout}\n${result.stderr}`.toLowerCase();
   return combined.includes("already exists") || combined.includes("already installed");
@@ -801,7 +852,7 @@ async function storePluginKey(key: string): Promise<void> {
     `apiKey=${key}`,
   ]);
   if (!claudeCommandSucceeded(legacy)) {
-    const detail = (legacy.timedOut ? "timed out" : legacy.stderr || legacy.stdout)
+    const detail = (legacy.kind === "timed-out" ? "timed out" : legacy.stderr || legacy.stdout)
       .trim()
       .slice(0, 300);
     warn(`Storing the TypeSafe key in the plugin failed: ${redactKey(detail, key)}`);
@@ -883,7 +934,7 @@ export async function installPlugins(
         runClaudeCommand(args),
       );
       if (!claudeCommandSucceeded(result)) {
-        const detail = (result.timedOut ? "timed out" : result.stderr || result.stdout)
+        const detail = (result.kind === "timed-out" ? "timed out" : result.stderr || result.stdout)
           .trim()
           .slice(0, 300);
         warn(`${shown(args)} failed: ${redactKey(detail, resolved?.key)}`);
