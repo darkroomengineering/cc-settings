@@ -521,7 +521,9 @@ function checkRmRf(cmd: string, qualifiersOnly = false, dirs?: readonly (string 
       ) {
         analyzeRmPortion(rmPortion, cmd, [cwd]);
       }
-      const targets = extractRmTargets(rmPortion).map((target) => resolve(target));
+      const targets = extractRmTargets(rmPortion)
+        .filter((target) => cwd !== null || isAbsolute(target))
+        .map((target) => resolve(cwd ?? "/", target));
       if (!targets.some((target) => /^\/(?:private\/)?tmp\/claude-\d+\/.*[()]/.test(target)))
         continue;
     }
@@ -1213,10 +1215,11 @@ const branchCache = new Map<string, string | null>();
 // read from disk so that a push spends its one git process on the `git config`
 // read below; git is asked only when the file cannot answer.
 function currentBranch(dir?: string): string | null {
-  const key = dir ?? safeCwd() ?? "";
+  const key = dir ?? hookCwd();
+  if (key === null) return null;
   let branch = branchCache.get(key);
   if (branch === undefined) {
-    branch = headFileBranch(key) ?? gitCurrentBranch(dir);
+    branch = headFileBranch(key) ?? gitCurrentBranch(key);
     branchCache.set(key, branch);
   }
   return branch;
@@ -1535,8 +1538,8 @@ interface RepoState {
   changed: boolean;
 }
 
-// The hook's working directory: the payload's `cwd`, else the process's.
-let baseDir: string | null = null;
+// An empty payload cwd means the tool has no workspace.
+let baseDir: string | undefined;
 
 function safeCwd(): string | null {
   try {
@@ -1546,15 +1549,20 @@ function safeCwd(): string | null {
   }
 }
 
+function hookCwd(): string | null {
+  return baseDir === undefined ? safeCwd() : baseDir || null;
+}
+
 // The rm checks compare paths by spelling, which only matches what rm reaches
 // when the directory has no symlink in it, as process.cwd() reports it.
 function rmBaseDir(): string | null {
-  if (baseDir === null) return safeCwd();
+  const cwd = hookCwd();
+  if (cwd === null) return null;
   try {
-    return realpathSync(baseDir);
+    return realpathSync(cwd);
   } catch {
     // Unresolvable: judge by its spelling rather than skip relative targets.
-    return baseDir;
+    return cwd;
   }
 }
 
@@ -1564,7 +1572,7 @@ function rootCtx(): ShellCtx {
     vars: {},
     unsetVars: new Set(),
     exported: new Set(),
-    dir: baseDir ?? safeCwd(),
+    dir: hookCwd(),
     elseDirs: [],
     chainDirs: [],
     unterminated: false,
@@ -6239,7 +6247,7 @@ export async function main(io: HookIO = processIO, allow?: string): Promise<void
     }
 
     const { cwd } = await io.hookInput<{ cwd: unknown }>();
-    baseDir = typeof cwd === "string" && cwd ? cwd : null;
+    baseDir = typeof cwd === "string" ? cwd : undefined;
     pendingAsks.length = 0;
     pendingForceChecks.clear();
     branchCache.clear();

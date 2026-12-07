@@ -262,7 +262,10 @@ export async function installPreparedManagedSource(
   await rm(previous, { recursive: true, force: true });
 }
 
-async function ensureRuntimeDependencies(sourcePath: string, codexHome: string): Promise<void> {
+export async function ensureRuntimeDependencies(
+  sourcePath: string,
+  codexHome?: string,
+): Promise<void> {
   if (process.env.CC_SKIP_DEPS === "1") return;
   const result = await runCommand(
     ["bun", "install", "--production", "--frozen-lockfile", "--ignore-scripts"],
@@ -271,11 +274,11 @@ async function ensureRuntimeDependencies(sourcePath: string, codexHome: string):
   );
   if (result.exitCode !== 0) {
     throw new Error(
-      `Codex managed runtime dependency install failed: ${(result.stderr || result.stdout).trim()}`,
+      `Runtime dependency install failed in ${sourcePath}: ${(result.stderr || result.stdout).trim()}`,
     );
   }
   const nodeModules = await lstat(join(sourcePath, "node_modules")).catch(() => null);
   if (!nodeModules?.isDirectory() || nodeModules.isSymbolicLink()) {
-    throw new Error("Codex managed runtime dependency install produced an unsafe node_modules");
+    throw new Error(`Runtime dependency install produced an unsafe node_modules in ${sourcePath}`);
   }
 }

@@ -49,7 +49,7 @@ describe("parseArgs", () => {
     expect(parseArgs(["--uninstall"]).uninstall).toBe(true);
   });
 
-  test.each(["auto", "claude", "codex", "both"] as const)(
+  test.each(["auto", "claude", "codex", "antigravity", "both", "all"] as const)(
     "--target=%s selects that installer surface",
     (target) => {
       expect(parseArgs([`--target=${target}`]).target).toBe(target);
@@ -60,8 +60,18 @@ describe("parseArgs", () => {
     const args = parseArgs(["--target=other"]);
     expect(args.target).toBe("auto");
     expect(args.errors).toEqual([
-      "--target=other is not valid (expected auto, claude, codex, or both)",
+      "--target=other is not valid (expected auto, claude, codex, antigravity, both, claude-antigravity, or all)",
     ]);
+  });
+
+  test("selects Claude and Antigravity with an explicit rollback ID", () => {
+    expect(
+      parseArgs(["--target=claude-antigravity", "--rollback=20261207120000-001-1-1"]),
+    ).toMatchObject({
+      target: "claude-antigravity",
+      rollback: "20261207120000-001-1-1",
+      errors: [],
+    });
   });
 
   test("--dry-run with --uninstall or --rollback is refused, never run for real", () => {

@@ -12,7 +12,7 @@
 #   bash <(curl -fsSL https://raw.githubusercontent.com/darkroomengineering/cc-settings/main/setup.sh) --dry-run
 #
 # Flags (all forwarded to src/setup.ts):
-#   --target=TARGET   auto, claude, codex, or both (default: auto)
+#   --target=TARGET   auto, claude, codex, antigravity, both, claude-antigravity, or all (default: auto)
 #   --source=DIR      source checkout (advanced; normally set by this script)
 #   --light           smaller product-specific profile; see docs/install.md
 #   --typesafe-key=<key>  TypeSafe key for verbatim Jev compaction (prompted when interactive)
@@ -23,7 +23,7 @@
 #   --dry-run         print planned actions only
 #   --status          print installed vs packaged version info
 #   --auto-update=on|off  enable/disable the daily 10am auto-update job
-#   --migrate-only    Claude only; both skips Codex; codex target rejects
+#   --migrate-only    Claude only; combined targets migrate only Claude
 #   --interactive     prompt on settings.json conflicts (also: CC_INTERACTIVE=1)
 #   --help, -h
 # Unknown flags and invalid flag values fail closed.

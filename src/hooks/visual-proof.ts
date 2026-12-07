@@ -557,7 +557,7 @@ export async function verdict(command: string, cwd: string): Promise<string | nu
       const shortBodyAllowed = sub === "comment" || sub === "review";
       const shortBooleans = shortBooleanFlags(group, sub);
       const inline = findFlagValue(args, "--body", "-b", shortBooleans);
-      const file = flagValue(args, "--body-file", "-F", shortBooleans);
+      const file = findFlagValue(args, "--body-file", "-F", shortBooleans);
       if (
         inline !== undefined &&
         (!shortBodyAllowed ||
@@ -572,7 +572,9 @@ export async function verdict(command: string, cwd: string): Promise<string | nu
         if (entry.stdinBody) return BODY_FILE_REASON;
       } else {
         const path = entry.bodyFilePath;
-        if (!path || STDIN_PATHS.has(file) || STDIN_PATHS.has(path)) return BODY_FILE_REASON;
+        if (STDIN_PATHS.has(file.value)) return BODY_FILE_REASON;
+        if (!path && !cwd && !entry.cwd && file.value && !entry.expandedArgs[file.index]) continue;
+        if (!path || STDIN_PATHS.has(path)) return BODY_FILE_REASON;
         if (entry.bodyFileWritten) return SEPARATE_WRITE_REASON;
         const info = await stat(path).catch(() => null);
         body =
@@ -608,7 +610,7 @@ export async function main(io: HookIO = processIO): Promise<void> {
   if (tool !== "Bash") return;
   const { command } = await io.toolInput<{ command: unknown }>();
   if (typeof command !== "string") return;
-  const cwd = typeof rawCwd === "string" && rawCwd ? rawCwd : process.cwd();
+  const cwd = typeof rawCwd === "string" ? rawCwd : process.cwd();
   // io.block throws under the dispatcher; it must stay outside any catch.
   const blocked = await verdict(command, cwd);
   if (blocked) io.block(blocked);
