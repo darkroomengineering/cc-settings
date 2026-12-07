@@ -7,14 +7,18 @@
 // only for MAX_AGE_MS: a forgotten marker must not hijack a later, unrelated
 // resume.
 
+import { randomUUID } from "node:crypto";
 import { readFile, unlink } from "node:fs/promises";
 import { join } from "node:path";
 import { z } from "zod";
+import { withStateLock, writeState } from "./hook-runtime.ts";
+import { CLAUDE_DIR } from "./platform.ts";
 
 export const UPDATE_RESUME_FILE = "update-resume.json";
 const MAX_AGE_MS = 2 * 60 * 60 * 1000;
 
 const Marker = z.object({
+  id: z.uuid().optional(),
   cwd: z.string(),
   version: z.string(),
   handoff: z.string().optional(),
@@ -22,28 +26,39 @@ const Marker = z.object({
   at: z.number(),
 });
 
+export async function publishUpdateResume(tmpDir: string, value: unknown): Promise<void> {
+  const marker = Marker.parse(value);
+  await withStateLock(
+    UPDATE_RESUME_FILE,
+    () => writeState(UPDATE_RESUME_FILE, { ...marker, id: randomUUID() }, tmpDir),
+    tmpDir,
+  );
+}
+
 /** Lines for the resumed session, or [] when no marker applies. Deletes a
  *  marker it has read, whether or not it applied, unless it belongs to another
  *  project and is still fresh. */
 export async function consumeUpdateResume(
   tmpDir: string,
   projectDir: string,
-  now: number = Date.now(),
+  now?: number,
 ): Promise<string[]> {
-  const path = join(tmpDir, UPDATE_RESUME_FILE);
-  let raw: string;
-  try {
-    raw = await readFile(path, "utf8");
-  } catch {
-    return [];
-  }
-  const parsed = Marker.safeParse(safeJson(raw));
-  const fresh = parsed.success && now - parsed.data.at >= 0 && now - parsed.data.at < MAX_AGE_MS;
-  if (fresh && parsed.data.cwd !== projectDir) return [];
-  await unlink(path).catch(() => {});
-  if (!fresh) return [];
+  const m = await withStateLock(
+    UPDATE_RESUME_FILE,
+    async () => {
+      const path = join(tmpDir, UPDATE_RESUME_FILE);
+      const raw = await readFile(path, "utf8");
+      const parsed = Marker.safeParse(safeJson(raw));
+      const age = parsed.success ? (now ?? Date.now()) - parsed.data.at : Infinity;
+      const fresh = parsed.success && age >= 0 && age < MAX_AGE_MS;
+      if (fresh && parsed.data.cwd !== projectDir) return null;
+      await unlink(path);
+      return fresh ? parsed.data : null;
+    },
+    tmpDir,
+  ).catch(() => null);
+  if (!m) return [];
 
-  const m = parsed.data;
   const out = [
     "",
     `[update] cc-settings v${m.version} was installed and this session restarted to load it.`,
@@ -62,4 +77,8 @@ function safeJson(raw: string): unknown {
   } catch {
     return null;
   }
+}
+
+if (import.meta.main) {
+  await publishUpdateResume(join(CLAUDE_DIR, "tmp"), JSON.parse(await Bun.stdin.text()));
 }
