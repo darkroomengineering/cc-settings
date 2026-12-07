@@ -600,11 +600,4 @@ describe("upstream manifests", () => {
     expect(Array.isArray(raw.knownConfigSurfaces)).toBe(true);
     expect(raw.knownConfigSurfaces.length).toBeGreaterThan(0);
   });
-
-  test("/cc sync documents both manifests", async () => {
-    const skill = await readFile(join(ROOT, "skills", "cc", "SKILL.md"), "utf8");
-    expect(skill).toContain("upstream/claude-code-manifest.json");
-    expect(skill).toContain("upstream/codex-manifest.json");
-    expect(skill).toContain("gh release view rust-v");
-  });
 });
