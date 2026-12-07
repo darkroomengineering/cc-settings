@@ -136,22 +136,49 @@ export async function createCowWorktree(
   path: string,
   target: string[],
   copy: Clone = clone,
+  onRegistered?: () => Promise<void>,
 ): Promise<void> {
   const add = async (args: string[]) => {
-    const output = await git(root, ["worktree", "add", ...args]);
+    const output = await git(root, ["worktree", "add", "--no-checkout", ...args]);
+    await onRegistered?.();
     if (output) process.stderr.write(output);
   };
+  const postCheckout = async (commit: string) => {
+    const hook = await run([
+      "git",
+      "-C",
+      path,
+      "hook",
+      "run",
+      "--ignore-missing",
+      "post-checkout",
+      "--",
+      "0".repeat(commit.length),
+      commit,
+      "1",
+    ]);
+    if (hook.output) process.stderr.write(hook.output);
+    return hook.exit;
+  };
+  const addAndCheckout = async (args: string[]) => {
+    await add(args);
+    // Match worktree add's checkout after the caller marks the registration.
+    const output = await git(path, ["reset", "--hard", "--no-recurse-submodules"]);
+    if (output) process.stderr.write(output);
+    const hookExit = await postCheckout((await git(path, ["rev-parse", "HEAD"])).trim());
+    if (hookExit !== 0) throw new Error(`post-checkout exited ${hookExit}`);
+  };
   if (process.platform !== "darwin" && process.platform !== "linux") {
-    await add(target);
+    await addAndCheckout(target);
     return;
   }
   const sparse = await run(["git", "-C", root, "config", "--bool", "--get", "core.sparseCheckout"]);
   if (sparse.output.trim() === "true") {
-    await add(target);
+    await addAndCheckout(target);
     return;
   }
 
-  await add(["--no-checkout", ...target]);
+  await add(target);
   let commit: string;
   try {
     root = await realpath(root);
@@ -202,26 +229,12 @@ export async function createCowWorktree(
   } catch (error) {
     process.stderr.write(`[worktree-cow] ${String(error)}; retrying with git worktree add\n`);
     await git(root, ["worktree", "remove", "--force", path]);
-    await git(root, ["worktree", "prune"]);
     // The no-checkout add already created the branch. Reuse it on retry.
     const [flag, branch] = target;
-    await add(flag === "-b" && branch ? [path, branch] : target);
+    await addAndCheckout(flag === "-b" && branch ? [path, branch] : target);
     return;
   }
 
-  const hook = await run([
-    "git",
-    "-C",
-    path,
-    "hook",
-    "run",
-    "--ignore-missing",
-    "post-checkout",
-    "--",
-    "0".repeat(commit.length),
-    commit,
-    "1",
-  ]);
-  if (hook.output) process.stderr.write(hook.output);
-  if (hook.exit !== 0) process.stderr.write(`[worktree-cow] post-checkout exited ${hook.exit}\n`);
+  const hookExit = await postCheckout(commit);
+  if (hookExit !== 0) process.stderr.write(`[worktree-cow] post-checkout exited ${hookExit}\n`);
 }

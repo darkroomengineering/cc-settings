@@ -128,6 +128,9 @@ describe.skipIf(!canClone)("copy-on-write checkout", () => {
   });
 
   test("retries a failed batch with a plain checkout on the requested branch", async () => {
+    const missing = join(temp, "missing");
+    await git(root, "worktree", "add", "--detach", missing, "HEAD");
+    await rm(missing, { recursive: true });
     let attempts = 0;
     await createCowWorktree(root, path, ["-b", "worktree-retry", path, "HEAD"], async (...args) => {
       attempts++;
@@ -137,9 +140,9 @@ describe.skipIf(!canClone)("copy-on-write checkout", () => {
     expect(attempts).toBe(2);
     expect(await git(path, "branch", "--show-current")).toBe("worktree-retry");
     expect(await git(path, "status", "--short")).toBe("");
-    expect((await git(root, "worktree", "list", "--porcelain")).match(/^worktree /gm)).toHaveLength(
-      2,
-    );
+    const registered = await git(root, "worktree", "list", "--porcelain");
+    expect(registered).toContain(`worktree ${missing}\n`);
+    expect(registered.match(/^worktree /gm)).toHaveLength(3);
   });
 
   test("clones matching workspace dependencies and skips a root with any lockfile mismatch", async () => {

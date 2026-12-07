@@ -12,6 +12,7 @@ import {
   realpath,
   rm,
   symlink,
+  utimes,
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -72,10 +73,14 @@ interface HookResult {
   stderr: string;
 }
 
-async function hook(mode: "create" | "remove", payload: unknown): Promise<HookResult> {
+async function hook(
+  mode: "create" | "remove",
+  payload: unknown,
+  hookEnv = env(),
+): Promise<HookResult> {
   const proc = Bun.spawn([process.execPath, HOOK, mode], {
     cwd: tmp,
-    env: env(),
+    env: hookEnv,
     stdin: "pipe",
     stdout: "pipe",
     stderr: "pipe",
@@ -175,6 +180,52 @@ describe.skipIf(!posix)("worktree-cow create", () => {
     expect(second.exit, second.stderr).toBe(0);
     expect(second.stdout).toBe(first.stdout);
     expect(second.stderr).toContain("reusing");
+  });
+
+  const interruptions =
+    process.platform === "darwin" || process.platform === "linux"
+      ? ["read-tree", "ls-files", "reset"]
+      : ["ls-files", "reset"];
+  test.each(interruptions)("recreates a worktree interrupted at git %s", async (command) => {
+    await writeFile(join(repo, ".worktreeinclude"), "settings.local\n");
+    await writeFile(join(repo, "settings.local"), "included\n");
+    if (command === "reset") await sh(repo, "git", "config", "core.sparseCheckout", "true");
+    const bin = join(tmp, "bin");
+    await mkdir(bin);
+    await writeFile(
+      join(bin, "git"),
+      '#!/bin/sh\nif [ "$3" = "$INTERRUPT_GIT" ]; then kill -KILL "$PPID"; exit 1; fi\nexec "$REAL_GIT" "$@"\n',
+      { mode: 0o755 },
+    );
+    const payload = createPayload("interrupted");
+    const interrupted = await hook("create", payload, {
+      ...env(),
+      PATH: `${bin}${delimiter}${basePath()}`,
+      REAL_GIT: await sh(repo, "which", "git"),
+      INTERRUPT_GIT: command,
+    });
+    expect(interrupted.exit).not.toBe(0);
+    expect(interrupted.stdout).toBe("");
+
+    const path = join(repo, ".claude", "worktrees", "interrupted");
+    const branchTip = await sh(path, "git", "rev-parse", "HEAD");
+    const gitDir = await sh(path, "git", "rev-parse", "--absolute-git-dir");
+    const marked = existsSync(join(gitDir, "cow-provisioning"));
+    await writeFile(join(path, "partial.local"), "partial\n");
+    await sh(repo, "git", "commit", "--allow-empty", "-qm", "advance main");
+    const lock = join(repo, ".git", "worktree-create", "interrupted.lock");
+    // Let the retry reclaim the killed hook's lock without waiting for it to age.
+    await utimes(lock, 0, 0);
+    const recovered = await hook("create", payload);
+    expect(recovered.exit, recovered.stderr).toBe(0);
+    expect(recovered.stdout).toBe(`${path}\n`);
+    expect(existsSync(join(path, "partial.local"))).toBe(false);
+    expect(marked).toBe(true);
+    expect(await readFile(join(path, "tracked.txt"), "utf8")).toBe("one\n");
+    expect(await readFile(join(path, "settings.local"), "utf8")).toBe("included\n");
+    expect(await sh(path, "git", "branch", "--show-current")).toBe("worktree-interrupted");
+    expect(await sh(path, "git", "rev-parse", "HEAD")).toBe(branchTip);
+    expect(existsSync(join(gitDir, "cow-provisioning"))).toBe(false);
   });
 
   test("concurrent creates return the same completed worktree", async () => {

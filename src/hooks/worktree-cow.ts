@@ -8,7 +8,16 @@
 // and `.worktreeinclude`. Contract: https://code.claude.com/docs/en/hooks#worktreecreate
 
 import { constants, existsSync, writeSync } from "node:fs";
-import { appendFile, copyFile, lstat, mkdir, readFile, realpath } from "node:fs/promises";
+import {
+  appendFile,
+  copyFile,
+  lstat,
+  mkdir,
+  readFile,
+  realpath,
+  unlink,
+  writeFile,
+} from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, sep } from "node:path";
 import { z } from "zod";
@@ -107,6 +116,14 @@ async function isWorktree(root: string, path: string): Promise<boolean> {
   if (!existsSync(path)) return false;
   const real = await realpath(path);
   return (await listWorktrees(root))?.some((e) => e.path === real) ?? false;
+}
+
+async function provisioningMarker(path: string): Promise<string> {
+  const result = await git(path, ["rev-parse", "--absolute-git-dir"]);
+  const dir = result.stdout.trim();
+  if (result.exit !== 0 || !isAbsolute(dir))
+    throw new Error(`could not resolve git dir for ${path}`);
+  return join(dir, "cow-provisioning");
 }
 
 const BaseRefSettings = z.object({
@@ -296,7 +313,15 @@ export async function create(raw: string): Promise<number> {
     }
   }
   try {
-    if (await isWorktree(root, path)) {
+    let reuse = await isWorktree(root, path);
+    if (reuse && existsSync(await provisioningMarker(path))) {
+      log(`recovering incomplete worktree ${path}`);
+      if (await isSymlink(path)) throw new Error(`refusing to remove symlinked worktree ${path}`);
+      const removed = await git(root, ["worktree", "remove", "--force", path], true);
+      if (removed.exit !== 0) return 1;
+      reuse = false;
+    }
+    if (reuse) {
       log(`reusing existing worktree ${path}`);
     } else {
       if (await lexists(path)) {
@@ -307,12 +332,15 @@ export async function create(raw: string): Promise<number> {
       const branchExists =
         (await git(root, ["rev-parse", "--verify", "-q", `refs/heads/${branch}`])).exit === 0;
       const target = branchExists ? [path, branch] : ["-b", branch, path, await resolveBase(root)];
-      await createCowWorktree(root, path, target);
+      await createCowWorktree(root, path, target, undefined, async () => {
+        await writeFile(await provisioningMarker(path), "");
+      });
       if (!(await isWorktree(root, path))) {
         log(`no worktree at ${path}`);
         return 1;
       }
       await copyIncluded(root, path);
+      await unlink(await provisioningMarker(path));
     }
   } finally {
     await release();
