@@ -41,7 +41,8 @@
 			"source": {
 				"source": "github",
 				"repo": "darkroomengineering/cc-settings"
-			}
+			},
+			"autoUpdate": true
 		}
 	},
 	"enabledPlugins": {
