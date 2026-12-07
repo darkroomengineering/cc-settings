@@ -31,8 +31,12 @@ globalThis.clearTimeout = (timer) => {
 };
 let cancelled = false;
 let commandsAfterProbe = 0;
-Bun.spawn = ([, , command]) => {
+let launchedInGroup = false;
+const signals = [];
+process.kill = (...args) => { signals.push(args); return true; };
+Bun.spawn = ([, , command], options) => {
   if (command === "list") {
+    launchedInGroup = options.detached === true;
     return {
       pid: 99999999,
       exitCode: 0,
@@ -57,7 +61,7 @@ const finish = await Promise.race([
   installPlugins("full", false, { resolvedKey: null }).then(() => "finished"),
   flushDeadlines(),
 ]);
-console.log(JSON.stringify({ finish, cancelled, ranCommands: commandsAfterProbe > 1 }));
+console.log(JSON.stringify({ finish, cancelled, ranCommands: commandsAfterProbe > 1, launchedInGroup, signals }));
 `;
   const result = await spawnCapture([process.execPath, "-e", script], {
     env: { CC_SETTINGS_FORCE_PLUGIN_INSTALL: "1", CC_SETTINGS_SKIP_PLUGIN_INSTALL: undefined },
@@ -67,6 +71,8 @@ console.log(JSON.stringify({ finish, cancelled, ranCommands: commandsAfterProbe 
     finish: "finished",
     cancelled: true,
     ranCommands: true,
+    launchedInGroup: process.platform !== "win32",
+    signals: process.platform === "win32" ? [] : [[-99999999, "SIGKILL"]],
   });
 });
 

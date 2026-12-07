@@ -65,16 +65,20 @@ export async function installSettings(
   // The PREVIOUS install's settings baseline, read by the caller BEFORE
   // runFullInstall — removeClaudeFilesWithHashes deletes the managed
   // footprint (baseline included) ahead of this function, so a read here
-  // would always come back null. Null/undefined on a first install, a light
-  // prior profile, or a pre-v13.1.0 install with no baseline.
+  // would always come back null. Settings-only migrations can store the prior
+  // team contribution in the sentinel when the installed profile owns no baseline.
   priorSettingsBaseline?: SettingsBaseline | null,
   // The overrides setup confirmed; read here only when the caller passes none.
   confirmedOverrides?: PersonalOverrides,
   // The team settings those overrides were checked against. Composing again
   // could merge a rule the source started shipping after the check.
   checkedTeamSettings?: Record<string, unknown>,
-  baseline: "write" | "preserve" = "write",
-): Promise<{ overridden: string[]; mcpWritten: McpServers | null }> {
+  baseline: "file" | "sentinel" = "file",
+): Promise<{
+  overridden: string[];
+  mcpWritten: McpServers | null;
+  settingsProvenance?: SettingsBaseline;
+}> {
   const userSettingsPath = join(CLAUDE_DIR, "settings.json");
   // Compose team settings from config/ fragments (always the full baseline).
   // composeSettings schema-validates the composed object and throws on a bad
@@ -201,7 +205,7 @@ export async function installSettings(
   }
   // Keep the merged restoration snapshot separate from the team's contribution
   // used by the next merge. A failed ownership write must fail the install.
-  if (baseline === "write") {
+  if (baseline === "file") {
     await writeSettingsBaseline(
       CLAUDE_DIR,
       version,
@@ -212,7 +216,11 @@ export async function installSettings(
   }
   // teamMcp is post-engine-rewrite, so the tldr entry recorded here is the
   // resolved engine's — same value the old tldr-only branch reconstructed.
-  return { overridden: mcpOverridden, mcpWritten: teamMcp };
+  return {
+    overridden: mcpOverridden,
+    mcpWritten: teamMcp,
+    ...(baseline === "sentinel" ? { settingsProvenance: { team_settings: settingsForMerge } } : {}),
+  };
 }
 
 /**
@@ -510,6 +518,7 @@ interface CommandOutput {
 }
 
 type PluginChild = Bun.Subprocess<"ignore" | Blob, "pipe", "pipe">;
+const isolatePluginCommands = process.platform !== "win32";
 type ActivePluginCommand =
   | { kind: "running"; child: PluginChild }
   | { kind: "draining"; child: PluginChild; cause: "exit" | "deadline" };
@@ -532,7 +541,14 @@ function transitionPluginCommand(state: PluginCommand, event: ProcessEvent): Plu
     case "exit":
       return { kind: "draining", child: state.child, cause: "exit" };
     case "deadline":
-      if (
+      if (isolatePluginCommands) {
+        // A helper can keep the group and pipes alive after the launcher exits.
+        try {
+          process.kill(-state.child.pid, "SIGKILL");
+        } catch (err) {
+          if ((err as NodeJS.ErrnoException).code !== "ESRCH") throw err;
+        }
+      } else if (
         state.kind === "running" &&
         state.child.exitCode === null &&
         state.child.signalCode === null
@@ -786,6 +802,7 @@ async function runClaudeCommand(
 ): Promise<ClaudeCommandResult> {
   const child = Bun.spawn(["claude", ...args], {
     ...(env ? { env } : {}),
+    detached: isolatePluginCommands,
     stdin: stdin === undefined ? "ignore" : new Blob([stdin]),
     stdout: "pipe",
     stderr: "pipe",
