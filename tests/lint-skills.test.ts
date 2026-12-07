@@ -5,6 +5,7 @@ import { describe, expect, test } from "bun:test";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { ANTIGRAVITY_RULE_BYTES } from "../src/lib/antigravity-package.ts";
 import {
   formatFindings,
   hasErrors,
@@ -324,13 +325,16 @@ describe("lintSkillsDir — body length ratchet", () => {
     const have = (base.match(/\n/g) ?? []).length;
     return base + "filler\n".repeat(total - have);
   };
-  const bodyFindings = async (name: string, total: number) => {
+  const exemption = SKILL_BODY_LINE_LIMIT + 10;
+  const bodyFindings = async (name: string, total: number, exempt?: number) => {
     const dir = await sandbox();
     try {
       await writeSkill(dir, name, withLines(name, total));
+      if (exempt !== undefined) Reflect.set(SKILL_BODY_LINE_EXEMPTIONS, name, exempt);
       const result = await lintSkillsDir(dir);
       return result.findings.filter((f) => f.rule.startsWith("body-"));
     } finally {
+      if (exempt !== undefined) Reflect.deleteProperty(SKILL_BODY_LINE_EXEMPTIONS, name);
       await rm(dir, { recursive: true, force: true });
     }
   };
@@ -346,29 +350,60 @@ describe("lintSkillsDir — body length ratchet", () => {
   });
 
   test("an exempt skill passes at its recorded count", async () => {
-    expect(await bodyFindings("audit", SKILL_BODY_LINE_EXEMPTIONS.audit as number)).toEqual([]);
+    expect(await bodyFindings("alpha", exemption, exemption)).toEqual([]);
   });
 
   test("an exempt skill over its recorded count errors", async () => {
-    const findings = await bodyFindings("audit", (SKILL_BODY_LINE_EXEMPTIONS.audit as number) + 1);
+    const findings = await bodyFindings("alpha", exemption + 1, exemption);
     expect(findings.map((f) => f.rule)).toEqual(["body-too-long"]);
   });
 
   test("an exempt skill below its recorded count is told to lower the number", async () => {
-    const findings = await bodyFindings("audit", (SKILL_BODY_LINE_EXEMPTIONS.audit as number) - 1);
+    const findings = await bodyFindings("alpha", exemption - 1, exemption);
     expect(findings.map((f) => f.rule)).toEqual(["body-line-ratchet"]);
     expect(findings[0]?.message).toContain("ratchet down");
   });
 
   test("an exempt skill at or under the limit is told to drop its entry", async () => {
-    const findings = await bodyFindings("audit", SKILL_BODY_LINE_LIMIT);
+    const findings = await bodyFindings("alpha", SKILL_BODY_LINE_LIMIT, exemption);
     expect(findings.map((f) => f.rule)).toEqual(["body-line-ratchet"]);
-    expect(findings[0]?.message).toContain("remove the audit entry");
+    expect(findings[0]?.message).toContain("remove the alpha entry");
   });
 
   test("every exemption equals the line count of its skill on disk", async () => {
     const result = await lintSkillsDir(resolve(ROOT, "skills"), { checkManaged: true });
     expect(result.findings.filter((f) => f.rule.startsWith("body-"))).toEqual([]);
+  });
+});
+
+describe("lintSkillsDir Antigravity size limit", () => {
+  test("counts UTF-8 bytes and accepts a skill at the limit", async () => {
+    const dir = await sandbox();
+    try {
+      const prefix = `${goodFrontmatter("alpha")}é`;
+      const contents = prefix + "x".repeat(ANTIGRAVITY_RULE_BYTES - Buffer.byteLength(prefix));
+      await writeSkill(dir, "alpha", contents);
+      const atLimit = await lintSkillsDir(dir, { checkManaged: true });
+      expect(atLimit.findings.filter((f) => f.rule === "antigravity-skill-size")).toEqual([]);
+
+      await writeSkill(dir, "alpha", `${contents}x`);
+      const overLimit = await lintSkillsDir(dir, { checkManaged: true });
+      expect(overLimit.findings.filter((f) => f.rule === "antigravity-skill-size")).toEqual([
+        {
+          skill: "alpha",
+          severity: "error",
+          rule: "antigravity-skill-size",
+          message: `SKILL.md is ${ANTIGRAVITY_RULE_BYTES + 1} bytes (Antigravity limit ${ANTIGRAVITY_RULE_BYTES}). Move detail into references/`,
+        },
+      ]);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("managed skills fit within the Antigravity size limit", async () => {
+    const result = await lintSkillsDir(resolve(ROOT, "skills"), { checkManaged: true });
+    expect(result.findings.filter((f) => f.rule === "antigravity-skill-size")).toEqual([]);
   });
 });
 

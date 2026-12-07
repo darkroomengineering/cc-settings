@@ -10,6 +10,7 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { SkillFrontmatter } from "../schemas/skill.ts";
+import { ANTIGRAVITY_RULE_BYTES } from "./antigravity-package.ts";
 import { extractFrontmatterBlock, KEBAB_CASE_RE } from "./frontmatter.ts";
 import {
   formatLintFindings,
@@ -87,9 +88,7 @@ export const SKILL_DESCRIPTION_BYTE_BUDGET = 7424;
 // When one shrinks, lower its number; once it is at or under the limit, delete
 // its entry.
 export const SKILL_BODY_LINE_LIMIT = 500;
-export const SKILL_BODY_LINE_EXEMPTIONS: Readonly<Record<string, number>> = {
-  audit: 596,
-};
+export const SKILL_BODY_LINE_EXEMPTIONS: Readonly<Record<string, number>> = {};
 
 // Reference A: name kebab-case, no underscores/capitals/spaces. Shared with
 // the schema `name` field regexes (agent/skill/profile/knowledge) — see
@@ -112,7 +111,11 @@ interface LintOneResult {
   descriptionBytes: number;
 }
 
-async function lintOne(skillsDir: string, name: string): Promise<LintOneResult> {
+async function lintOne(
+  skillsDir: string,
+  name: string,
+  checkManaged: boolean,
+): Promise<LintOneResult> {
   const findings: LintFinding[] = [];
   let descriptionBytes = 0;
   const dir = join(skillsDir, name);
@@ -152,7 +155,15 @@ async function lintOne(skillsDir: string, name: string): Promise<LintOneResult> 
     return { findings, descriptionBytes };
   }
 
-  const text = await readFile(skillPath, "utf8");
+  const contents = await readFile(skillPath);
+  const text = contents.toString("utf8");
+  if (checkManaged && contents.length > ANTIGRAVITY_RULE_BYTES) {
+    push(
+      "error",
+      "antigravity-skill-size",
+      `SKILL.md is ${contents.length} bytes (Antigravity limit ${ANTIGRAVITY_RULE_BYTES}). Move detail into references/`,
+    );
+  }
 
   // Same count as `wc -l`: newline characters, not split segments.
   const lines = (text.match(/\n/g) ?? []).length;
@@ -325,7 +336,11 @@ export async function lintSkillsDir(
   let totalDescriptionBytes = 0;
 
   for (const name of skillNames) {
-    const { findings: skillFindings, descriptionBytes } = await lintOne(skillsDir, name);
+    const { findings: skillFindings, descriptionBytes } = await lintOne(
+      skillsDir,
+      name,
+      opts.checkManaged ?? false,
+    );
     findings.push(...skillFindings);
     descriptionBytesBySkill.push({ name, bytes: descriptionBytes });
     totalDescriptionBytes += descriptionBytes;
