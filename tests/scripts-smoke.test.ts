@@ -505,6 +505,55 @@ describe("post-edit.ts", () => {
       rmSync(sandbox, { recursive: true, force: true });
     }
   }, 30_000);
+
+  // A stub stands in for SwiftLint so the wiring is checked where SwiftLint is
+  // not installed: it prints its working directory and arguments as one line.
+  test.skipIf(process.platform === "win32")(
+    "lints an edited Swift file from the project config's directory, or with the shipped config when the repo has none",
+    async () => {
+      const { chmodSync, mkdtempSync, mkdirSync, realpathSync, rmSync, writeFileSync } =
+        await import("node:fs");
+      const { join } = await import("node:path");
+      const sandbox = realpathSync(mkdtempSync(join(tmpdir(), "cc-postedit-swiftlint-test-")));
+      try {
+        mkdirSync(join(sandbox, "bin"));
+        const stub = join(sandbox, "bin", "swiftlint");
+        writeFileSync(stub, '#!/bin/sh\necho "cwd=$PWD args=$*"\n');
+        chmodSync(stub, 0o755);
+        for (const repo of ["plain", "configured"]) {
+          mkdirSync(join(sandbox, repo, ".git"), { recursive: true });
+          mkdirSync(join(sandbox, repo, "Sources"));
+          writeFileSync(join(sandbox, repo, "Sources", "A.swift"), "let a = 1\n");
+        }
+        writeFileSync(join(sandbox, "configured", ".swiftlint.yml"), "only_rules: [force_try]\n");
+        const env = { PATH: `${join(sandbox, "bin")}:${process.env.PATH ?? ""}` };
+        const context = async (repo: string): Promise<string> => {
+          const r = await run("post-edit.ts", {
+            env,
+            cwd: sandbox,
+            stdin: toolInput({ file_path: join(sandbox, repo, "Sources", "A.swift") }),
+          });
+          expect(r.exit).toBe(0);
+          const parsed = JSON.parse(r.stdout) as {
+            hookSpecificOutput: { additionalContext: string };
+          };
+          return parsed.hookSpecificOutput.additionalContext;
+        };
+
+        const configured = await context("configured");
+        expect(configured).toContain(`cwd=${join(sandbox, "configured")} `);
+        expect(configured).not.toContain("--config");
+        expect(configured).toContain("--force-exclude");
+
+        const plain = await context("plain");
+        expect(plain).toContain("--config");
+        expect(plain).toContain("swiftlint-default.yml");
+      } finally {
+        rmSync(sandbox, { recursive: true, force: true });
+      }
+    },
+    30_000,
+  );
 });
 
 describe("log-bash.ts", () => {

@@ -5,11 +5,59 @@ paths:
 
 # Swift
 
-Concurrency, testing, and logging defaults for Swift 6.2 and later. Animation
-lives in `rules/swift-animation.md`.
+Code shape, concurrency, testing, and logging defaults for Swift 6.2 and later.
+Animation lives in `rules/swift-animation.md`.
 
-> Adapted from emilkowalski/skills `write-swift` (MIT). Isolation semantics per
+> Concurrency, Sendable, testing, and logging adapted from emilkowalski/skills `write-swift` (MIT). Isolation semantics per
 > SE-0461 and SE-0466; check the project's build settings before relying on them.
+
+## Code shape
+
+`rules/code-shape.md` holds the rules. These are the Swift forms.
+
+- **Domain rules live in a package that imports no SwiftUI, UIKit, or MapKit,**
+  as pure functions over value types. Pass `Date` and `Locale` in. Views and
+  models call the function and format the result; they never recompute it.
+- **One formatter per concept, in one place.** Prefer `FormatStyle` and
+  `Measurement`. No inline `String(format:)`, `DateFormatter()`, or
+  `NumberFormatter()` in a view.
+- **Type safety:** no `x!`, `try!`, `as!`, or implicitly unwrapped optionals
+  outside tests, and no `Any` or `[String: Any]` past the decoding boundary.
+  Decode into a `Codable` type at the network or disk edge.
+- **One lifecycle is one `enum` with associated values,** switched exhaustively
+  with no `default` on your own enums, so a new case fails the build. A row of
+  `@State` booleans for loading, errors, or dialogs is that lifecycle spread
+  across flags.
+- **`body` is pure and cheap:** no sorting, filtering, parsing, or formatter
+  construction. Move that into a model property or a pure function. Extract
+  subviews as `struct` types, not computed `some View` properties.
+- **A scroll or drag value lives in a small `@Observable` read only by the leaf
+  view,** never in `@State` on the screen, where each change rebuilds everything
+  below it. A fixed re-render bug gets a test that counts `body` evaluations.
+- **`ForEach` takes a stable `id` from the data,** never an index or a `UUID()`
+  made in `body`.
+- **An `@Observable` model is per screen.** A leaf view receives the value it
+  shows, not the whole model.
+- **`struct` and `enum` by default;** `class` only for `@Observable` models and
+  framework-required types.
+- **Access:** `private` first, `internal` when a second file needs it, `public`
+  when another package calls it.
+- **One primary type per file, named after it.** Split an oversized screen into
+  subview files before adding a feature to it.
+- **Fixtures and sample data sit behind `#if DEBUG`,** unreachable from release
+  code.
+- **Name spacing, radius, and duration once** as tokens; no bare `16` or `12`
+  repeated across views.
+
+### Lint
+
+SwiftLint is the gate; `.swiftlint.yml` holds the limits. A project without one
+starts from `file_length` 500/800, `type_body_length` 300/500,
+`function_body_length` 60/100, `cyclomatic_complexity` 10/20, plus
+`force_unwrapping`, `force_cast`, `force_try`, and
+`implicitly_unwrapped_optional`, with a `baseline` file for existing violations.
+Run `swiftlint lint --quiet` before hand-off. Fix a new violation; never add it
+to the baseline.
 
 ## Concurrency: single-threaded until Instruments says otherwise
 

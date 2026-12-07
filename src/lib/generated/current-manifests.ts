@@ -115,6 +115,11 @@ export const CLAUDE_MANIFEST_RECORDS: readonly ClaudeManifestRecord[] = [
     full: { added: ["profiles/android.md", "profiles/swift.md"], removed: [] },
     light: { added: [], removed: [] },
   },
+  {
+    version: 66,
+    full: { added: ["rules/code-shape.md", "src/lib/swiftlint-default.yml"], removed: [] },
+    light: { added: ["src/lib/swiftlint-default.yml"], removed: [] },
+  },
 ];
 
 export const CODEX_RUNTIME_MANIFEST_RECORDS: readonly RuntimeManifestRecord[] = [
@@ -167,4 +172,5 @@ export const CODEX_RUNTIME_MANIFEST_RECORDS: readonly RuntimeManifestRecord[] = 
     removed: [],
   },
   { version: 50, added: ["profiles/android.md", "profiles/swift.md"], removed: [] },
+  { version: 51, added: ["src/lib/swiftlint-default.yml"], removed: [] },
 ];

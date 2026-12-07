@@ -290,7 +290,8 @@ export const HOOK_DESCRIPTIONS: Record<string, string> = {
   "PreToolUse test-protect": "Asks before recognized ways of disabling or deleting tests.",
   "PreToolUse knowledge-hint": "Shows cached team-knowledge notes relevant to the tool call.",
   "PreToolUse spawn-cap": "Asks for confirmation when a session makes many Agent tool calls.",
-  "PostToolUse post-edit": "Formats edited files with Biome.",
+  "PostToolUse post-edit":
+    "Formats edited files with Biome and reports SwiftLint violations in edited Swift files.",
   "PostToolUse post-edit-tsc": "Runs TypeScript checks after edits.",
   "PostToolUse promote-memory": "Suggests sharing team-relevant project or feedback memory.",
   "PostToolUse escalate-acted": "Records when an agent acts on a model-escalation suggestion.",
