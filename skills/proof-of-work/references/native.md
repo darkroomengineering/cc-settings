@@ -39,7 +39,25 @@ drive wait gone 'id="recording-indicator"'
 drive wait log 'capture .* finished' --platform ios
 ```
 
-Use one portable Maestro flow file for both mobile platforms. Run `agent-device test <flow> --maestro` in the selected session, or repeat the command with `--platform ios` and `--platform android` to bind each target explicitly. See `agent-device help maestro` for supported commands.
+Use one portable Maestro flow file for both mobile platforms. Keep flows in `.maestro/` at the app root. Select elements by accessible name, and give the iOS and Android views the same labels so one selector matches both. Pass anything that differs, such as the app ID, as a variable:
+
+```yaml
+appId: ${APP_ID}
+---
+- launchApp
+- tapOn: "Photo mode.*"
+- tapOn: "Start recording"
+- assertVisible: "Stop recording"
+- tapOn: "Stop recording"
+- assertVisible: "Start recording"
+```
+
+```bash
+agent-device test .maestro/record-video.yaml --maestro --platform android --serial emulator-5554 -e APP_ID=com.example.app
+agent-device test .maestro/record-video.yaml --maestro --platform ios --udid <UDID> -e APP_ID=com.example.App
+```
+
+`replay <flow> --maestro` runs one flow and leaves its session open, which holds the device: close it before a `test` run on the same device, or `test` fails with `DEVICE_IN_USE`. The iOS simulator has no camera. If the app shows a camera error there instead of starting, run that flow on a connected iPhone. See `agent-device help maestro` for supported commands.
 
 For connected iPhones, follow [`agent-device help physical-device`](https://github.com/callstack/agent-device/blob/main/website/docs/docs/installation.md#ios-physical-device-prerequisites).
 
