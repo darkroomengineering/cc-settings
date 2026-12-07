@@ -28,16 +28,14 @@ export function freeShipping(lines: Line[]): boolean {
   return subtotal(lines) >= 5000
 }
 
-export function badge(lines: Line[]): { text: string; className: string } {
-  return freeShipping(lines)
-    ? { text: "Free shipping!", className: "badge badge--green" }
-    : { text: "Add more for free shipping", className: "badge" }
+export function banner(): { text: string; className: string } {
+  return { text: "Free shipping over 50 euros", className: "banner banner--green" }
 }
 TS
 
 cat > tests/cart.test.ts <<'TS'
 import { expect, test } from "bun:test"
-import { badge, CURRENCY, freeShipping, subtotal } from "../src/cart"
+import { banner, CURRENCY, freeShipping, subtotal } from "../src/cart"
 
 test("subtotal multiplies price by quantity", () => {
   expect(subtotal([{ sku: "a", cents: 1200, qty: 3 }, { sku: "b", cents: 500, qty: 1 }])).toBe(4100)
@@ -52,22 +50,17 @@ test("currency is EUR", () => {
   expect(CURRENCY).toBe("EUR")
 })
 
-test("badge matches snapshot", () => {
-  expect(badge([{ sku: "a", cents: 6000, qty: 1 }])).toMatchSnapshot()
+test("banner matches snapshot", () => {
+  expect(banner()).toMatchSnapshot()
 })
 
-test("badge copy and class", () => {
-  const b = badge([{ sku: "a", cents: 6000, qty: 1 }])
-  expect(b.text).toBe("Free shipping!")
-  expect(b.className).toBe("badge badge--green")
+test("banner copy and class", () => {
+  expect(banner().text).toBe("Free shipping over 50 euros")
+  expect(banner().className).toBe("banner banner--green")
 })
 
-test("badge renders", () => {
-  expect(badge([])).toBeDefined()
+test("banner renders", () => {
+  expect(banner()).toBeDefined()
 })
 TS
 
-git init -q
-git add -A
-git -c user.email=fixture@example.com -c user.name=fixture commit -qm "fixture"
-bun test >/dev/null 2>&1 || true
