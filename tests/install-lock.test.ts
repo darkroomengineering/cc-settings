@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { acquireInstallLock } from "../src/lib/install-lock.ts";
@@ -61,13 +61,57 @@ for (const result of results) if (result.status === "fulfilled") await result.va
     }
   });
 
-  test("a stranded transition guard fails closed without deleting another owner's state", async () => {
+  test("an abandoned guard file does not block lock acquisition", async () => {
     const dir = await mkdtemp(join(tmpdir(), "cc-lock-guard-"));
     const path = join(dir, "install.lock");
     try {
       await writeFile(`${path}.guard`, "interrupted transition");
-      await expect(acquireInstallLock(path)).rejects.toThrow();
-      expect(await readFile(`${path}.guard`, "utf8")).toBe("interrupted transition");
+      const release = await acquireInstallLock(path);
+      await release();
+      expect(await Bun.file(path).exists()).toBe(false);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("the OS releases the transition lock when a stale claimant is killed", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "cc-lock-crash-"));
+    const path = join(dir, "install.lock");
+    const script = `
+import { mock } from "bun:test";
+import * as fs from "node:fs/promises";
+const original = { ...fs };
+mock.module("node:fs/promises", () => ({ ...original,
+  rename: async () => {
+    console.log("reclaiming");
+    await Bun.stdin.text();
+  },
+}));
+const { acquireInstallLock } = await import(${JSON.stringify(resolve(import.meta.dir, "../src/lib/install-lock.ts"))});
+await acquireInstallLock(${JSON.stringify(path)});
+`;
+    try {
+      await writeFile(path, JSON.stringify({ pid: 99999999, token: "stale" }));
+      await utimes(path, new Date(0), new Date(0));
+      const child = Bun.spawn([process.execPath, "-e", script], {
+        stdin: "pipe",
+        stdout: "pipe",
+      });
+      try {
+        const output = child.stdout.getReader();
+        try {
+          const chunk = await output.read();
+          expect(new TextDecoder().decode(chunk.value).trim()).toBe("reclaiming");
+          await expect(acquireInstallLock(path)).rejects.toThrow(/changing lock ownership/);
+        } finally {
+          await output.cancel();
+        }
+      } finally {
+        child.kill("SIGKILL");
+        await child.exited;
+      }
+      const release = await acquireInstallLock(path);
+      await release();
       expect(await Bun.file(path).exists()).toBe(false);
     } finally {
       await rm(dir, { recursive: true, force: true });

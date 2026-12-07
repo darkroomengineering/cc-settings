@@ -8,18 +8,14 @@
 // the second caller aborts cleanly with a clear message instead of racing.
 //
 // The lock is advisory (both callers cooperate by taking it) and time-bounded:
-// eligible stale locks are reclaimed. An exclusive sidecar serializes the
-// read/check/rename/create transition and token-checked release. A crashed
-// transition leaves that sidecar in place and requires manual recovery; we
-// never reclaim the guard, which would reproduce the same race. Each run stamps
-// a unique owner token so release only removes ITS OWN lock — never one a stale
-// reclaim handed to another run. This is not a fully OS-backed lock (no flock /
-// heartbeat); for the low frequency of the manual-vs-scheduled race that is a
-// deliberate trade, not an oversight.
+// eligible stale locks are reclaimed. An OS lock on a stable sidecar serializes
+// the read/check/rename/create transition and token-checked release. Each run
+// stamps a unique owner token so release only removes its own lock.
 
+import { constants, Database, SQLiteError } from "bun:sqlite";
 import { randomUUID } from "node:crypto";
-import { mkdir, open, readFile, rename, rm, stat } from "node:fs/promises";
-import { dirname } from "node:path";
+import { mkdir, open, readFile, realpath, rename, rm, stat } from "node:fs/promises";
+import { basename, dirname, join } from "node:path";
 import { claudePath } from "./platform.ts";
 
 const LOCK_PATH = claudePath("tmp", "install.lock");
@@ -144,34 +140,45 @@ function releaser(lockPath: string, token: string): () => Promise<void> {
   };
 }
 
-/** No automatic guard reclamation: only its holder may remove it. Release
- *  briefly waits for a concurrent acquisition's short ownership check. */
+function tryTransitionLock(path: string): Database | null {
+  const db = new Database(
+    path,
+    constants.SQLITE_OPEN_READWRITE | constants.SQLITE_OPEN_CREATE | constants.SQLITE_OPEN_NOFOLLOW,
+  );
+  try {
+    // Reserve SQLite's OS write lock for the transition without writing any pages.
+    db.run("BEGIN IMMEDIATE");
+    return db;
+  } catch (err) {
+    db.close();
+    if (err instanceof SQLiteError && err.code === "SQLITE_BUSY") return null;
+    throw err;
+  }
+}
+
 async function withTransitionGuard<T>(
   lockPath: string,
   operation: () => Promise<T>,
   wait = false,
 ): Promise<T> {
-  const guardPath = `${lockPath}.guard`;
+  // Keep the sidecar inode stable. Unlinking it could let two holders lock different inodes.
+  const guardPath = join(await realpath(dirname(lockPath)), `${basename(lockPath)}.transition`);
   const deadline = Date.now() + (wait ? 2000 : 0);
   while (true) {
-    try {
-      await createLockExclusive(guardPath, randomUUID());
-      break;
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
-      if (Date.now() >= deadline) {
-        throw new InstallLockError(
-          `Another install is changing lock ownership (guard: ${guardPath}). ` +
-            "Re-run in a moment. If the guard remains, verify no install is running before removing it manually.",
-        );
+    const guard = tryTransitionLock(guardPath);
+    if (guard) {
+      try {
+        return await operation();
+      } finally {
+        guard.close();
       }
-      await Bun.sleep(25);
     }
-  }
-  try {
-    return await operation();
-  } finally {
-    await rm(guardPath);
+    if (Date.now() >= deadline) {
+      throw new InstallLockError(
+        `Another install is changing lock ownership (lock: ${lockPath}). Re-run in a moment.`,
+      );
+    }
+    await Bun.sleep(25);
   }
 }
 
