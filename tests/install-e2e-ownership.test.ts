@@ -736,7 +736,7 @@ describe("install E2E — uninstall ownership", () => {
             "src/scripts/hook-report.ts",
             "src/scripts/grade-findings.ts",
             "src/lib/copilot-instructions.ts",
-            "src/lib/git-cow.ts",
+            "src/lib/cow-worktree.ts",
             "src/lib/git-transport.ts",
             "src/scripts/git-transport.ts",
             "src/lib/process-tree.ts",

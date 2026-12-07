@@ -129,13 +129,6 @@
       "lastReviewed": { "date": "2026-07-28", "commit": "6c4011a72e83e2577e68a807ffe4be5f5872d6b2" }
     },
     {
-      "repo": "gabrielkoerich/git-cow",
-      "kind": "tool",
-      "took": "Copy-on-write agent worktrees through the WorktreeCreate and WorktreeRemove hooks, when it is installed.",
-      "where": ["src/lib/git-cow.ts", "src/hooks/worktree-cow.ts", "docs/hooks-reference.md"],
-      "lastReviewed": { "date": "2026-12-07", "commit": "123b4359d06eaafbf0e4ef004bcade895e93f5a0", "releasedAt": "2026-12-05T19:17:50Z" }
-    },
-    {
       "repo": "millionco/react-doctor",
       "kind": "tool",
       "took": "The advisory react-doctor probe in proof-of-work for projects that depend on it.",
