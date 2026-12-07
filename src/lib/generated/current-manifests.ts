@@ -125,6 +125,11 @@ export const CLAUDE_MANIFEST_RECORDS: readonly ClaudeManifestRecord[] = [
     full: { added: ["src/lib/cow-worktree.ts"], removed: ["src/lib/git-cow.ts"] },
     light: { added: ["src/lib/cow-worktree.ts"], removed: ["src/lib/git-cow.ts"] },
   },
+  {
+    version: 68,
+    full: { added: ["src/hooks/agent-priority.ts"], removed: [] },
+    light: { added: ["src/hooks/agent-priority.ts"], removed: [] },
+  },
 ];
 
 export const CODEX_RUNTIME_MANIFEST_RECORDS: readonly RuntimeManifestRecord[] = [

@@ -32,6 +32,11 @@
 						"command": "bun --no-env-file --config=\"$HOME/.claude/src/bunfig.toml\" \"$HOME/.claude/src/hooks/dispatch.ts\" PreToolUse",
 						"timeout": 5,
 						"onFailure": "block"
+					},
+					{
+						"type": "command",
+						"command": "bun --no-env-file --config=\"$HOME/.claude/src/bunfig.toml\" \"$HOME/.claude/src/hooks/agent-priority.ts\" cap",
+						"timeout": 3630
 					}
 				]
 			},
@@ -138,6 +143,11 @@
 					{
 						"type": "command",
 						"command": "bun --no-env-file --config=\"$HOME/.claude/src/bunfig.toml\" \"$HOME/.claude/src/scripts/session-start.ts\""
+					},
+					{
+						"type": "command",
+						"command": "bun --no-env-file --config=\"$HOME/.claude/src/bunfig.toml\" \"$HOME/.claude/src/hooks/agent-priority.ts\" priority",
+						"timeout": 3
 					},
 					{
 						"type": "command",
