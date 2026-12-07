@@ -122,6 +122,7 @@ The dispatcher reads stdin once and groups synchronous hooks into one process pe
 | `PreModelSwitch` | `.*fable.*\|.*mythos.*` | None | No | 5 s | `src/hooks/model-switch-guard.ts` | None | Asks for confirmation on Fable or Mythos switches near the quota limit. |
 | `SessionStart` | None | None | No | 3 s | `src/hooks/verify-hooks.ts` | None | Checks the installed hook fingerprint and reports safety-net overrides. |
 | `SessionStart` | None | None | No | Default | `src/scripts/session-start.ts` | None | Reports memory and Git push setup and warms the TLDR index. |
+| `SessionStart` | None | None | No | 3 s | `src/hooks/agent-priority.ts` `priority` | None | Sets the Claude Code process nice value to at least 10. |
 | `SessionStart` | None | None | Yes | 3 s | `src/hooks/codex-verify.ts` | None | Checks Codex CLI login for the statusline badge. |
 | `SessionStart` | `resume\|fork` | None | No | 3 s | `src/hooks/cache-cold.ts` | None | Warns of a large cache write when a session resumes or forks. |
 
@@ -144,10 +145,15 @@ Claude Code runs `UserPromptSubmit` before it expands a slash command, so a bloc
 
 ### Before tool execution
 
+On macOS and Linux, the SessionStart priority hook walks up from the hook process to Claude Code and raises its nice value to 10 if it is lower. New subprocesses inherit that value, giving the user's apps more CPU time when they compete. On darky-body, export `CC_AGENT_PRIORITY=normal` before launching Claude Code to disable both hooks.
+
+The Bash hook recognizes `next build`, `vite build`, `bun run build`, `bun test`, `bun run test`, `bun run typecheck`, `bun check`, `vitest`, `jest`, `tsc`, `cargo build`, `cargo test`, `xcodebuild`, `swift build`, `gradle` / `gradlew`, and `playwright test`. It counts live matching process trees owned by the current OS user across sessions and checks again every two seconds while the count is at or above `CC_AGENT_BUILD_CAP` (default 2). Simultaneous commands can see the same free slot. A process-list error or the configured deadline releases the command. The hook passes the original Bash input through to the existing permission checks. See the [agent hook environment overrides](settings-reference.md#agent-hook-environment-overrides).
+
 <!-- BEGIN AUTOGEN:hooks PreToolUse:Bash PreToolUse:Edit PreToolUse:Edit|Write PreToolUse:Bash|Edit|Write PreToolUse:Agent|Task -->
 
 | Event | Matcher | `if` filter | Async | Timeout | Source and arguments | `onFailure` | Purpose |
 |---|---|---|---|---|---|---|---|
+| `PreToolUse` | `Bash` | None | No | 3630 s | `src/hooks/agent-priority.ts` `cap` | None | Waits for a build slot before a matching Bash command. |
 | `PreToolUse` | None | `Bash(bun add*) Bash(bun install*) Bash(npm install*)` | No | Default | `src/scripts/check-docs-before-install.ts` | None | Reminds the agent to fetch docs before installing packages. |
 
 | Event | Handler matcher | Handler source | Purpose |

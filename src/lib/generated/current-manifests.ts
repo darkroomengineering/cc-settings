@@ -127,6 +127,11 @@ export const CLAUDE_MANIFEST_RECORDS: readonly ClaudeManifestRecord[] = [
   },
   {
     version: 68,
+    full: { added: ["src/hooks/agent-priority.ts"], removed: [] },
+    light: { added: ["src/hooks/agent-priority.ts"], removed: [] },
+  },
+  {
+    version: 69,
     full: {
       added: [
         "docs/antigravity.md",

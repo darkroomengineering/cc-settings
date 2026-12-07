@@ -36,7 +36,7 @@ cc-settings publishes its own extended schemas at `raw.githubusercontent.com/dar
 
 ### `env`
 
-The table shows values the full install writes from `config/*.json` into the user settings `env` block, plus optional Claude Code overrides that setup leaves unset. The light install (`setup.sh --light`) sets none of them.
+The table shows values the full install writes from `config/*.json` into the user settings `env` block. The light install (`setup.sh --light`) sets none of them.
 
 | Variable | Value in config | What it does |
 |----------|-----------------|--------------|
@@ -57,6 +57,16 @@ The table shows values the full install writes from `config/*.json` into the use
 Claude Code also sets `CLAUDE_CODE_SESSION_ID` at runtime; the freeze script reads it to scope its lock to the current session.
 
 See the [Claude Code environment variables reference](https://code.claude.com/docs/en/env-vars) for other variables and how settings files apply them.
+
+### Agent hook environment overrides
+
+Set these variables in the environment that launches Claude Code. Setup leaves them unset.
+
+| Variable | Default | What it does |
+|----------|---------|--------------|
+| `CC_AGENT_BUILD_CAP` | `2` | Sets how many matching runs per OS user trigger a wait. Accepts positive integers. |
+| `CC_AGENT_BUILD_TIMEOUT_SECONDS` | `600` | Sets how long the Bash hook waits at the cap. Accepts whole seconds and caps the wait at `3600`. Use `0` to skip the wait. |
+| `CC_AGENT_PRIORITY` | Unset | Set to `normal` on a dedicated build Mac such as darky-body to disable both CPU priority adjustment and build waits. |
 
 ### `model`
 

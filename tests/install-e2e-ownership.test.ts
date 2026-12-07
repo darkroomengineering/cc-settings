@@ -682,6 +682,7 @@ describe("install E2E — uninstall ownership", () => {
             "skills/stories/references/qa-checklist.md",
             "skills/stories/references/ticket.md",
             "src/bunfig.toml",
+            "src/hooks/agent-priority.ts",
             "src/hooks/ask-gate.ts",
             "src/hooks/browser-close.ts",
             "src/hooks/browser-guard.ts",
