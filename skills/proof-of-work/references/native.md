@@ -1,6 +1,6 @@
 # Native app verification
 
-Use Drive to build, launch, wait, and read app logs on an iOS simulator or Android emulator. Use `agent-device` for the accessibility tree, interaction, and screenshots.
+Use Drive to build, launch, wait, and read app logs on an iOS simulator, Android emulator, or this Mac. Use `agent-device` for the accessibility tree, interaction, and screenshots.
 
 See the [Swift Profile](../../../profiles/swift.md) and [Android Profile](../../../profiles/android.md) for stable test IDs and Debug launch arguments.
 
@@ -31,7 +31,7 @@ Use Xcode and XcodeGen for XcodeGen projects. Android uses the Gradle wrapper wh
 4. Read the tree with `agent-device snapshot -i` when the open or interaction result lacks the target. A first launch on a fresh simulator or emulator often shows system permission alerts (camera, then photo library) that hide the app: press `text="Allow"` with `--settle`, then snapshot again, since a second alert can follow. Confirm the app's test ID from the tree or source. Use an iOS `accessibilityIdentifier` or Android `testTag` exposed as a resource ID. When the app has no test IDs, select by accessible name with `text="Turn on date stamp"`. Use coordinates only when agent-device reports that accessibility is unavailable.
 5. Save and inspect evidence with `agent-device screenshot recording.png`. Read app logs with `drive logs ios --since 5m --grep capture` or the equivalent Android command. Add `--debug` to the iOS command to include debug entries. Report the observed result and screenshot path.
 
-Use these commands instead of `sleep`. They default to 30 seconds. Add `--platform ios` or `--platform android` when both platforms are configured.
+Use these commands instead of `sleep`. They default to 30 seconds. Pass `--platform ios`, `--platform android`, or `--platform macos` when more than one platform is configured.
 
 ```bash
 drive wait 'id="recording-indicator"' --timeout 5s
@@ -41,4 +41,35 @@ drive wait log 'capture .* finished' --platform ios
 
 Use one portable Maestro flow file for both mobile platforms. Run `agent-device test <flow> --maestro` in the selected session, or repeat the command with `--platform ios` and `--platform android` to bind each target explicitly. See `agent-device help maestro` for supported commands.
 
-For connected iPhones, follow [`agent-device help physical-device`](https://github.com/callstack/agent-device/blob/main/website/docs/docs/installation.md#ios-physical-device-prerequisites). For macOS app sessions, follow [`agent-device help macos`](https://github.com/callstack/agent-device/blob/main/website/docs/docs/commands.md#desktop-targets). Use [the virtual display workflow](offscreen.md) when the user is working on the Mac.
+For connected iPhones, follow [`agent-device help physical-device`](https://github.com/callstack/agent-device/blob/main/website/docs/docs/installation.md#ios-physical-device-prerequisites).
+
+## macOS apps
+
+Grant your terminal app **Accessibility** and **Screen Recording** in **System Settings > Privacy & Security**. Accessibility lets agent-device read and interact with the app. Screen Recording lets it capture screenshots.
+
+Add a `macos` entry to `.claude/drive.json`. Set `bundleId` or `appName`. Drive uses the bundle ID first if you provide both. For logs, set `processName` when the executable name differs from the app name or the last component of its bundle ID. Set `logSubsystem` if the app logs under a separate subsystem. `drive device macos` lists this Mac.
+
+```json
+{
+  "macos": {
+    "bundleId": "com.apple.TextEdit",
+    "processName": "TextEdit"
+  }
+}
+```
+
+For an Xcode project, add `project` (a relative path to the `.xcodeproj`) and `scheme`, and run `drive build macos` to build into `.claude/drive-build/macos`. `drive launch macos` opens the built app, or the installed one when there is no build. Interact through agent-device with `--platform macos`, the same commands as on mobile; `click` takes the place of `press`.
+
+```bash
+drive launch macos
+agent-device snapshot -i --platform macos
+agent-device click @e1 --platform macos
+agent-device type "Example text" --platform macos
+drive wait 'label="Save"' --platform macos --timeout 5s
+agent-device screenshot recording.png --platform macos
+drive logs macos --since 5m
+drive wait log 'ready' --platform macos
+AGENT_DEVICE_MACOS_APP_BACKEND=native agent-device close --platform macos
+```
+
+Use a ref from the latest snapshot or an agent-device selector for `click`. Focus a text field before `type`. Drive reads macOS logs from the system unified log. Use [the virtual display workflow](offscreen.md) when the user is working on the Mac.
