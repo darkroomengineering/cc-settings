@@ -274,12 +274,32 @@ async function inHome(home: string, body: string): Promise<string> {
 }
 
 describe("PR count cache", () => {
+  test("a superseded worker cannot publish over its successor", async () => {
+    const home = await tempDir("needs-me-superseded");
+    const out = await inHome(
+      home,
+      `const cwd = "/repo/superseded";
+       const first = await m.claimPrRefresh(cwd);
+       const second = await m.claimPrRefresh(cwd, Date.now() + m.PR_CLAIM_STALE_MS + 1000);
+       await m.writePrCount(cwd, 2, 200, second);
+       await m.writePrCount(cwd, 1, 300, first);
+       const whileHeld = await m.readPrCacheEntry(cwd);
+       await m.releasePrRefresh(cwd, second);
+       await m.writePrCount(cwd, 1, 400, first);
+       console.log(JSON.stringify({ whileHeld, afterRelease: await m.readPrCacheEntry(cwd) }));`,
+    );
+    expect(JSON.parse(out)).toMatchObject({
+      whileHeld: { open: 2, at: 200 },
+      afterRelease: { open: 2, at: 200 },
+    });
+  });
+
   test("concurrent writes for different directories all survive", async () => {
     const home = await tempDir("needs-me-cache");
     const out = await inHome(
       home,
       `const dirs = Array.from({ length: 12 }, (_, i) => "/repo/" + i);
-       await Promise.all(dirs.map((d, i) => m.writePrCount(d, i)));
+       await Promise.all(dirs.map(async (d, i) => m.writePrCount(d, i, Date.now(), await m.claimPrRefresh(d))));
        const read = await Promise.all(dirs.map((d) => m.readPrCacheEntry(d)));
        console.log(JSON.stringify(read.map((e) => e?.open ?? null)));`,
     );
@@ -343,6 +363,7 @@ describe("PR count cache", () => {
       let step = 0;
       let watching = false;
       let schedule = {};
+      let pending = [];
       const wrapped = Object.fromEntries(
         Object.entries(real).map(([name, fn]) => [
           name,
@@ -352,7 +373,8 @@ describe("PR count cache", () => {
               step += 1;
               const intruders = schedule[step] ?? [];
               watching = false;
-              try { for (const run of intruders) await run(); } finally { watching = true; }
+              for (const run of intruders) pending.push(run());
+              watching = true;
             }
             return out;
           },
@@ -378,6 +400,8 @@ describe("PR count cache", () => {
         const won = await m.claimPrRefresh(cwd);
         watching = false;
         schedule = {};
+        await Promise.all(pending);
+        pending = [];
         results.push(won !== null, (await m.claimPrRefresh(cwd)) !== null);
         return results;
       }
