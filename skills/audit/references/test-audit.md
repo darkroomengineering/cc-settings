@@ -3,7 +3,7 @@
 Reference for `/audit tests` and for the `tester` agent's authoring gate. The
 ideas come from openclaw's `test-audit` skill, rewritten for Darkroom repos.
 
-## Junk patterns (T1–T15)
+## Junk patterns (T1–T19)
 
 Each pattern marks a test that costs maintenance without guarding behavior.
 Cite the ID in findings. A match is a candidate, not a verdict: the retention
@@ -26,6 +26,10 @@ bar below can still keep the test.
 | T13 | Restated flag | The test checks that a capability flag is set instead of exercising the behavior the flag promises. |
 | T14 | Wrong-reason negative | A "rejects X" test passes because a different guard rejects the input first, or through a path production never reaches. |
 | T15 | Overclaiming name | The name or fixture promises more than the input exercises, such as a "handles concurrent writes" test with one writer. |
+| T16 | Snapshot | The test compares rendered output or a serialized object against a stored snapshot. Snapshots get regenerated instead of read, so they pin whatever the code does today, bugs included. |
+| T17 | Smoke render | "Renders without crashing": the test mounts a component or page and asserts only that it mounted, or that one element exists. |
+| T18 | Copy or class name | The test asserts display text, a CSS class, or a style value, so a copy edit or restyle breaks it while no behavior changed. |
+| T19 | Trivial subject | The code under test has no logic to get wrong: a constant, a getter, a pass-through wrapper, a type re-export, or a one-line mapping the type checker already guards. |
 
 A test that breaks under a behavior-preserving refactor is suspect under T4,
 T5, or T11. It is not automatically deletable; check the retention bar.
@@ -43,7 +47,7 @@ test is not ready.
 4. Does it need a production seam (an export, flag, or hook) that no production
    caller needs? If so, test at the real boundary instead.
 
-Then check it against T1–T15. The quick screen for T1, T2, T3, T10, T11, and
+Then check it against T1–T19. The quick screen for T1, T2, T3, T10, T11, and
 T12: would the test still pass if every function it imports returned
 `undefined`? If yes, it observes no behavior. Call the subject in the test body
 with one concrete input and assert the literal output or the observable effect;
@@ -64,6 +68,10 @@ junk pattern:
   fails when the user-facing key, byte, or path changes, and survives an
   identifier-only rename.
 
+A kept test must name the specific bug it would catch, as one concrete
+failure ("drops the last item when the list has an odd length"), not a
+category ("guards pagination"). A test whose bug cannot be named fails the bar.
+
 Static or slow is never a reason to delete. A retained test that fails on the
 current baseline is a possible product bug: reproduce it and fix the code.
 
@@ -79,3 +87,22 @@ finding at PLAUSIBLE and blocks deletion.
 - why the test exists (`git log -L` or `git blame` on the test);
 - production or test-support code the deletion frees;
 - risk, plus the focused command that proves nothing regressed.
+
+## Prune
+
+Run when the user asks to delete, prune, or clean up tests. Delete each
+CONFIRMED finding; do not rewrite it into a better test, and leave PLAUSIBLE
+findings in the report. Then:
+
+1. Before deleting, run the full suite 5 times and record the test count and
+   wall-clock runtime (median and range).
+2. Delete, along with any test-support or production code only the deleted
+   tests used (T9), and run typecheck, lint, and the suite.
+3. List every remaining test in the touched files with the bug it catches
+   (retention bar). Delete any test that has none, and record it as a finding.
+4. Run the suite 5 more times and report before and after: test count, test
+   files, test LOC, and runtime median and range. A runtime gap inside the
+   ranges is no measurable change; say so.
+
+Write the per-test list to the report file, not the chat. In a PR body, lead
+with the before/after table.
