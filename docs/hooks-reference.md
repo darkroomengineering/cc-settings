@@ -193,7 +193,7 @@ Claude Code runs the agent's `Stop` hook as `SubagentStop` before stopping its M
 | Event | Handler matcher | Handler source | Purpose |
 |---|---|---|---|
 | `PostToolUse` | `Agent\|Task\|EnterWorktree` | `src/hooks/session-worktrees.ts` | Tracks worktrees created by the session for cleanup. |
-| `PostToolUse` | `Write\|Edit` | `src/scripts/post-edit.ts` | Formats edited files with Biome. |
+| `PostToolUse` | `Write\|Edit` | `src/scripts/post-edit.ts` | Formats edited files with Biome and reports SwiftLint violations in edited Swift files. |
 | `PostToolUse` | `Bash\|Agent` | `src/hooks/tool-cadence.ts` | Reminds the agent to review queued subagent results. |
 | `PostToolUse` | `Write\|Edit` | `src/hooks/promote-memory.ts` | Suggests sharing team-relevant project or feedback memory. |
 | `PostToolUse` | `Agent` | `src/hooks/escalate-acted.ts` | Records when an agent acts on a model-escalation suggestion. |

@@ -1,5 +1,5 @@
 #!/usr/bin/env bun
-// PostToolUse Write|Edit hook — auto-format, console.log warning, review reminder.
+// PostToolUse Write|Edit hook — auto-format, console.log warning, SwiftLint, review reminder.
 // Port of scripts/post-edit.sh.
 //
 // tool_input.file_path comes via the stdin JSON payload. Never fails the hook: all side effects
@@ -19,14 +19,44 @@ const COMPONENT = new Set([".tsx", ".jsx"]);
 // rewrites every file in a repo that formats with something else (oxfmt,
 // Prettier). Only format when the file's repo opts into Biome.
 export function usesBiome(filePath: string): boolean {
+  return configDir(filePath, ["biome.json", "biome.jsonc"]) !== null;
+}
+
+/** Nearest directory at or above the file that holds one of `names`, searched up to the repo root. */
+export function configDir(filePath: string, names: string[]): string | null {
   let dir = dirname(resolve(filePath));
   while (true) {
-    if (existsSync(join(dir, "biome.json")) || existsSync(join(dir, "biome.jsonc"))) return true;
-    if (existsSync(join(dir, ".git"))) return false;
+    if (names.some((name) => existsSync(join(dir, name)))) return dir;
+    if (existsSync(join(dir, ".git"))) return null;
     const parent = dirname(dir);
-    if (parent === dir) return false;
+    if (parent === dir) return null;
     dir = parent;
   }
+}
+
+const SWIFTLINT_DEFAULT_CONFIG = join(import.meta.dir, "..", "lib", "swiftlint-default.yml");
+const SWIFTLINT_TIMEOUT_MS = 10_000;
+const SWIFTLINT_MAX_LINES = 20;
+
+// A project's own .swiftlint.yml wins, and SwiftLint runs from its directory so
+// the `baseline` and `excluded` paths in it resolve. A repo with no config gets
+// the shipped size and force-unwrap limits. SwiftLint lints a file named on the
+// command line even when the config excludes it, unless told `--force-exclude`.
+async function swiftlint(filePath: string): Promise<string> {
+  const file = resolve(filePath);
+  const root = configDir(file, [".swiftlint.yml"]);
+  const config = root ? [] : ["--config", SWIFTLINT_DEFAULT_CONFIG];
+  const proc = Bun.spawn(["swiftlint", "lint", "--quiet", "--force-exclude", ...config, file], {
+    cwd: root ?? dirname(file),
+    stdout: "pipe",
+    stderr: "ignore",
+    timeout: SWIFTLINT_TIMEOUT_MS,
+    killSignal: "SIGKILL",
+  });
+  const [stdout] = await Promise.all([new Response(proc.stdout).text(), proc.exited]);
+  const lines = stdout.split(/\r?\n/).filter(Boolean);
+  if (lines.length <= SWIFTLINT_MAX_LINES) return lines.join("\n");
+  return `${lines.slice(0, SWIFTLINT_MAX_LINES).join("\n")}\n...${lines.length - SWIFTLINT_MAX_LINES} more`;
 }
 
 export async function main(io: HookIO = processIO): Promise<void> {
@@ -84,7 +114,17 @@ export async function main(io: HookIO = processIO): Promise<void> {
     void proc.exited.catch(() => {});
   }
 
-  // 4. Auto-review + Visual QA reminder for component files.
+  // 4. SwiftLint violations for the edited Swift file.
+  if (ext === ".swift" && existsSync(filePath) && hasCommand("swiftlint")) {
+    try {
+      const violations = await swiftlint(filePath);
+      if (violations) io.context("PostToolUse", `[swiftlint]\n${violations}`);
+    } catch {
+      // SwiftLint failed to start: skip.
+    }
+  }
+
+  // 5. Auto-review + Visual QA reminder for component files.
   // Plain console.log stdout on a PostToolUse hook never reaches the model
   // (verified against Claude Code 2.1.220 by a headless marker probe,
   // replicated twice — see docs/hooks-reference.md "Sync vs Async Behavior").

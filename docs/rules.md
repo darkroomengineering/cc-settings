@@ -25,6 +25,7 @@ Claude Code automatically loads relevant rules based on:
 
 | Rule | Loaded When |
 |------|-------------|
+| `code-shape.md` | Working with `.swift`, `.rs`, `.ts`, `.tsx`, `.js`, `.jsx`, `.kt`, `.py`, or `.go` files — one implementation per domain rule, single-purpose functions, size ceilings, type safety, pure domain logic, the linter as the gate |
 | `react.md` | Working with `.tsx`, `.jsx`, `components/`, or `app/` |
 | `typescript.md` | Working with `.ts`, `.tsx` files |
 | `style.md` | Working with CSS, SCSS, or any `.tsx`/`.jsx` file — CSS Modules, Tailwind, stack constraints, mobile baseline, worst-case data |
@@ -36,7 +37,7 @@ Claude Code automatically loads relevant rules based on:
 | `writing.md` | Working with `.tsx`, `.jsx`, `.mdx`, `.html`, `.astro`, `.vue`, `.svelte`, `content/`, `messages/`, or `locales/` — copy built from facts, the structures and words that read as generated, punctuation and casing |
 | `design.md` | Working with `.tsx`, `.jsx`, `.html`, `.astro`, `.vue`, `.svelte`, `.css`, or `.scss` — the brief before a landing page, the templated landing page, visual tells, and when an element earns its place |
 | `swift-animation.md` | Working with `.swift` files — SwiftUI animation at the display's maximum frame rate (WWDC23 "Explore SwiftUI animation") |
-| `swift.md` | Working with `.swift` files — concurrency (Swift 6.2 isolation settings), Sendable, Swift Testing, `Logger` |
+| `swift.md` | Working with `.swift` files — code shape and SwiftLint limits, concurrency (Swift 6.2 isolation settings), Sendable, Swift Testing, `Logger` |
 | `apple-design.md` | Working with `.swift` files — Liquid Glass and system chrome, toolbars and sidebars, type, color, app icon (Apple HIG) |
 | `windows-design.md` | Working with `.xaml` or `.xaml.cs` files — Mica and Acrylic, title bar, geometry, type ramp, theme resources, motion (WinUI 3) |
 | `android-design.md` | Working with `.kt` files — Material 3 theme, adaptive navigation, edge-to-edge, touch targets (Jetpack Compose) |
