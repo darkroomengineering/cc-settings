@@ -4,6 +4,26 @@ All notable changes to cc-settings are documented here.
 
 > **Versioning** — cc-settings uses a single version number matching the installer (`src/setup.ts` `VERSION` constant, written to `~/.claude/.cc-settings-version` sentinel). Historical entries below 10.0 predate this unification; the jump from v8.x to v10.x in April 2026 realigned the product version with the installer version that was already ahead.
 
+## [16.10.0] — 2026-12-07
+
+Syncs with Claude Code 2.1.337 and Codex 0.174.0 and updates the git-cow install pin to 0.7.1.
+
+**Adopted:**
+- The settings schema accepts `allowedAdminConsoleOrgUUIDs` and `disableWindowsBashCommandSplit`. The skill schema accepts an optional boolean `background`.
+- The Claude Code manifest tracks five optional environment overrides for unattended retries, background Bash timeouts, WebFetch inactivity, headless auto-mode errors, and terminal titles. The installer leaves them unset.
+- Full setup offers git-cow 0.7.1 for fresh supported installs.
+- The reference docs cover Enterprise Admin Console policy, Claude plugin discovery, MCP tool-hook provenance, auto mode, VS Code traffic controls, and Windows worktree support. The Codex docs cover reasoning summaries, headless approvals, and the native status report and MCP status line guide.
+
+**Deletions / Native-now-redundant:**
+- The Claude status line uses the native auto-compact percentage for its bar and shows a token ratio against the full model window when Claude provides both counts. This removes the estimate derived from the percentage.
+
+**Files changed:**
+- `src/schemas/settings.ts`, `src/schemas/skill.ts`, `schemas/settings.schema.json`, `schemas/skill.schema.json`
+- `src/hooks/statusline.ts`, `tests/statusline-cache.test.ts`, `src/lib/git-cow.ts`, `tests/worktree-cow.test.ts`
+- `docs/settings-reference.md`, `docs/frontmatter-reference.md`, `docs/hooks-reference.md`, `docs/install.md`, `docs/codex.md`, `docs/codex-bridge.md`, `MANUAL.md`
+- `upstream/claude-code-manifest.json`, `upstream/codex-manifest.json`, `upstream/sources.json`
+- `package.json`, `.claude-plugin/plugin.json`, `plugin.json`, `src/setup.ts`, `CHANGELOG.md`
+
 ## [Unreleased]
 
 - Agents get code-shape standards in every language, and Swift edits are linted as they happen. A new rule, `rules/code-shape.md`, loads for `.swift`, `.rs`, `.ts`, `.tsx`, `.js`, `.jsx`, `.kt`, `.py` and `.go` files: one implementation per domain rule, display a server value instead of re-deriving it, one purpose per function, a file-size ceiling, no type-system escapes, pure domain logic, narrowest visibility, and the project's linter as the gate. Rust, Python and Go files had no rule at all. `rules/swift.md` gains the Swift forms (domain rules in a package with no UI imports, one formatter per concept, `enum` lifecycles, a cheap `body`, scroll values read only by the leaf view, `private` first) and starting SwiftLint limits. After an edit to a `.swift` file, the post-edit hook runs SwiftLint on that file and shows the agent the violations. A project's own `.swiftlint.yml` is used from its directory, so its baseline applies; a repo with none gets the shipped limits (file 500/800 lines, type 300/500, function 60/100, complexity 10/20, and no force unwrap, cast or try). The check is skipped when SwiftLint is not installed.

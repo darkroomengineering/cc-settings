@@ -227,10 +227,9 @@ repository-level `AGENTS.md` for Codex:
 - If the task includes running the result and fixing what fails, say so; otherwise Astra returns
   after the first implementation.
 
-Codex 0.155.1 leaves reasoning summaries off by default in new local TUI
-sessions; cc-settings sets no `model_reasoning_summary`, so an install inherits
-that default. Turn it on per session if you want the summaries in the status
-row (0.155.0 added them there).
+In Codex 0.174.0, reasoning summaries for OpenAI models default to Auto in new
+terminal sessions. Under **Sessions** in `/config`, choose Auto, Concise, Detailed,
+or None for new chats. cc-settings inherits the Codex setting.
 
 ## Adaptive reasoning effort
 
@@ -321,15 +320,15 @@ plugin, and owned full-profile files. It leaves the backup directory in place.
 Unknown flags and invalid flag values fail closed. The installer exits without selecting `auto` or
 changing either product.
 
-Use installer `--status` to inspect cc-settings install health. Use Codex `/status` for the current
-Codex session.
+Use installer `--status` to inspect cc-settings install health. Codex `/status` opens a
+tabbed report for the active chat with live usage, rate limits, and confirmed permissions.
 
 ## Platform boundaries
 
 Codex CLI 0.171.0 adds opt-in MCP status line providers through `/statusline` when
-`tui_extensions_statusline` is enabled. The quota chips used by cc-settings' Claude hooks
-come from its Claude status line. Codex `/status` shows session status, while
-`bash setup.sh --target=codex --status` reports the cc-settings installation.
+`tui_extensions_statusline` is enabled. For provider layouts, badges, and a plain-text
+fallback for older clients, see the bundled MCP status line guide. cc-settings reports
+cross-session activity and Claude quotas through its own tools and Claude status line.
 
 The upstream 0.171.0 model catalog defaults to GPT-6.2 Sol and also includes GPT-6.2 Astra.
 

@@ -256,8 +256,10 @@ bun ~/.claude/src/scripts/whats-on.ts
 ```
 
 This reports what is installed and shaping Claude user scope. It is not an invocation history and
-does not fully resolve project or managed-policy overrides. Codex has no exact equivalent; use
-`/status` for native session state and `/hooks` for plugin-hook trust. In Claude Code, native
+does not fully resolve project or managed-policy overrides. In Codex, `/status` opens tabs for
+live usage, rate limits, and confirmed permissions for the active chat. Use `/hooks` for
+plugin-hook trust and the bundled MCP status line guide for provider layouts, badges, and
+plain-text fallback. In Claude Code, native
 `/skill-doctor` shows which loaded skills went unused and their context cost, and
 `/doctor prompt-audit` flags CLAUDE.md, skill, agent, and command text written
 for older models.

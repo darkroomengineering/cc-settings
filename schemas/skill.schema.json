@@ -20,6 +20,9 @@
         "main"
       ]
     },
+    "background": {
+      "type": "boolean"
+    },
     "agent": {
       "type": "string"
     },

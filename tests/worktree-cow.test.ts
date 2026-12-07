@@ -590,7 +590,7 @@ ${call}
         return out + err;
       };
       const declined = join(home, ".claude", ".git-cow-declined");
-      const install = "cargo install git-cow --version 0.6.0 --locked";
+      const install = "cargo install git-cow --version 0.7.1 --locked";
 
       expect(await offer('console.log(String(await askGitCowUpfront("full", false)));')).toBe(
         "undefined\n",
