@@ -352,23 +352,25 @@ async function canonicalPathWithMissingSuffix(path: string): Promise<string> {
   }
 }
 
-/** Reject overlapping Claude/Codex homes before either product mutates disk. */
+/** Reject overlapping product homes before setup mutates either. */
 export async function validateProductRootDisjointness(
-  claudeDir: string,
-  options: { homeDir?: string } = {},
+  otherDir: string,
+  options: { homeDir?: string; otherProduct?: string } = {},
 ): Promise<void> {
   const paths = codexInstallPaths(options.homeDir);
   await assertCodexBoundaries(paths);
-  const [claudeRoot, codexRoot] = await Promise.all([
-    canonicalPathWithMissingSuffix(claudeDir),
+  const [otherRoot, codexRoot] = await Promise.all([
+    canonicalPathWithMissingSuffix(otherDir),
     canonicalPathWithMissingSuffix(paths.codexHome),
   ]);
-  const claudeToCodex = relative(claudeRoot, codexRoot);
-  const codexToClaude = relative(codexRoot, claudeRoot);
+  const otherToCodex = relative(otherRoot, codexRoot);
+  const codexToOther = relative(codexRoot, otherRoot);
   const contains = (value: string): boolean =>
     value === "" || (!value.startsWith(`..${sep}`) && value !== ".." && !isAbsolute(value));
-  if (contains(claudeToCodex) || contains(codexToClaude)) {
-    throw new Error(`Claude/Codex home collision: ${claudeRoot} and ${codexRoot} must be disjoint`);
+  if (contains(otherToCodex) || contains(codexToOther)) {
+    throw new Error(
+      `${options.otherProduct ?? "Claude"}/Codex home collision: ${otherRoot} and ${codexRoot} must be disjoint`,
+    );
   }
 }
 
@@ -675,16 +677,17 @@ export async function removeFileWithHash(
 
 export async function runCommand(
   command: string[],
-  codexHome: string,
+  codexHome: string | undefined,
   cwd?: string,
 ): Promise<CommandResult> {
   const explicitCodex = command[0] === "codex" ? testCodexCommand() : null;
   const resolvedCommand = explicitCodex ? [...explicitCodex, ...command.slice(1)] : command;
-  const env: NodeJS.ProcessEnv = { ...process.env, CODEX_HOME: codexHome };
+  const env: NodeJS.ProcessEnv = { ...process.env };
+  if (codexHome !== undefined) env.CODEX_HOME = codexHome;
   if (explicitCodex) {
     if (env.HOME) env.HOME = env.HOME.replaceAll("\\", "/");
     if (env.USERPROFILE) env.USERPROFILE = env.USERPROFILE.replaceAll("\\", "/");
-    env.CODEX_HOME = codexHome.replaceAll("\\", "/");
+    if (codexHome !== undefined) env.CODEX_HOME = codexHome.replaceAll("\\", "/");
   }
   const child = Bun.spawn(resolvedCommand, {
     ...(cwd ? { cwd } : {}),

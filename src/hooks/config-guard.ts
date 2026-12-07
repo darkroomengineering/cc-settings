@@ -45,16 +45,16 @@ function redirectTargets(stage: string): string[] {
 }
 
 /** What a Bash command writes to a protected file, one phrase per write. */
-export function configWrites(command: string): string[] {
+export function configWrites(command: string, protectedConfig = isProtectedConfig): string[] {
   const found: string[] = [];
   for (const seg of scanShell(command).segments) {
     // The whole segment, not each pipe stage: splitPipes cuts `>|` in two.
     for (const t of redirectTargets(seg.clean)) {
-      if (isProtectedConfig(t)) found.push(`redirects output into ${t}`);
+      if (protectedConfig(t)) found.push(`redirects output into ${t}`);
     }
     for (const stage of splitPipes(seg.clean)) {
       const { word, args } = parseShellCommand(stage);
-      const operands = args.filter((a) => !a.startsWith("-") && isProtectedConfig(a));
+      const operands = args.filter((a) => !a.startsWith("-") && protectedConfig(a));
       if (word === "tee") {
         for (const f of operands) found.push(`writes ${f} through tee`);
       } else if (
@@ -68,15 +68,36 @@ export function configWrites(command: string): string[] {
   return found;
 }
 
-export async function main(io: HookIO = processIO): Promise<void> {
+export async function main(
+  io: HookIO = processIO,
+  protectedConfig = isProtectedConfig,
+): Promise<void> {
   const { tool_name: tool } = await io.hookInput<{ tool_name: string }>({
     tool_name: "TOOL_NAME",
   });
   if (tool !== "Bash") return;
   const { command } = await io.toolInput<{ command: unknown }>();
   if (typeof command !== "string") return;
-  const found = configWrites(command);
+  const found = configWrites(command, protectedConfig);
   if (found.length > 0) io.ask(`[Config Guard] ${found.join("; ")}. ${REASON_TAIL}`);
 }
 
-if (import.meta.main) await runHook(main);
+function isAntigravityConfig(path: string): boolean {
+  const parts = path.split(/[/\\]+/);
+  const file = parts.at(-1);
+  return (
+    file === "mcp_config.json" ||
+    (file === "hooks.json" &&
+      parts.some((part) =>
+        [".agents", ".agent", "_agents", "_agent", ".gemini", "plugins"].includes(part),
+      )) ||
+    (file === "plugin.json" &&
+      parts.some((part) => ["plugins", ".antigravity-plugin", ".gemini-plugin"].includes(part)))
+  );
+}
+
+if (import.meta.main) {
+  await runHook(() =>
+    main(processIO, process.argv[2] === "antigravity" ? isAntigravityConfig : isProtectedConfig),
+  );
+}

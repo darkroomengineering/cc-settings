@@ -42,9 +42,9 @@ Usage: bash setup.sh [flags]
        bun src/setup.ts [flags]  (advanced/direct invocation)
 
 Flags:
-  --target=auto|claude|codex|both
-                     Install target. Auto selects both when Codex is on PATH,
-                     otherwise Claude only.
+  --target=auto|claude|codex|antigravity|both|all
+                     Auto detects Codex and Antigravity. Both selects Claude
+                     and Codex. All selects all three.
   --source=<dir>     Source repo path (default: parent of setup.ts).
   --rollback[=TS]    Restore newest backup, or one matching timestamp TS.
   --uninstall        Remove cc-settings-managed files for the selected target.
@@ -53,7 +53,8 @@ Flags:
                        • Claude: statusLine + share-learning only
                        • Codex: managed AGENTS instructions + runtime source
                        • no Codex plugin, native role agents, or command rule
-                     Re-run without --light to upgrade to full.
+                     Antigravity always installs its full package.
+                     Re-run without --light to upgrade Claude or Codex to full.
   --fresh            Reinstall as if from scratch: removes settings.json,
                      prior-install state, and the repo's local approvals
                      (.claude/settings.local.json), then installs the full
@@ -72,8 +73,7 @@ Flags:
                      additions to allow/ask rules, new hook groups). Also opt in
                      via CC_INTERACTIVE=1.
   --migrate-only     Claude-only settings.json merger + version sentinel.
-                     target=codex rejects this flag; target=both runs the
-                     Claude migration and skips Codex.
+                     Combined targets apply the migration to Claude Code.
   --help, -h         Show this message.
 
 Rollback examples:
