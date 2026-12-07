@@ -12,18 +12,18 @@ import {
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, parse, relative, resolve, sep } from "node:path";
 import { currentClaudeManagedSourceFiles } from "./claude-managed-file-manifests.ts";
-import {
-  CURRENT_CLAUDE_MANAGED_FILES_MANIFEST_VERSION,
-  validateClaudeManagedFileOwnership,
-} from "./claude-managed-files.ts";
+import { validateClaudeManagedFileOwnership } from "./claude-managed-files.ts";
 import type { EngineDescriptor } from "./code-intel-engine.ts";
 import { warn } from "./colors.ts";
+import { FINGERPRINT_FILENAME, SRC_MANIFEST_FILENAME } from "./hooks-fingerprint.ts";
 import { ClaudePrewriteOwnershipChangedError } from "./install-cmds.ts";
 import { CLAUDE_RUNTIME_MARKER } from "./install-fs.ts";
+import { atomicWriteJson } from "./json-io.ts";
 import type { Profile } from "./light-profile.ts";
 import { CLAUDE_JSON_PATH, type McpServers } from "./mcp.ts";
 import { CLAUDE_DIR, sha256 } from "./platform.ts";
 import { plistPath } from "./schedule.ts";
+import { BASELINE_FILENAME, type SettingsBaseline } from "./settings-baseline.ts";
 import {
   type Ownership,
   type ParsedSentinel,
@@ -716,16 +716,12 @@ export async function hashInstalledProfileFiles(
   return managed;
 }
 
-export async function addGeneratedManagedFiles(
-  managedFiles: Record<string, string> | null,
-  profile: Profile,
+async function hashGeneratedManagedFiles(
+  managedFiles: Record<string, string>,
+  generatedPaths: string[],
 ): Promise<Record<string, string>> {
-  const managed = { ...(managedFiles ?? {}) };
-  for (const relativePath of [
-    ".cc-settings-hooks-fingerprint",
-    ".cc-settings-src-manifest",
-    ...(profile === "full" ? [".cc-settings-baseline.json"] : []),
-  ]) {
+  const managed = { ...managedFiles };
+  for (const relativePath of generatedPaths) {
     const hash = await regularFileHash(claudeManagedPath(relativePath));
     if (hash === null) {
       throw new Error(`Claude generated ownership file is missing or unsafe: ${relativePath}`);
@@ -871,10 +867,71 @@ export async function removeClaudeFilesWithHashes(
   }
 }
 
+interface OwnedFootprint {
+  profile: Profile;
+  version: string | null;
+  manifestVersion: number | null;
+  files: Record<string, string>;
+}
+
+interface LegacyInstall {
+  profile: Profile;
+  version: string | null;
+}
+
+export type InstallState =
+  | { kind: "absent" }
+  | { kind: "legacy"; prior: LegacyInstall }
+  | { kind: "owned"; footprint: OwnedFootprint };
+
+export function installStateFromSentinel(sentinel: ParsedSentinel | null): InstallState {
+  if (!sentinel || sentinel.ownership.kind === "managed-absent") return { kind: "absent" };
+  const profile = sentinel.profile ?? "full";
+  const version = sentinel.version ?? null;
+  if (sentinel.ownership.kind === "legacy") return { kind: "legacy", prior: { profile, version } };
+  return {
+    kind: "owned",
+    footprint: {
+      profile,
+      version,
+      manifestVersion: sentinel.ownership.manifestVersion ?? null,
+      files: sentinel.ownership.files,
+    },
+  };
+}
+
+export type InstallEvent =
+  | { type: "replace"; footprint: OwnedFootprint }
+  | { type: "settings-only"; profile: Profile };
+
+export async function transitionInstall(
+  state: InstallState,
+  event: InstallEvent,
+): Promise<InstallState> {
+  if (event.type === "replace") {
+    const { footprint } = event;
+    const files = await hashGeneratedManagedFiles(footprint.files, [
+      FINGERPRINT_FILENAME,
+      SRC_MANIFEST_FILENAME,
+      ...(footprint.profile === "full" ? [BASELINE_FILENAME] : []),
+    ]);
+    return { kind: "owned", footprint: { ...footprint, files } };
+  }
+  if (state.kind !== "owned") return state;
+  const { footprint } = state;
+  const refreshedPaths =
+    event.profile === "full" ? [FINGERPRINT_FILENAME, BASELINE_FILENAME] : [FINGERPRINT_FILENAME];
+  const files = await hashGeneratedManagedFiles(
+    footprint.files,
+    refreshedPaths.filter((path) => Object.hasOwn(footprint.files, path)),
+  );
+  return { kind: "owned", footprint: { ...footprint, files } };
+}
+
 export async function writeVersionSentinel(
   sourceDir: string,
-  version: string,
-  profile: Profile,
+  install: InstallState,
+  settingsProfile: Profile,
   engine: EngineDescriptor,
   autoUpdate: boolean | undefined,
   // Whether THIS run resolved the engine explicitly (env override, or a
@@ -889,18 +946,17 @@ export async function writeVersionSentinel(
   // cc-settings' definition of each managed MCP server as written this run.
   // Null on a light install or when no MCP block was installed.
   mcpWritten?: McpServers | null,
-  managedFiles?: Record<string, string> | null,
-  managedFilesManifestVersion: number | null = CURRENT_CLAUDE_MANAGED_FILES_MANIFEST_VERSION,
-  installedVersion: string | null = version,
-  managedFilesState?: "managed-absent",
+  settingsProvenance?: SettingsBaseline,
 ): Promise<void> {
+  const footprint = install.kind === "owned" ? install.footprint : null;
+  const installed = install.kind === "legacy" ? install.prior : footprint;
   const payload: Sentinel = {
-    ...(installedVersion !== null ? { version: installedVersion } : {}),
+    ...(installed?.version != null ? { version: installed.version } : {}),
     installed_at: new Date().toISOString(),
     // Where this install came from — lets the SessionStart drift check locate
     // the repo and compare the installed version against the packaged one.
     repo_path: sourceDir,
-    profile,
+    profile: installed?.profile ?? settingsProfile,
     // Resolved code-intel engine id — read back by resolveEngine() so every
     // surface (hooks, next install) agrees on which engine backs `tldr`.
     engine: engine.id,
@@ -925,16 +981,23 @@ export async function writeVersionSentinel(
     // later install could then misread a user's own entry as our stale output.
     // Omitting it is the safe direction: the worst case is one missed stale
     // match, which merely preserves an entry instead of clobbering one.
-    ...(profile === "full" && mcpWritten ? { mcp_written: mcpWritten } : {}),
-    ...(managedFiles ? { managed_files: managedFiles } : {}),
-    ...(managedFilesManifestVersion !== null
-      ? { managed_files_manifest_version: managedFilesManifestVersion }
+    ...(settingsProfile === "full" && mcpWritten ? { mcp_written: mcpWritten } : {}),
+    // A settings-only migration can apply full settings over light-owned files.
+    ...(settingsProvenance ? { settings_provenance: settingsProvenance } : {}),
+    ...(footprint ? { managed_files: footprint.files } : {}),
+    ...(footprint?.manifestVersion != null
+      ? { managed_files_manifest_version: footprint.manifestVersion }
       : {}),
-    ...(managedFilesState ? { managed_files_state: managedFilesState } : {}),
+    ...(install.kind === "absent" ? { managed_files_state: "managed-absent" } : {}),
     // Auto-update enrollment — omitted entirely when undecided (non-macOS, or
     // a non-interactive run with no prior decision) so "absent" never reads
     // as "declined". See decideAutoUpdate() in src/lib/schedule.ts.
     ...(autoUpdate !== undefined ? { auto_update: autoUpdate } : {}),
   };
-  await writeSentinel(CLAUDE_DIR, payload);
+  if (settingsProvenance) {
+    // As with the baseline file, settings env values may contain secrets.
+    await atomicWriteJson(join(CLAUDE_DIR, ".cc-settings-version"), payload, 0o600);
+  } else {
+    await writeSentinel(CLAUDE_DIR, payload);
+  }
 }
