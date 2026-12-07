@@ -53,11 +53,14 @@ appId: ${APP_ID}
 ```
 
 ```bash
+IOS_UDID=$(xcrun simctl list devices booted | grep -oE '[0-9A-F-]{36}' | head -1)
+agent-device settings permission grant camera --platform android --serial emulator-5554 --app com.example.app
+agent-device settings permission grant camera --platform ios --udid "$IOS_UDID" --app com.example.App
 agent-device test .maestro/record-video.yaml --maestro --platform android --serial emulator-5554 -e APP_ID=com.example.app
-agent-device test .maestro/record-video.yaml --maestro --platform ios --udid <UDID> -e APP_ID=com.example.App
+agent-device test .maestro/record-video.yaml --maestro --platform ios --udid "$IOS_UDID" -e APP_ID=com.example.App
 ```
 
-`replay <flow> --maestro` runs one flow and leaves its session open, which holds the device: close it before a `test` run on the same device, or `test` fails with `DEVICE_IN_USE`. The iOS simulator has no camera. If the app shows a camera error there instead of starting, run that flow on a connected iPhone. See `agent-device help maestro` for supported commands.
+A bare `launchApp` leaves permissions as they are, so a system prompt can cover the first tap. Grant what the flow needs first, as above; on a connected iPhone, accept the prompts once by hand. Any open agent-device session holds its device, whether `agent-device open` or `replay` started it: run `agent-device close` with the same target flags before `test`, or `test` fails with `DEVICE_IN_USE`. The iOS simulator has no camera. If the app shows a camera error there instead of starting, run that flow on a connected iPhone. See `agent-device help maestro` for supported commands.
 
 For connected iPhones, follow [`agent-device help physical-device`](https://github.com/callstack/agent-device/blob/main/website/docs/docs/installation.md#ios-physical-device-prerequisites).
 
