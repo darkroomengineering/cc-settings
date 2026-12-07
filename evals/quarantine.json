@@ -1,1 +1,8 @@
-[]
+[
+  {
+    "case": "audit-tests-prune",
+    "owner": "franco",
+    "expires": "2026-12-21",
+    "reason": "Needs a shell; every Bash call in evals is blocked until OSS-338 stops Claude from loading the Codex hooks file."
+  }
+]
