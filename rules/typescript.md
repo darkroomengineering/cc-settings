@@ -10,6 +10,7 @@ paths:
 
 - `tsconfig`: `"strict": true` plus `"noUncheckedIndexedAccess": true`.
 - Validate `unknown` at trust boundaries with a schema (`UserSchema.parse(data)`), not `data as User`.
+- Defer an `await` past early exits (`if (!req.query.id) return` before `await getUser(req)`).
 - Keep generics as simple as the call sites need: `function get<T>(obj: T, key: keyof T)`, not `<T, K extends keyof T, V extends T[K]>`.
 
 ## Tools

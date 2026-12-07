@@ -28,11 +28,11 @@ Claude Code automatically loads relevant rules based on:
 | `react.md` | Working with `.tsx`, `.jsx`, `components/`, or `app/` |
 | `typescript.md` | Working with `.ts`, `.tsx` files |
 | `style.md` | Working with CSS, SCSS, or any `.tsx`/`.jsx` file — CSS Modules, Tailwind, stack constraints, mobile baseline, worst-case data |
-| `accessibility.md` | Working with UI components |
+| `accessibility.md` | Working with `.tsx`, `.jsx`, `.html`, or `.ts` under `components/` |
 | `security.md` | Working with any `.ts`/`.tsx`/`.js` file, API routes, lib code, or env files |
-| `performance.md` | Working with `.ts`, `.tsx`, `.js`, `components/`, or `app/` — stack forms, streaming, frame loops, budgets |
-| `ui-fix.md` | Working with `.tsx`, `.jsx`, `.css`, `.scss`, `app/`, or `components/` — UI bug-fix workflow, screenshot-first |
-| `motion-physics.md` | Working with `.tsx`, `.jsx`, or `components/` — should-it-animate gate, easing and duration tokens, gesture/spring physics, animation vocabulary |
+| `performance.md` | Working with `.tsx`, `.jsx`, or `.ts` under a `components/`, `hooks/`, or `webgl/` folder — stack forms, streaming, frame loops, budgets |
+| `ui-fix.md` | Working with `.tsx`, `.jsx`, `.css`, `.scss`, or `.ts` under `components/` — UI bug-fix workflow, screenshot-first |
+| `motion-physics.md` | Working with `.tsx`, `.jsx`, or `.ts` under `components/` — should-it-animate gate, easing and duration tokens, gesture/spring physics, animation vocabulary |
 | `writing.md` | Working with `.tsx`, `.jsx`, `.mdx`, `.html`, `.astro`, `.vue`, `.svelte`, `content/`, `messages/`, or `locales/` — copy built from facts, the structures and words that read as generated, punctuation and casing |
 | `design.md` | Working with `.tsx`, `.jsx`, `.html`, `.astro`, `.vue`, `.svelte`, `.css`, or `.scss` — the brief before a landing page, the templated landing page, visual tells, and when an element earns its place |
 | `swift-animation.md` | Working with `.swift` files — SwiftUI animation at the display's maximum frame rate (WWDC23 "Explore SwiftUI animation") |

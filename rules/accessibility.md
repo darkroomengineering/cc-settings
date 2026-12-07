@@ -3,7 +3,7 @@ paths:
   - "**/*.tsx"
   - "**/*.jsx"
   - "**/*.html"
-  - "components/**/*"
+  - "components/**/*.ts"
 ---
 
 # Accessibility
