@@ -681,14 +681,35 @@ const CC_SETTINGS_PLUGINS = ["compaction-trigger", "context-report", "drift-fuse
 export async function marketplaceCloneMatchesSource(
   sourceDir: string,
   offered: Readonly<Record<string, string | null>>,
+  cloneDir?: string,
 ): Promise<boolean> {
   const shipped = await Promise.all(
     CC_SETTINGS_PLUGINS.map((name) => readPluginJsonVersion(join(sourceDir, "plugins", name))),
   );
-  return CC_SETTINGS_PLUGINS.every((name, i) => {
+  const versionsMatch = CC_SETTINGS_PLUGINS.every((name, i) => {
     const version = shipped[i];
     return version != null && offered[name] === version;
   });
+  // Claude Code also loads the clone's root skills, which change without a
+  // plugin version bump, so a clone older than the checkout still needs the
+  // refresh even when every plugin version matches.
+  return (
+    versionsMatch && cloneDir !== undefined && (await cloneContainsSource(sourceDir, cloneDir))
+  );
+}
+
+async function cloneContainsSource(sourceDir: string, cloneDir: string): Promise<boolean> {
+  const sourceHead = await readGitHead(sourceDir);
+  if (!sourceHead) return false;
+  try {
+    const child = Bun.spawn(
+      ["git", "-C", cloneDir, "merge-base", "--is-ancestor", sourceHead, "HEAD"],
+      { stdout: "ignore", stderr: "ignore" },
+    );
+    return (await child.exited) === 0;
+  } catch {
+    return false;
+  }
 }
 
 function commandLabel(args: readonly string[]): string {
@@ -907,7 +928,11 @@ export async function installPlugins(
   // clone already offers every version the checkout has, skip it.
   const cloneMatchesSource =
     opts.sourceDir !== undefined &&
-    (await marketplaceCloneMatchesSource(opts.sourceDir, await readOfferedVersions()));
+    (await marketplaceCloneMatchesSource(
+      opts.sourceDir,
+      await readOfferedVersions(),
+      ccSettingsMarketplace?.installLocation,
+    ));
 
   const marketplaceCommands = commands.filter(
     (args) =>
