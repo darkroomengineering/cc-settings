@@ -16,7 +16,7 @@
       "kind": "idea",
       "took": "From its 2.0 release: one script that runs a whole experiment round, and keeping a simplification that holds the score.",
       "where": ["skills/autoresearch/SKILL.md"],
-      "lastReviewed": { "date": "2026-12-03", "commit": "1c7686cadc5c331ab66fa37089dccb679af5e9b2", "releasedAt": "2026-12-02T13:19:45Z" }
+      "lastReviewed": { "date": "2026-12-07", "commit": "da4de3e3b1d68b5421494e521f681bfb6d83cee4", "releasedAt": "2026-12-04T10:56:49Z" }
     },
     {
       "repo": "emilkowalski/skills",
@@ -37,14 +37,14 @@
       "kind": "idea",
       "took": "The action-first response shaping rules in the output style and the correctness and safety rubric that gates autoresearch rounds.",
       "where": ["output-styles/darkroom.md", "skills/autoresearch/SKILL.md"],
-      "lastReviewed": { "date": "2026-12-03", "commit": "08ef2113990e2578f5f3097763211f0d53dc0f87", "releasedAt": "2026-10-19T19:46:23Z" }
+      "lastReviewed": { "date": "2026-12-07", "commit": "cac5dd3efd9edbc241056c5059e0d7cf6da89311", "releasedAt": "2026-12-06T05:08:41Z" }
     },
     {
       "repo": "JuliusBrussee/caveman",
       "kind": "idea",
       "took": "The eval control arm: compare a skill against a plain one-line instruction of the same intent, not against no prompt at all.",
       "where": ["skills/autoresearch/SKILL.md", "CHANGELOG.md"],
-      "lastReviewed": { "date": "2026-12-03", "commit": "41d4d9afb04a62a4ced3285326998b44895493b1", "releasedAt": "2026-11-30T05:32:43Z" }
+      "lastReviewed": { "date": "2026-12-07", "commit": "c1b12c1771c2314a7f2ea0ec7d503f50e323f6c4" }
     },
     {
       "repo": "DietrichGebert/ponytail",
@@ -91,7 +91,7 @@
         "skills/poke-holes/SKILL.md",
         "skills/harvest/SKILL.md"
       ],
-      "lastReviewed": { "date": "2026-12-03", "commit": "ee0b0d82edfc0b352f78943a4703b7866d0f98e6" }
+      "lastReviewed": { "date": "2026-12-07", "commit": "dc596cc050ee187d0a3d67360e764e4c8238f543" }
     },
     {
       "repo": "boldsoftware/meat",
@@ -119,7 +119,7 @@
       "kind": "tool",
       "took": "The rsrc CLI, installed at a pinned commit, and the research-sources skill adapted from its SKILL.md.",
       "where": ["src/lib/rsrc.ts", "skills/research-sources/"],
-      "lastReviewed": { "date": "2026-12-03", "commit": "9fcdedd269461ed6f1405ac27f81bf76a0d72487", "releasedAt": "2026-11-30T23:29:07Z" }
+      "lastReviewed": { "date": "2026-12-07", "commit": "cd7d108750f0abe5c6ed46e00f6439e507fcfd5a" }
     },
     {
       "repo": "parcadei/tldr-code",
@@ -133,7 +133,7 @@
       "kind": "tool",
       "took": "Copy-on-write agent worktrees through the WorktreeCreate and WorktreeRemove hooks, when it is installed.",
       "where": ["src/lib/git-cow.ts", "src/hooks/worktree-cow.ts", "docs/hooks-reference.md"],
-      "lastReviewed": { "date": "2026-12-03", "commit": "bd7d07d610a7a3540c39e6731276e4373d0e6ef8", "releasedAt": "2026-11-29T21:54:16Z" }
+      "lastReviewed": { "date": "2026-12-07", "commit": "123b4359d06eaafbf0e4ef004bcade895e93f5a0", "releasedAt": "2026-12-05T19:17:50Z" }
     },
     {
       "repo": "millionco/react-doctor",
