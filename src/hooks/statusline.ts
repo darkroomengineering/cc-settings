@@ -75,6 +75,7 @@ type Payload = {
   workspace?: { current_dir?: string };
   context_window?: {
     used_percentage?: number;
+    total_input_tokens?: number;
     context_window_size?: number;
   };
   rate_limits?: {
@@ -218,10 +219,6 @@ async function main(): Promise<void> {
   dirName = currentDir ? basename(currentDir) : "";
   const sessionId = input.session_id;
 
-  const used = input.context_window?.used_percentage;
-  const tokensAvailable = input.context_window?.context_window_size ?? 0;
-  const tokensUsed = used !== undefined ? Math.round(tokensAvailable * (used / 100)) : 0;
-
   const git = currentDir ? await buildGitStatus(currentDir) : { segment: null, inRepo: false };
   const gitStatus = git.segment;
 
@@ -300,12 +297,23 @@ async function main(): Promise<void> {
   const subagentModels = await runningSubagentModels(input.transcript_path);
   if (subagentModels) parts.push(`${palette.dim}${subagentModels}${palette.reset}`);
 
-  if (used !== undefined) {
+  const {
+    used_percentage: used,
+    total_input_tokens,
+    context_window_size,
+  } = input.context_window ?? {};
+  if (typeof used === "number") {
     const usedInt = Math.round(used);
     const filled = Math.floor(usedInt / 10);
     const empty = 10 - filled;
     const bar = "█".repeat(filled) + "░".repeat(empty);
-    parts.push(`${bar} ${usedInt}% (${formatTokens(tokensUsed)}/${formatTokens(tokensAvailable)})`);
+    const tokenRatio =
+      typeof total_input_tokens === "number" &&
+      typeof context_window_size === "number" &&
+      context_window_size > 0
+        ? ` (${formatTokens(total_input_tokens)}/${formatTokens(context_window_size)})`
+        : "";
+    parts.push(`${bar} ${usedInt}%${tokenRatio}`);
   }
 
   // Rate-limit headroom — rendered everywhere EXCEPT Programa (see IN_PROGRAMA).

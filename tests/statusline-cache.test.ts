@@ -49,6 +49,33 @@ async function statuslineOutput(input: Payload): Promise<string> {
   return out;
 }
 
+describe("statusline context segment", () => {
+  test("shows native auto-compact usage and the input count over the full window", async () => {
+    const out = await statuslineOutput({
+      ...payload(),
+      context_window: {
+        used_percentage: 60,
+        remaining_percentage: 40,
+        total_input_tokens: 480_000,
+        context_window_size: 1_000_000,
+      },
+    });
+    expect(out).toContain("██████░░░░ 60% (480k/1.0M)");
+  });
+
+  test.each([
+    { used_percentage: 60, context_window_size: 1_000_000 },
+    { used_percentage: 60, total_input_tokens: 480_000 },
+  ])(
+    "shows only the bar and percentage when the token ratio is incomplete (%j)",
+    async (context) => {
+      const out = await statuslineOutput({ ...payload(), context_window: context });
+      expect(out).toContain("██████░░░░ 60%");
+      expect(out).not.toContain("60% (");
+    },
+  );
+});
+
 describe("statusline prompt-cache segment", () => {
   test("warm cache, high hit ratio → ♻91% without 'cold'", async () => {
     const out = await statuslineOutput(
