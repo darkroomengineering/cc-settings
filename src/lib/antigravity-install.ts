@@ -1,9 +1,14 @@
-import { cp, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { z } from "zod";
 import { antigravityHookDefinition } from "./antigravity-hooks.ts";
 import { assertAntigravityRuleSize, buildAntigravityPackage } from "./antigravity-package.ts";
-import { antigravityPermissionDeny, planAntigravitySettings } from "./antigravity-settings.ts";
+import {
+  antigravityPermissionDeny,
+  PendingAntigravitySettings,
+  planAntigravitySettings,
+  planAntigravitySettingsRecovery,
+} from "./antigravity-settings.ts";
 import {
   ANTIGRAVITY_PLUGIN,
   antigravityPaths,
@@ -23,6 +28,14 @@ import { createInstallBackupId, isWindows, whichCommand } from "./platform.ts";
 export function antigravityCliAvailable(): boolean {
   return whichCommand("agy") !== null;
 }
+
+const PENDING_PATH = "cc-settings/pending.json";
+const STAGING_PATH = "cc-settings/pending-files";
+const PendingTransition = z.object({
+  before: Snapshot,
+  after: Snapshot,
+  settings: PendingAntigravitySettings,
+});
 
 function releaseDir(id: string): string {
   return join(antigravityPaths().releases, id);
@@ -70,11 +83,35 @@ async function replacePlugin(source: string | null, enabled: boolean | undefined
   }
 }
 
-async function placeLoose(path: string, source: string | null): Promise<void> {
-  if (await lstatOrNull(path)) await rm(path, { recursive: true });
-  if (source === null) return;
-  await mkdir(dirname(path), { recursive: true });
-  await cp(source, path, { recursive: true, force: false, errorOnExist: true });
+async function placeLoose(
+  relative: string,
+  path: string,
+  source: string | null,
+  expected: string | undefined,
+  mutated?: (present: boolean) => void,
+): Promise<void> {
+  const staging = await safeAntigravityPath(STAGING_PATH, "directory");
+  await mkdir(staging, { recursive: true, mode: 0o700 });
+  const scratch = await mkdtemp(join(staging, "unit-"));
+  try {
+    // Keep partially copied or removed directories out of live configuration.
+    const copy = join(scratch, "next");
+    if (source !== null) {
+      await mkdir(dirname(path), { recursive: true });
+      await cp(source, copy, { recursive: true, force: false, errorOnExist: true });
+    }
+    await verifyLive(relative, path, expected);
+    if (expected) {
+      await rename(path, join(scratch, "old"));
+      mutated?.(false);
+    }
+    if (source !== null) {
+      await rename(copy, path);
+      mutated?.(true);
+    }
+  } finally {
+    await rm(scratch, { recursive: true, force: true });
+  }
 }
 
 async function saveRelease(release: Release | null): Promise<void> {
@@ -97,6 +134,107 @@ async function verifyCopy(path: string, digest: string, label: string): Promise<
   }
 }
 
+async function verifyLive(relative: string, path: string, expected: string | undefined) {
+  await safeAntigravityPath(relative, "either");
+  if (expected) await verifyCopy(path, expected, "managed file");
+  else if (await lstatOrNull(path)) {
+    throw new Error(`Antigravity destination appeared during setup: ${path}`);
+  }
+}
+
+async function releaseCopy(release: Release | null, relative: string, label: string) {
+  const digest = release?.files[relative];
+  if (!release || !digest) return null;
+  const path = await safeAntigravityPath(
+    `cc-settings/releases/${release.id}/${relative}`,
+    "either",
+  );
+  await verifyCopy(path, digest, label);
+  return path;
+}
+
+async function validatePluginTransition(): Promise<void> {
+  await safeAntigravityPath("config/import_manifest.json", "file");
+  await safeAntigravityPath("config/config.json", "file");
+  if (!antigravityCliAvailable()) {
+    throw new Error("agy is required to change a managed Antigravity plugin");
+  }
+}
+
+async function matchesRecordedFiles(path: string, copies: string[]): Promise<boolean> {
+  const live = await lstatOrNull(path);
+  if (live?.isFile()) {
+    const digest = await unitDigest(path);
+    for (const copy of copies) {
+      if ((await lstatOrNull(copy))?.isFile() && (await unitDigest(copy)) === digest) return true;
+    }
+    return false;
+  }
+  if (!live?.isDirectory()) return false;
+  const directories: string[] = [];
+  for (const copy of copies) {
+    if ((await lstatOrNull(copy))?.isDirectory()) directories.push(copy);
+  }
+  if (directories.length === 0) return false;
+  for (const name of await readdir(path)) {
+    const candidates = directories.map((dir) => join(dir, name));
+    if (!(await matchesRecordedFiles(join(path, name), candidates))) return false;
+  }
+  return true;
+}
+
+async function clearPending(path: string): Promise<void> {
+  const staging = await safeAntigravityPath(STAGING_PATH, "directory");
+  await rm(staging, { recursive: true, force: true });
+  await rm(path);
+}
+
+async function recoverPendingTransition(): Promise<void> {
+  const path = await safeAntigravityPath(PENDING_PATH, "file");
+  if (!(await lstatOrNull(path))) return;
+  const { before, after, settings } = PendingTransition.parse(await readJsonOrNull(path));
+  const active = await readAntigravityRelease();
+  if (!Bun.deepEquals(active, before.release) && !Bun.deepEquals(active, after.release)) {
+    throw new Error("Antigravity ownership changed during setup");
+  }
+  const oldFiles = before.release?.files ?? {};
+  const newFiles = after.release?.files ?? {};
+  const units = Object.keys({ ...oldFiles, ...newFiles });
+  const restore: Array<() => Promise<void>> = [];
+  for (const relative of units) {
+    const destination = await safeAntigravityPath(relative, "either");
+    const live = (await lstatOrNull(destination)) ? await unitDigest(destination) : undefined;
+    const old = oldFiles[relative];
+    const next = newFiles[relative];
+    const plugin = relative === PLUGIN_PATH;
+    if (!plugin && live === old) continue;
+    if (plugin) await validatePluginTransition();
+    const source = await releaseCopy(before.release, relative, "backup");
+    if (live !== old && live !== next && (live !== undefined || (!plugin && old === next))) {
+      const nextSource = plugin ? await releaseCopy(after.release, relative, "backup") : null;
+      const copies = [source, nextSource].filter((copy) => copy !== null);
+      if (!plugin || !(await matchesRecordedFiles(destination, copies))) {
+        throw new Error(`Antigravity managed file differs from recorded ownership: ${destination}`);
+      }
+    }
+    restore.push(async () => {
+      if (plugin) {
+        await verifyLive(relative, destination, live);
+        // Agy also clears registrations whose plugin directory is missing.
+        if (live !== old || source === null) await runAgy(["uninstall", ANTIGRAVITY_PLUGIN]);
+        if (source !== null) await replacePlugin(source, before.enabled);
+      } else {
+        await placeLoose(relative, destination, source, live);
+      }
+      await verifyLive(relative, destination, old);
+    });
+  }
+  restore.push(...(await planAntigravitySettingsRecovery(settings)));
+  for (const apply of restore) await apply();
+  await saveRelease(before.release);
+  await clearPending(path);
+}
+
 async function transition(current: Snapshot, desired: Snapshot, restoring: boolean): Promise<void> {
   const previous = current.release;
   const next = desired.release;
@@ -114,16 +252,8 @@ async function transition(current: Snapshot, desired: Snapshot, restoring: boole
     const destination = await safeAntigravityPath(relative, "either");
     const oldHash = previousFiles[relative];
     const nextHash = nextFiles[relative];
-    const old =
-      oldHash && previous
-        ? await safeAntigravityPath(`cc-settings/releases/${previous.id}/${relative}`, "either")
-        : null;
-    const source =
-      nextHash && next
-        ? await safeAntigravityPath(`cc-settings/releases/${next.id}/${relative}`, "either")
-        : null;
-    if (old && oldHash) {
-      await verifyCopy(old, oldHash, "backup");
+    const old = await releaseCopy(previous, relative, "backup");
+    if (oldHash) {
       await verifyCopy(destination, oldHash, "managed file");
     } else if (await lstatOrNull(destination)) {
       if (relative === PLUGIN_PATH || relative === RUNTIME_PATH || restoring) {
@@ -133,18 +263,12 @@ async function transition(current: Snapshot, desired: Snapshot, restoring: boole
       delete nextFiles[relative];
       continue;
     }
-    if (source && nextHash) await verifyCopy(source, nextHash, "package file");
+    const source = await releaseCopy(next, relative, "package file");
     if (relative === PLUGIN_PATH || oldHash !== nextHash) {
       units.push({ relative, destination, old, next: source });
     }
   }
-  if (changedPaths.has(PLUGIN_PATH)) {
-    await safeAntigravityPath("config/import_manifest.json", "file");
-    await safeAntigravityPath("config/config.json", "file");
-    if (!antigravityCliAvailable()) {
-      throw new Error("agy is required to change a managed Antigravity plugin");
-    }
-  }
+  if (changedPaths.has(PLUGIN_PATH)) await validatePluginTransition();
 
   const settings = await planAntigravitySettings(
     previous,
@@ -155,43 +279,79 @@ async function transition(current: Snapshot, desired: Snapshot, restoring: boole
     },
     restoring,
   );
+  const installed = next && {
+    ...next,
+    files: nextFiles,
+    hooks: settings.hooks.owned,
+    mcp: settings.mcp.owned,
+    permissions: settings.permissions.owned,
+  };
+  const enabled = desired.enabled ?? current.enabled;
+  const pending = await safeAntigravityPath(PENDING_PATH, "file");
+  await atomicWriteJson(
+    pending,
+    {
+      before: current,
+      after: { release: installed, enabled },
+      settings: {
+        hooks: settings.hooks.change,
+        mcp: settings.mcp.change,
+        permissions: settings.permissions.change,
+      },
+    } satisfies z.infer<typeof PendingTransition>,
+    0o600,
+  );
   const undo: Array<() => Promise<void>> = [];
   try {
     for (const unit of units) {
-      await safeAntigravityPath(unit.relative, "either");
       const previousDigest = previousFiles[unit.relative];
-      if (previousDigest) await verifyCopy(unit.destination, previousDigest, "managed file");
-      else if (await lstatOrNull(unit.destination)) {
-        throw new Error(`Antigravity destination appeared during setup: ${unit.destination}`);
-      }
-      if (unit.relative === PLUGIN_PATH) {
-        undo.push(() => replacePlugin(unit.old, current.enabled));
-        await replacePlugin(unit.next, desired.enabled ?? current.enabled);
-      } else {
-        undo.push(() => placeLoose(unit.destination, unit.old));
-        await placeLoose(unit.destination, unit.next);
-      }
       const expected = nextFiles[unit.relative];
+      if (unit.relative === PLUGIN_PATH) {
+        await verifyLive(unit.relative, unit.destination, previousDigest);
+        undo.push(async () => {
+          if (unit.old === null) await runAgy(["uninstall", ANTIGRAVITY_PLUGIN]);
+          else await replacePlugin(unit.old, current.enabled);
+          await verifyLive(unit.relative, unit.destination, previousDigest);
+        });
+        await replacePlugin(unit.next, enabled);
+      } else {
+        let live = previousDigest;
+        const recordMutation = (present: boolean) => {
+          live = present ? expected : undefined;
+        };
+        try {
+          await placeLoose(
+            unit.relative,
+            unit.destination,
+            unit.next,
+            previousDigest,
+            recordMutation,
+          );
+        } finally {
+          if (live !== previousDigest) {
+            undo.push(() => placeLoose(unit.relative, unit.destination, unit.old, live));
+          }
+        }
+      }
       if (expected) await verifyCopy(unit.destination, expected, "installed file");
     }
     for (const setting of Object.values(settings)) {
       await setting.apply();
       undo.push(setting.undo);
     }
-    await saveRelease(
-      next && {
-        ...next,
-        files: nextFiles,
-        hooks: settings.hooks.owned,
-        mcp: settings.mcp.owned,
-        permissions: settings.permissions.owned,
-      },
-    );
+    await saveRelease(installed);
   } catch (cause) {
     const failures = [cause];
     for (const restore of undo.reverse()) {
       try {
         await restore();
+      } catch (err) {
+        failures.push(err);
+      }
+    }
+    if (failures.length === 1) {
+      try {
+        await clearPending(pending);
       } catch (err) {
         failures.push(err);
       }
@@ -203,6 +363,11 @@ async function transition(current: Snapshot, desired: Snapshot, restoring: boole
       );
     }
     throw cause;
+  }
+  try {
+    await clearPending(pending);
+  } catch (cause) {
+    throw new AggregateError([cause], `Antigravity recovery record remains at ${pending}`);
   }
 }
 
@@ -246,6 +411,7 @@ export async function listAntigravityBackupIds(): Promise<string[]> {
 }
 
 export async function restoreAntigravityCompensation(backupId: string): Promise<void> {
+  await recoverPendingTransition();
   await transition(await captureCurrent(), await readBackup(backupId), true);
 }
 
@@ -253,6 +419,7 @@ export async function rollbackAntigravity(
   target: string | true,
   backupId = createInstallBackupId(),
 ) {
+  await recoverPendingTransition();
   const ids = await listAntigravityBackupIds();
   const matches =
     target === true
@@ -272,10 +439,16 @@ export async function rollbackAntigravity(
   return { restoredBackup, compensationBackup: backupId };
 }
 
-export async function uninstallAntigravity(backupId = createInstallBackupId()): Promise<string> {
+export async function uninstallAntigravity(backupId?: string): Promise<string | null> {
+  await recoverPendingTransition();
   const current = await captureCurrent();
-  await backedTransition(backupId, current, { release: null }, false);
-  return backupId;
+  if (!current.release) {
+    if (backupId) await writeBackup(backupId, current);
+    return backupId ?? null;
+  }
+  const id = backupId ?? createInstallBackupId();
+  await backedTransition(id, current, { release: null }, false);
+  return id;
 }
 
 export function dryRunAntigravity(): string[] {
@@ -307,6 +480,7 @@ export async function installAntigravity(
   version: string,
   backupId = createInstallBackupId(),
 ): Promise<string> {
+  await recoverPendingTransition();
   const current = await captureCurrent();
   if (!BACKUP_ID.test(backupId)) throw new Error(`Invalid Antigravity backup ID: ${backupId}`);
   const storage = releaseDir(backupId);

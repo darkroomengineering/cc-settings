@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { delimiter, join, resolve } from "node:path";
 import { copyRuntimeManifest } from "../src/lib/codex-runtime.ts";
@@ -8,22 +8,34 @@ import { REPO } from "./support/codex-install.ts";
 import { runInstall } from "./support/install-e2e.ts";
 
 const STUB = `#!${process.execPath}
-import { cp, mkdir, readFile, rm } from "node:fs/promises";
+import { cp, mkdir, rm } from "node:fs/promises";
 import { join } from "node:path";
 const [group, action, source] = process.argv.slice(2);
 if (group !== "plugin") process.exit(2);
 const installed = join(process.env.HOME, ".gemini/config/plugins/darkroom");
+const interruption = process.env.CC_AGY_INTERRUPT;
 if (action === "validate") {
   const manifest = await Bun.file(join(source, "plugin.json")).json();
   if (manifest.name !== "darkroom") process.exit(3);
   console.log("Validation passed (stub)");
 } else if (action === "install") {
   await mkdir(installed, { recursive: true });
-  await cp(source, installed, { recursive: true, force: true });
+  if (interruption === action) {
+    await cp(join(source, "plugin.json"), join(installed, "plugin.json"));
+    process.kill(process.ppid, "SIGKILL");
+  } else {
+    await cp(source, installed, { recursive: true, force: true });
+  }
 } else if (action === "list") {
   console.log(JSON.stringify([{ path: installed, enabled: true }]));
 } else if (action === "uninstall") {
-  await rm(installed, { recursive: true });
+  await rm(interruption === "partial-uninstall" ? join(installed, "hooks.json") : installed, {
+    recursive: true,
+    force: true,
+  });
+  if (interruption === action || interruption === "partial-uninstall") {
+    process.kill(process.ppid, "SIGKILL");
+  }
 } else {
   process.exit(4);
 }
@@ -36,12 +48,24 @@ async function fixture() {
   const cliConfig = join(home, ".gemini", "antigravity-cli");
   const backups = join(home, ".gemini", "cc-settings", "backups");
   await mkdir(bin);
-  const setup = async (args: string[] = [], target = "antigravity", expected = 0) => {
+  const setup = async (
+    args: string[] = [],
+    target = "antigravity",
+    expected = 0,
+    extraEnv: Record<string, string> = {},
+  ) => {
     const child = Bun.spawn(
       [process.execPath, join(REPO, "src/setup.ts"), `--target=${target}`, ...args],
       {
         cwd: home,
-        env: { ...process.env, HOME: home, USERPROFILE: home, PATH: bin, CC_SKIP_DEPS: "1" },
+        env: {
+          ...process.env,
+          HOME: home,
+          USERPROFILE: home,
+          PATH: bin,
+          CC_SKIP_DEPS: "1",
+          ...extraEnv,
+        },
         stdout: "pipe",
         stderr: "pipe",
       },
@@ -55,6 +79,11 @@ async function fixture() {
     return output + errors;
   };
   return { home, bin, config, cliConfig, backups, setup };
+}
+
+async function ageAbandonedLock(home: string) {
+  const past = new Date(Date.now() - 11 * 60 * 1000);
+  await utimes(join(home, ".gemini", "cc-settings", "install.lock"), past, past);
 }
 
 test("global install upgrades and rolls back managed files while preserving user entries", async () => {
@@ -171,6 +200,133 @@ test("uninstall refuses to delete a modified owned rule", async () => {
     await rm(home, { recursive: true, force: true });
   }
 });
+
+test("a repeated standalone uninstall keeps the installed release as the latest rollback", async () => {
+  const { home, config, backups, setup } = await fixture();
+  try {
+    const rule = join(config, "rules", "darkroom-agents.md");
+    await setup();
+    const installed = await readFile(rule, "utf8");
+    await setup(["--uninstall"]);
+    const before = (await readdir(backups)).sort();
+    await setup(["--uninstall"]);
+    expect((await readdir(backups)).sort()).toEqual(before);
+    await setup(["--rollback"]);
+    expect(await readFile(rule, "utf8")).toBe(installed);
+  } finally {
+    await rm(home, { recursive: true, force: true });
+  }
+}, 30_000);
+
+for (const interruption of ["uninstall", "partial-uninstall"] as const) {
+  test.skipIf(process.platform === "win32")(
+    `rollback recovers a plugin after an interrupted ${interruption}`,
+    async () => {
+      const { home, bin, config, setup } = await fixture();
+      try {
+        await writeFile(join(bin, "agy"), STUB, { mode: 0o755 });
+        const manifest = join(config, "plugins", "darkroom", "plugin.json");
+        const hooks = join(config, "plugins", "darkroom", "hooks.json");
+        await setup();
+        const [installed, hookSettings] = await Promise.all([
+          readFile(manifest, "utf8"),
+          readFile(hooks, "utf8"),
+        ]);
+        await setup(["--uninstall"], "antigravity", 137, { CC_AGY_INTERRUPT: interruption });
+        expect(existsSync(manifest)).toBe(interruption === "partial-uninstall");
+        expect(existsSync(hooks)).toBe(false);
+        await ageAbandonedLock(home);
+        if (interruption === "partial-uninstall") {
+          const edited = `${installed}\n`;
+          await writeFile(manifest, edited);
+          expect(await setup(["--rollback"], "antigravity", 1)).toContain(
+            "differs from recorded ownership",
+          );
+          expect(await readFile(manifest, "utf8")).toBe(edited);
+          await writeFile(manifest, installed);
+        }
+        await setup(["--rollback"]);
+        expect(await readFile(manifest, "utf8")).toBe(installed);
+        expect(await readFile(hooks, "utf8")).toBe(hookSettings);
+      } finally {
+        await rm(home, { recursive: true, force: true });
+      }
+    },
+    30_000,
+  );
+}
+
+test.skipIf(process.platform === "win32")(
+  "rollback recovers an interrupted upgrade from loose files to a partial plugin",
+  async () => {
+    const { home, bin, config, setup } = await fixture();
+    try {
+      const rule = join(config, "rules", "darkroom-agents.md");
+      const plugin = join(config, "plugins", "darkroom", "plugin.json");
+      const pluginHooks = join(config, "plugins", "darkroom", "hooks.json");
+      const hooks = join(config, "hooks.json");
+      await setup();
+      const [installed, hookSettings] = await Promise.all([
+        readFile(rule, "utf8"),
+        readFile(hooks, "utf8"),
+      ]);
+      await writeFile(join(bin, "agy"), STUB, { mode: 0o755 });
+      await setup([], "antigravity", 137, { CC_AGY_INTERRUPT: "install" });
+      expect(existsSync(rule)).toBe(false);
+      expect(existsSync(plugin)).toBe(true);
+      expect(existsSync(pluginHooks)).toBe(false);
+      await ageAbandonedLock(home);
+      await setup(["--rollback"]);
+      expect(existsSync(plugin)).toBe(false);
+      expect(await readFile(rule, "utf8")).toBe(installed);
+      expect(await readFile(hooks, "utf8")).toBe(hookSettings);
+    } finally {
+      await rm(home, { recursive: true, force: true });
+    }
+  },
+  30_000,
+);
+
+test.skipIf(process.platform === "win32")(
+  "the Claude and Antigravity install prints the command for its exact shared backup",
+  async () => {
+    const { home, bin, config, backups } = await fixture();
+    try {
+      await writeFile(join(bin, "agy"), STUB, { mode: 0o755 });
+      const env = { PATH: [bin, "/usr/bin", "/bin"].join(delimiter) };
+      const installed = await runInstall(home, ["--target=auto", "--light"], "claude", env);
+      expect(installed.exitCode, installed.stdout + installed.stderr).toBe(0);
+      const [backup] = await readdir(backups);
+      if (!backup) throw new Error("Antigravity did not create a backup");
+      const rollbackFlag = `--rollback=${backup.slice(0, -5)}`;
+      expect(installed.stdout).toContain(
+        `bun src/setup.ts --target=claude-antigravity ${rollbackFlag}`,
+      );
+      expect(existsSync(join(home, ".codex", ".cc-settings-version"))).toBe(false);
+      const rolledBack = await runInstall(
+        home,
+        ["--target=claude-antigravity", rollbackFlag],
+        "claude",
+        env,
+      );
+      expect(rolledBack.exitCode, rolledBack.stdout + rolledBack.stderr).toBe(0);
+      expect(existsSync(join(config, "plugins", "darkroom", "plugin.json"))).toBe(false);
+      expect(existsSync(join(home, ".claude", "skills", "share-learning", "SKILL.md"))).toBe(false);
+
+      const beforeUninstall = new Set(await readdir(backups));
+      const uninstalled = await runInstall(home, ["--uninstall"], "claude-antigravity", env);
+      expect(uninstalled.exitCode, uninstalled.stdout + uninstalled.stderr).toBe(0);
+      const emptySnapshots = (await readdir(backups)).filter((id) => !beforeUninstall.has(id));
+      expect(emptySnapshots).toHaveLength(1);
+      expect(await Bun.file(join(backups, emptySnapshots[0] ?? "")).json()).toEqual({
+        release: null,
+      });
+    } finally {
+      await rm(home, { recursive: true, force: true });
+    }
+  },
+  30_000,
+);
 
 test("uninstall removes the deny array it added to an existing permissions object", async () => {
   const { home, cliConfig, setup } = await fixture();

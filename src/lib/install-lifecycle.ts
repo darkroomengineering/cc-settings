@@ -670,7 +670,8 @@ export async function runSelectedUninstall(
         });
       }
       if (includesTarget(target, "antigravity")) {
-        txn.dispatch({ type: "antigravity", compensation: await uninstallAntigravity(backupId) });
+        const compensation = await uninstallAntigravity(backupId);
+        if (compensation) txn.dispatch({ type: "antigravity", compensation });
       }
       if (claudeSharedBaseline) {
         txn.dispatch({
