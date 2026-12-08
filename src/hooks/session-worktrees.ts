@@ -118,7 +118,7 @@ async function record(file: string, path: unknown): Promise<void> {
   );
 }
 
-async function recordedPaths(file: string): Promise<string[]> {
+async function recordedPaths(file: string): Promise<{ paths: string[]; failed: boolean }> {
   const text = await readFile(file, "utf8");
   const paths = new Set<string>();
   for (const line of text.split("\n")) {
@@ -130,17 +130,19 @@ async function recordedPaths(file: string): Promise<string[]> {
       log(error);
     }
   }
+  let failed = false;
   const roots = await Promise.all(
     [...paths].map(async (path) => {
       const root = await ifPresent(() => linkedWorktree(path)).catch((error) => {
         log(error);
+        failed = true;
         return null;
       });
       // Revalidate roots so a main checkout never becomes a cleanup scope.
       return root === path ? root : null;
     }),
   );
-  return roots.filter((root) => root !== null);
+  return { paths: roots.filter((root) => root !== null), failed };
 }
 
 async function cleanupCwd(paths: string[]): Promise<string> {
@@ -209,7 +211,9 @@ async function transitionCleanup(state: Cleanup, discard: boolean): Promise<Clea
     });
     return found ? { kind: "claimed", file: claimed } : { kind: "complete" };
   }
-  if ((await clean(await recordedPaths(state.file))) === "retry") {
+  const { paths, failed } = await recordedPaths(state.file);
+  // Keep the ledger when a lookup failed so the next SessionEnd retries that path.
+  if ((await clean(paths)) === "retry" || failed) {
     return { kind: "deferred", file: state.file };
   }
   await unlink(state.file);

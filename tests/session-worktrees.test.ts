@@ -309,7 +309,7 @@ describe("session worktree ownership", () => {
 });
 
 describe("cleanup fails open", () => {
-  test("a failed Git lookup is logged and the other recorded worktrees are cleaned", async () => {
+  test("a failed Git lookup is logged, the other recorded worktrees are cleaned, and the ledger is kept for retry", async () => {
     const broken = await worktree("broken");
     const missing = await worktree("missing");
     await programa();
@@ -323,7 +323,7 @@ describe("cleanup fails open", () => {
     expect(await calls()).toEqual([
       ["storage", "clean", "--path", linked, "--now", "--include-external", "--json"],
     ]);
-    expect(await stateFiles()).toEqual([]);
+    expect(await stateFiles()).toHaveLength(1);
   });
 
   test("the hook leaves its target and retains the claimed ledger until Programa finishes", async () => {
