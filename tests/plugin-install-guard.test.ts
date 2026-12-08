@@ -4,7 +4,7 @@
 import { describe, expect, test } from "bun:test";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import {
   decidePluginCommands,
   FAST_JEV_PLUGIN_ID,
@@ -14,6 +14,67 @@ import {
   pluginInstallAllowed,
   UPSTREAM_PINNED_SHA,
 } from "../src/lib/claude-install-settings.ts";
+import { spawnCapture } from "./support/proc.ts";
+
+test("plugin discovery finishes when a helper retains stdout after the CLI exits", async () => {
+  const script = `
+import { installPlugins } from ${JSON.stringify(resolve(import.meta.dir, "../src/lib/claude-install-settings.ts"))};
+Bun.which = () => "claude";
+Bun.spawnSync = () => ({ stdout: Buffer.alloc(0) });
+const realSetTimeout = globalThis.setTimeout;
+const realClearTimeout = globalThis.clearTimeout;
+globalThis.setTimeout = (callback, ms, ...args) =>
+  ms === 90_000 || ms === 500 ? setImmediate(callback, ...args) : realSetTimeout(callback, ms, ...args);
+globalThis.clearTimeout = (timer) => {
+  clearImmediate(timer);
+  realClearTimeout(timer);
+};
+let cancelled = false;
+let commandsAfterProbe = 0;
+let launchedInGroup = false;
+const signals = [];
+process.kill = (...args) => { signals.push(args); return true; };
+Bun.spawn = ([, , command], options) => {
+  if (command === "list") {
+    launchedInGroup = options.detached === true;
+    return {
+      pid: 99999999,
+      exitCode: 0,
+      exited: Promise.resolve(0),
+      kill() {},
+      stdout: new ReadableStream({ cancel() { cancelled = true; } }),
+      stderr: new Blob().stream(),
+    };
+  }
+  commandsAfterProbe++;
+  return {
+    exited: Promise.resolve(0),
+    stdout: new Blob(["[]"]).stream(),
+    stderr: new Blob().stream(),
+  };
+};
+const flushDeadlines = async () => {
+  for (let turn = 0; turn < 5; turn++) await new Promise(resolve => setImmediate(resolve));
+  return "pending";
+};
+const finish = await Promise.race([
+  installPlugins("full", false, { resolvedKey: null }).then(() => "finished"),
+  flushDeadlines(),
+]);
+console.log(JSON.stringify({ finish, cancelled, ranCommands: commandsAfterProbe > 1, launchedInGroup, signals }));
+`;
+  const result = await spawnCapture([process.execPath, "-e", script], {
+    env: { CC_SETTINGS_FORCE_PLUGIN_INSTALL: "1", CC_SETTINGS_SKIP_PLUGIN_INSTALL: undefined },
+  });
+  expect(result.exit).toBe(0);
+  expect(JSON.parse(result.stdout.trim().split("\n").at(-1) ?? "")).toEqual({
+    finish: "finished",
+    cancelled: true,
+    ranCommands: true,
+    launchedInGroup: process.platform !== "win32",
+    signals: process.platform === "win32" ? [] : [[-99999999, "SIGKILL"]],
+  });
+});
 
 describe("pluginInstallAllowed", () => {
   test("runs for a real install: HOME outside the temp dir", () => {

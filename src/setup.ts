@@ -10,7 +10,7 @@
 //
 // Flags:
 //   --source=<dir>     Explicit source directory (defaults to ../ from this file).
-//   --target=auto|claude|codex|both
+//   --target=auto|claude|codex|antigravity|both|claude-antigravity|all
 //                      Select install surfaces (default: auto).
 //   --rollback[=TS]    Restore newest backup (or a timestamp match) from ~/.claude/backups.
 //   --uninstall        Remove cc-settings-managed files from the selected target.
@@ -36,14 +36,22 @@ import { existsSync } from "node:fs";
 import { readFile, rename, rm } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import {
-  addGeneratedManagedFiles,
+  antigravityCliAvailable,
+  dryRunAntigravity,
+  installAntigravity,
+} from "./lib/antigravity-install.ts";
+import { antigravityPaths, PLUGIN_PATH, readAntigravityRelease } from "./lib/antigravity-state.ts";
+import {
   assertClaudeLifecycleOwnershipUnchanged,
   captureClaudeSharedExplicitDrift,
   captureClaudeSharedExplicitState,
   claudeManagedPath,
   ensurePersonalInstructionsFile,
+  type InstallEvent,
+  installStateFromSentinel,
   prepareClaudeInstallOwnership,
   regularFileHash,
+  transitionInstall,
   unownedClaudeUninstallError,
   validateClaudeManagedFiles,
   writeVersionSentinel,
@@ -81,7 +89,6 @@ import {
 import { composeSettings } from "./lib/compose-settings.ts";
 import { reportCopilotSync } from "./lib/copilot-instructions.ts";
 import { formatFrontmatterIssues, validateFrontmatters } from "./lib/frontmatter-validate.ts";
-import { askGitCowUpfront } from "./lib/git-cow.ts";
 import { FINGERPRINT_FILENAME } from "./lib/hooks-fingerprint.ts";
 import { prepareClaudeCompensation, printHelp } from "./lib/install-cmds.ts";
 import { cmdDryRun, printStatus, showCredit, showSummary } from "./lib/install-display.ts";
@@ -98,7 +105,14 @@ import {
   runSelectedUninstall,
   underInstallLock,
 } from "./lib/install-lifecycle.ts";
-import { type InstallArgs, type InstallTarget, includesTarget } from "./lib/install-types.ts";
+import {
+  type InstallArgs,
+  type InstallTarget,
+  includesTarget,
+  isCombinedTarget,
+  isInstallTarget,
+  type ResolvedInstallTarget,
+} from "./lib/install-types.ts";
 import { JsonParseError, readJsonOrNull } from "./lib/json-io.ts";
 import { retireSkills, scanRetiredSkills } from "./lib/managed-skills.ts";
 import { CLAUDE_JSON_PATH, type McpServers, removeManagedMcpServers } from "./lib/mcp.ts";
@@ -116,6 +130,7 @@ import {
   BASELINE_FILENAME,
   readSettingsBaseline,
   type SettingsBaseline,
+  SettingsBaselineSchema,
 } from "./lib/settings-baseline.ts";
 import { formatPrereqWarnings, reportMissingPrereqs } from "./lib/skill-prereqs.ts";
 import { gatherStatus } from "./lib/status.ts";
@@ -123,7 +138,6 @@ import {
   buildVersionDelta,
   compareVersion,
   readDestructiveSentinel,
-  readSentinel,
   readSentinelInfo,
   SentinelSchema,
   sentinelOwnership,
@@ -174,10 +188,12 @@ export function parseArgs(argv: string[]): InstallArgs {
       else args.errors.push("--typesafe-key= needs a value");
     } else if (a.startsWith("--target=")) {
       const value = a.slice("--target=".length);
-      if (value === "auto" || value === "claude" || value === "codex" || value === "both") {
+      if (isInstallTarget(value)) {
         args.target = value;
       } else {
-        args.errors.push(`--target=${value} is not valid (expected auto, claude, codex, or both)`);
+        args.errors.push(
+          `--target=${value} is not valid (expected auto, claude, codex, antigravity, both, claude-antigravity, or all)`,
+        );
       }
     } else if (a.startsWith("--auto-update=")) {
       const value = a.slice("--auto-update=".length);
@@ -212,11 +228,9 @@ async function cmdStatus(sourceDir: string): Promise<number> {
  * piped input) fall through to the default silently — never Codex without
  * explicit consent.
  *
- * Explicit `--target=claude|codex|both` bypasses the prompt entirely.
+ * Explicit targets bypass the prompts.
  */
-async function resolveInstallTarget(
-  target: InstallTarget,
-): Promise<Exclude<InstallTarget, "auto">> {
+async function resolveInstallTarget(target: InstallTarget): Promise<ResolvedInstallTarget> {
   if (target !== "auto") return target;
   const codexLooksInstalled = codexCliAvailable();
   const wantsCodex = await promptYn(
@@ -225,6 +239,12 @@ async function resolveInstallTarget(
       : "Also install cc-settings for the Codex CLI? (only if you use Codex)",
     codexLooksInstalled,
   );
+  if (
+    antigravityCliAvailable() &&
+    (await promptYn("Antigravity detected. Install cc-settings for Antigravity too?", true))
+  ) {
+    return wantsCodex ? "all" : "claude-antigravity";
+  }
   return wantsCodex ? "both" : "claude";
 }
 
@@ -261,7 +281,7 @@ async function readClaudeInstalledVersionForGuard(): Promise<ClaudeInstalledVers
   return { version, usesHistoricalOwnership: ownership.kind === "legacy" };
 }
 
-async function normalInstallVersionGuard(target: Exclude<InstallTarget, "auto">): Promise<boolean> {
+async function normalInstallVersionGuard(target: ResolvedInstallTarget): Promise<boolean> {
   if (!STRICT_VERSION.test(VERSION)) {
     error(`Packaged cc-settings version is invalid: ${VERSION}. Update or replace this checkout.`);
     return false;
@@ -284,6 +304,13 @@ async function normalInstallVersionGuard(target: Exclude<InstallTarget, "auto">)
     installedVersions.push({
       product: "Codex",
       version: await readCodexInstalledVersion(),
+      usesHistoricalOwnership: false,
+    });
+  }
+  if (includesTarget(target, "antigravity")) {
+    installedVersions.push({
+      product: "Antigravity",
+      version: (await readAntigravityRelease())?.version ?? null,
       usesHistoricalOwnership: false,
     });
   }
@@ -323,6 +350,14 @@ async function printCodexStatus(sourceDir: string): Promise<void> {
   console.log(`  managed source: ${data.sourcePresent ? "present" : "missing"}`);
 }
 
+async function printAntigravityStatus(): Promise<void> {
+  const release = await readAntigravityRelease();
+  console.log("Antigravity:");
+  console.log(`  version: ${release?.version ?? "not installed"}`);
+  if (release)
+    console.log(`  mode: ${release.files[PLUGIN_PATH] ? "plugin" : "global configuration"}`);
+}
+
 async function main(): Promise<number> {
   const startedAt = Date.now();
   const args = parseArgs(process.argv.slice(2));
@@ -337,16 +372,22 @@ async function main(): Promise<number> {
   let target = await resolveInstallTarget(args.target);
   if (includesTarget(target, "codex")) {
     await validateProductRootDisjointness(CLAUDE_DIR);
+    if (includesTarget(target, "antigravity")) {
+      await validateProductRootDisjointness(antigravityPaths().root, {
+        otherProduct: "Antigravity",
+      });
+    }
   }
   if (args.status) {
     if (includesTarget(target, "claude")) {
-      if (target === "both") console.log("Claude:");
+      if (isCombinedTarget(target)) console.log("Claude:");
       await cmdStatus(args.sourceDir);
     }
     if (includesTarget(target, "codex")) {
-      if (target === "both") console.log("");
+      if (isCombinedTarget(target)) console.log("");
       await printCodexStatus(args.sourceDir);
     }
+    if (includesTarget(target, "antigravity")) await printAntigravityStatus();
     return 0;
   }
   if (args.rollback !== null) {
@@ -377,12 +418,12 @@ async function main(): Promise<number> {
     return code;
   }
 
-  if (args.migrateOnly && target === "codex") {
+  if (args.migrateOnly && !includesTarget(target, "claude")) {
     error("--migrate-only is Claude-only; use --target=claude or omit --migrate-only");
     return 1;
   }
-  if (args.migrateOnly && target === "both") {
-    info("--migrate-only is Claude-only; skipping Codex");
+  if (args.migrateOnly && isCombinedTarget(target)) {
+    info("--migrate-only applies to Claude Code");
     target = "claude";
   }
 
@@ -400,9 +441,13 @@ async function main(): Promise<number> {
     if (includesTarget(target, "claude")) await cmdDryRun(args.sourceDir, args.profile, VERSION);
     if (includesTarget(target, "codex")) {
       const actions = await dryRunCodex({ sourceDir: args.sourceDir, profile: args.profile });
-      if (target === "both") console.log("");
+      if (isCombinedTarget(target)) console.log("");
       console.log("Codex dry run:");
       for (const action of actions) console.log(`  - ${action}`);
+    }
+    if (includesTarget(target, "antigravity")) {
+      console.log("Antigravity dry run:");
+      for (const action of dryRunAntigravity()) console.log(`  - ${action}`);
     }
     return 0;
   }
@@ -421,8 +466,11 @@ async function main(): Promise<number> {
     warn("Windows is supported via setup.ps1 bootstrap; direct invocation is experimental.");
   }
 
-  const product =
-    target === "claude" ? "Claude Code" : target === "codex" ? "Codex" : "Claude Code + Codex";
+  const product = [
+    ...(includesTarget(target, "claude") ? ["Claude Code"] : []),
+    ...(includesTarget(target, "codex") ? ["Codex"] : []),
+    ...(includesTarget(target, "antigravity") ? ["Antigravity"] : []),
+  ].join(" + ");
   showBanner(VERSION, product);
 
   // Validate the complete Codex source before either target mutates disk. The
@@ -432,12 +480,25 @@ async function main(): Promise<number> {
     await dryRunCodex({ sourceDir: args.sourceDir, profile: args.profile });
   }
   if (includesTarget(target, "claude")) {
-    if (target === "both") {
+    if (isCombinedTarget(target)) {
       await Promise.all([
         readJsonOrNull(join(CLAUDE_DIR, "settings.json")),
         readJsonOrNull(CLAUDE_JSON_PATH),
       ]);
     }
+  }
+
+  if (target === "antigravity") {
+    const installCode = await underInstallLock(target, async () => {
+      if (!(await normalInstallVersionGuard(target))) return 1;
+      await installAntigravity(args.sourceDir, VERSION);
+      return 0;
+    });
+    if (installCode !== 0) return installCode;
+    await printAntigravityStatus();
+    info("Rollback if needed: bun src/setup.ts --target=antigravity --rollback");
+    success("Restart Antigravity to apply changes.");
+    return 0;
   }
 
   if (!includesTarget(target, "claude")) {
@@ -524,15 +585,8 @@ async function main(): Promise<number> {
     }
   }
 
-  // Single sentinel read for the whole run (N10) — version (for the
-  // version-delta summary), autoUpdate (prior enrollment decision), and the
-  // engine id all come from the same on-disk read instead of three
-  // sequential ones. Captured BEFORE we overwrite the sentinel later.
-  // `let`, not `const`: --fresh nulls these after physically deleting
-  // .cc-settings-version below, so the rest of the run takes the exact same
-  // branches it already takes on a genuine first install (see the --fresh
-  // cleanup block inside underInstallLock).
-  let priorDestructiveSentinel = await readDestructiveSentinel(CLAUDE_DIR);
+  const priorDestructiveSentinel = await readDestructiveSentinel(CLAUDE_DIR);
+  const priorInstall = installStateFromSentinel(priorDestructiveSentinel);
   if (priorDestructiveSentinel !== null) {
     await validateClaudeManagedFiles(
       priorDestructiveSentinel.ownership,
@@ -547,7 +601,6 @@ async function main(): Promise<number> {
     args.migrateOnly ? { validateTargetCollisions: false, claimManagedAbsentGenerated: false } : {},
   );
   const sentinel = await readSentinelInfo(CLAUDE_DIR);
-  const sentinelState = await readSentinel(CLAUDE_DIR);
   const enrolledRepoPath = await resolveEnrolledRepoPath(args.sourceDir);
   let prevInstalledVersion = sentinel.version;
   let priorAutoUpdate = sentinel.autoUpdate;
@@ -577,7 +630,6 @@ async function main(): Promise<number> {
   const optionalTools = args.migrateOnly
     ? {}
     : {
-        gitCow: await askGitCowUpfront(args.profile, args.fresh),
         rsrc: await askRsrcUpfront(args.profile, args.fresh),
       };
   const retiredAtStart = args.migrateOnly ? [] : await scanRetiredSkills(skillsDir).catch(() => []);
@@ -591,6 +643,7 @@ async function main(): Promise<number> {
 
   const phases = [
     ...(includesTarget(target, "codex") ? ["Codex"] : []),
+    ...(includesTarget(target, "antigravity") ? ["Antigravity"] : []),
     ...(args.migrateOnly ? ["Backup"] : ["Dependencies", "Backup", "Configuration files"]),
     "Settings and MCP servers",
     ...(args.profile === "light" ? [] : ["Plugins"]),
@@ -608,11 +661,11 @@ async function main(): Promise<number> {
   // cc-settings' definition of each managed server this run — stamped into the
   // sentinel so a later install can recognize it as our own prior output.
   let mcpWritten: McpServers | null = null;
-  let managedFiles = sentinelState.managed_files ?? null;
+  let backupId: string | undefined;
   const installCode = await underInstallLock(target, async () => {
     if (!(await normalInstallVersionGuard(target))) return 1;
     const txn = createCombinedTxn("install");
-    const backupId = target === "both" ? createSharedBackupId() : undefined;
+    backupId = isCombinedTarget(target) ? createSharedBackupId() : undefined;
     return txn.run([
       async () => {
         const autoUpdateSnapshot = await snapshotAutoUpdateState();
@@ -644,6 +697,13 @@ async function main(): Promise<number> {
             }),
           });
         }
+        if (includesTarget(target, "antigravity")) {
+          phase("Antigravity");
+          txn.dispatch({
+            type: "antigravity",
+            compensation: await installAntigravity(args.sourceDir, VERSION, backupId),
+          });
+        }
         txn.dispatch({
           type: "drift",
           drift: await captureClaudeSharedExplicitDrift(claudeSharedBaseline),
@@ -655,10 +715,19 @@ async function main(): Promise<number> {
         // runFullInstall deletes the managed footprint (baseline included)
         // ahead of installSettings, which threads this into the merge to prune
         // env keys cc-settings retired between versions.
-        let priorSettingsBaseline: SettingsBaseline | null = null;
+        let settingsProvenance: SettingsBaseline | undefined;
+        const migratedBaseline = SettingsBaselineSchema.safeParse(
+          priorDestructiveSentinel?.settings_provenance,
+        ).data;
+        let priorSettingsBaseline = migratedBaseline?.team_settings
+          ? migratedBaseline
+          : await readSettingsBaseline(CLAUDE_DIR);
+        let installEvent: InstallEvent = { type: "settings-only", profile: args.profile };
+        const preserveOwnedFootprint = args.migrateOnly && priorInstall.kind === "owned";
+        const preserveOwnedBaseline =
+          preserveOwnedFootprint && Object.hasOwn(priorInstall.footprint.files, BASELINE_FILENAME);
         // Dispatch to migrate-only or full install path.
         if (args.migrateOnly) {
-          priorSettingsBaseline = await readSettingsBaseline(CLAUDE_DIR);
           phase("Backup");
           info("Migrate-only: backup + merger + sentinel; skipping file copy");
           await assertClaudeLifecycleOwnershipUnchanged(preparedClaudeInstallOwnership.snapshot);
@@ -666,8 +735,7 @@ async function main(): Promise<number> {
           await assertClaudeLifecycleOwnershipUnchanged(preparedClaudeInstallOwnership.snapshot);
           await createDirectories(); // idempotent — ensures ~/.claude/ shape exists for merger
         } else {
-          priorSettingsBaseline = await readSettingsBaseline(CLAUDE_DIR);
-          managedFiles = await runFullInstall(
+          const files = await runFullInstall(
             args,
             engine,
             preparedClaudeInstallOwnership.files,
@@ -677,6 +745,15 @@ async function main(): Promise<number> {
             backupId,
             optionalTools,
           );
+          installEvent = {
+            type: "replace",
+            footprint: {
+              profile: args.profile,
+              version: VERSION,
+              manifestVersion: CURRENT_CLAUDE_MANAGED_FILES_MANIFEST_VERSION,
+              files,
+            },
+          };
         }
 
         // --fresh: reinstall as if from scratch. Placed AFTER the migrate-only
@@ -701,7 +778,7 @@ async function main(): Promise<number> {
             progressArrow("Fresh: removed the prior-install sentinel (.cc-settings-version)");
           }
           const baselinePath = join(CLAUDE_DIR, BASELINE_FILENAME);
-          if (existsSync(baselinePath)) {
+          if (!preserveOwnedBaseline && existsSync(baselinePath)) {
             await rm(baselinePath, { force: true });
             progressArrow(`Fresh: removed the prior settings baseline (${BASELINE_FILENAME})`);
           }
@@ -730,16 +807,6 @@ async function main(): Promise<number> {
             progressArrow(`Fresh: moved aside ${localPath} → ${movedTo}`);
           }
 
-          // Everything above physically deleted the ONE file all four of
-          // these were read from (.cc-settings-version) — null them so the
-          // rest of this run takes the same branches it already takes on a
-          // genuine first install, instead of consulting now-deleted prior
-          // state. managedFiles is deliberately left alone: by this point it
-          // holds the freshly-copied content-hash map runFullInstall just
-          // produced (or, on the migrate-only path, the untouched pre-existing
-          // map), not stale prior-install state — nulling it here would drop
-          // real data the sentinel write below still needs.
-          priorDestructiveSentinel = null;
           priorMcpWritten = null;
           priorAutoUpdate = null;
           prevInstalledVersion = null;
@@ -748,7 +815,11 @@ async function main(): Promise<number> {
 
         phase("Settings and MCP servers");
         try {
-          ({ overridden: mcpOverridden, mcpWritten } = await installSettings(
+          ({
+            overridden: mcpOverridden,
+            mcpWritten,
+            settingsProvenance,
+          } = await installSettings(
             args.sourceDir,
             VERSION,
             args.interactive,
@@ -758,6 +829,7 @@ async function main(): Promise<number> {
             priorSettingsBaseline,
             personalOverrides,
             checkedTeamSettings,
+            preserveOwnedFootprint && !preserveOwnedBaseline ? "sentinel" : "file",
           ));
         } catch (err) {
           // JsonParseError is the one we want to surface loudly — see lib/json-io.ts.
@@ -796,41 +868,28 @@ async function main(): Promise<number> {
           autoUpdateAnswer,
         );
         await txn.schedulerPhase.after();
-        if (args.profile === "light" && priorDestructiveSentinel?.profile === "full") {
-          const baselinePath = claudeManagedPath(".cc-settings-baseline.json");
-          const baselineHash =
-            priorDestructiveSentinel.managed_files?.[".cc-settings-baseline.json"];
+        if (
+          !args.migrateOnly &&
+          !args.fresh &&
+          args.profile === "light" &&
+          priorDestructiveSentinel?.profile === "full"
+        ) {
+          const baselinePath = claudeManagedPath(BASELINE_FILENAME);
+          const baselineHash = priorDestructiveSentinel.managed_files?.[BASELINE_FILENAME];
           if (baselineHash && (await regularFileHash(baselinePath)) === baselineHash) {
             await rm(baselinePath, { force: true });
           }
         }
-        if (!args.migrateOnly || managedFiles) {
-          const refreshedGenerated = await addGeneratedManagedFiles(managedFiles, args.profile);
-          managedFiles = args.migrateOnly
-            ? Object.fromEntries(
-                Object.entries(refreshedGenerated).filter(([path]) => path in (managedFiles ?? {})),
-              )
-            : refreshedGenerated;
-        }
+        const installed = await transitionInstall(priorInstall, installEvent);
         await writeVersionSentinel(
           enrolledRepoPath,
-          VERSION,
+          installed,
           args.profile,
           engine,
           autoUpdateEnrolled,
           engineExplicit,
           mcpWritten,
-          managedFiles,
-          args.migrateOnly
-            ? (priorDestructiveSentinel?.managed_files_manifest_version ?? null)
-            : CURRENT_CLAUDE_MANAGED_FILES_MANIFEST_VERSION,
-          args.migrateOnly ? (priorDestructiveSentinel?.version ?? null) : VERSION,
-          args.migrateOnly &&
-            !managedFiles &&
-            (!priorDestructiveSentinel ||
-              priorDestructiveSentinel.managed_files_state === "managed-absent")
-            ? "managed-absent"
-            : undefined,
+          settingsProvenance,
         );
         return 0;
       },
@@ -845,6 +904,7 @@ async function main(): Promise<number> {
     console.log("");
     await printCodexStatus(args.sourceDir);
   }
+  if (includesTarget(target, "antigravity")) await printAntigravityStatus();
 
   // Version delta: surface what just landed (prev → current + per-version
   // titles from CHANGELOG.md). Uses prevInstalledVersion captured BEFORE
@@ -899,9 +959,16 @@ async function main(): Promise<number> {
     );
   }
   console.log("");
-  info(`Rollback if needed: bun src/setup.ts --target=${target} --rollback`);
+  if (includesTarget(target, "antigravity")) {
+    console.log(
+      `Antigravity installed to: ${palette.cyan}${antigravityPaths().root}${palette.reset}`,
+    );
+  }
+  info(
+    `Rollback if needed: bun src/setup.ts --target=${target} --rollback${backupId ? `=${backupId}` : ""}`,
+  );
   success(
-    `Done in ${((Date.now() - startedAt) / 1000).toFixed(1)}s. Restart ${target === "both" ? "Claude Code and Codex" : "Claude Code"} to apply changes.`,
+    `Done in ${((Date.now() - startedAt) / 1000).toFixed(1)}s. Restart ${product} to apply changes.`,
   );
   showCredit();
   console.log("");

@@ -143,36 +143,9 @@ screenshot, so captures are frame-perfect at any resolution and identical on eve
   camera really sees: off-frame sets, instances doing the work, hidden debug helpers.
 
 ### 4. Captures (each from a fresh `boot.js`)
-- **Film:** `film.js 0 <end> <seconds>` (as shipped, linear scroll), encoded with `media/frames2mp4.sh`. Then cut it into per-chapter and
-  per-transition clips plus ~24 stills with `media/cut_film.sh` (clips file: `name|start|end`). Find boundaries from section offsets and a contact sheet.
-  Pages that scroll an inner element (a Lenis wrapper): `SCROLLER="<css>"` on any task. **Preloaders and intros:** `cold.js <url> <s>` records
-  from first paint (`HIDE="<css>"` removes dev overlays and consent banners from frame one). **Multi-page / app-like sites:** film each page,
-  and record the main journey as one take with `interact.js` clicking through the real UI (in-app navigation and page transitions included),
-  then cut it into per-step clips; a page-by-page tour (ffmpeg concat) replaces the single scroll film.
-- **Layer decomposition per chapter:** write a recipe (`examples/recipe-template.js`; helpers are documented in `layers.js`), then
-  `OUT=… node cdp.js layers.js recipes.js <set> 1.25`. That gives stills `NN_label.png` plus a live build video (one layer every 1.25 s, with the scene still
-  animating). Typical 3D order: raw geometry/bake → sky → each mesh family (name instance counts) → atmosphere (clouds, mist, fog, rain) →
-  lens effects (`fx(__H.LENS, 1)` or a project regex) → type layer → `ui(1)` interface. DOM sites: omit `scene` in the recipe and build the
-  page up with `css(selector, true/false)` (background media → illustrations → headlines → copy → interface). Minified builds can mangle
-  three/examples pass names; then toggle `__H.effs[i].enabled` by index. Wrap captures in a retry loop, because tabs die under memory pressure.
-- **Hero subjects** (characters, products): `hold.js <y> <s>` for a clean hold, or with a target predicate and zoom for a push-in
-  (`setViewOffset`, which stays sharp). To time foley to a motion (a head shake), log a bone's quaternion per frame in `perFrame` and find the angular-velocity peak.
-- **Transitions:** freeze mid-transition, take over the shader's progress uniform, and switch its ingredients on one by one. Include the shader's
-  debug mode if it has one. Deliver a 3×3 16:9 grid plus a labelled sequence (`examples/transition-anatomy.js`; tile with ffmpeg `xstack` into 640×360 cells).
-- **Type:** titles alone on black (`examples/type-on-black.js`: either pin a blend shader's inputs black, or hide every non-text mesh), plus a
-  scripted cursor pass if the type reacts to the pointer. DOM titles: a DOM-mode recipe that hides everything but the heading.
-- **Interactions:** `click.js <y> 7 0.6` for a single click; `interact.js <y> <s> "30-200:path:x0,y0:x1,y1;240:sel:#cta;300-420:drag:…;500:key:ArrowRight"`
-  for hovers, cursor sweeps, selector-aimed clicks, drags, wheel and keys at exact frames (it returns the frame of each action). Glide the pointer
-  to each target before clicking so pointer-driven cameras stay smooth. Lay the matching sounds at those times.
-- **Games and app journeys:** play them, don't scroll them. Copy `examples/play-template.js` into `_toolkit/` and give it rules (read the
-  screen each frame, wait a reading time, click or hold real keys); boot with `TIMERS=1` and the guard. Record a winning run, a losing run
-  (failures, hints, quitting) and the end screens as separate takes; each writes `events.json` (every click, key, phase and sound with its
-  frame), so clip lists and soundtracks come from real beats. Solve levels offline (BFS over the level data) so the script walks the real
-  route. Watch a contact sheet after the first minute: a rule that loops wastes the whole take. To end a take from outside, delete
-  `window.__probe` (the `finally` still writes the log); to fix one mid-way, continue on the same page into a new folder and stitch with
-  `media/join_takes.py`. Long takes run ~1-3 fps on a busy machine: run independent captures in a second Chrome on its own port.
-- **3D subjects with no model file** (procedural cards, runtime instancing, shader-drawn surfaces): `spin.js "<target pred>" 8` spins the live
-  object a full turn with the site's own shaders, which stands in for the Blender turntable. Say which it is.
+Read `references/capture-recipes.md` before recording the film, layers, hero shots, transitions, type, interactions, games, or live 3D turntables.
+
+- **Games and app journeys:** play them, don't scroll them. Boot with `TIMERS=1` and the guard. Watch a contact sheet after the first minute: a rule that loops wastes the whole take. To end a take from outside, delete `window.__probe` (the `finally` still writes the log).
 - Check every capture with `media/sheet.sh` + Read before moving on.
 
 ### 4b. Faux UI pieces (DOM product UI)
@@ -180,24 +153,11 @@ Real footage can't always show a feature cleanly: it sits behind a login, needs 
 UI. A faux UI piece rebuilds just that moment as a still or a short cursor demo, in the product's own look. Use the
 [Stageshow](https://benji.org/stageshow) skill for it; if it is not installed, ask the user before installing it
 (`bunx skills add benjitaylor/skills --skill stageshow`), or skip this phase and say so.
-- **Pick the moments:** one per feature the case study must explain, plus a bento grid if the page needs one. Name each in the plan.
-- **Build outside the client repo,** in `<WORK>/faux-ui/` (Stageshow's own preview, or a scratch Vite app). Keep the source in
-  `_toolkit/faux-ui/` afterwards. The repo stays clean.
-- **Its look comes from phase 8:** map `design.json` and the live tokens onto Stageshow's tokens (its `references/looks.md`), and use
-  the project's own icons, logos and fonts from phase 7.
+
+Read `references/faux-ui.md` before building or capturing a piece.
+
 - **Its content uses the fake side of `map.json`,** never real values, so the faux UI and the captures show the same fake people.
-- **Masters are 1920×1080 like everything else:** keep the stage at Stageshow's own design size (its framing rules depend on it) and
-  frame it on the project's ground in a 1920×1080 page; give the stage's container `data-ss-fill` so it grows past its design size.
-  Record that page with this skill's rig: `TIMERS=1 boot.js` on the preview URL (Stageshow's script waits on timers, and without
-  `TIMERS=1` the loop plays about three times too fast), then `interact.js` with no actions (or `hold.js` with `clean=0`; its
-  default hides the DOM and records a blank frame). The take starts wherever the loop is after the rig's settle wait: record one and a
-  half loops and cut one whole loop. To find the cut, read `data-mark` on `.ss-stage` every frame (`rec()`'s `hook` option) and
-  cut from the first beat's onset to its next onset; the first and last frames must match (`magick compare -metric RMSE` gives 0).
-  The stage's crop shows as a hard line on the ground, so nothing may cross the stage edge unless it fades there. Fade it from the
-  host page, not the piece: a CSS mask on `.ss-fit` with one `linear-gradient` per side that runs off, joined by
-  `mask-composite: intersect`. Where the real window stops at that side (a canvas that ends at a panel), cut it hard at that line
-  instead of fading. Use Stageshow's `film.mjs` for its review sheets, and check the first take's contact sheet.
-- **Label it:** files start with `faux_` in `NN_faux_ui/`, and the board says "rebuilt with Stageshow, not a capture" on each piece.
+- Check the first take's contact sheet. The first and last frames of the loop must match (`magick compare -metric RMSE` gives 0).
 - Run Stageshow's own rehearsal (`--gate`) and look at the contact sheet before recording the master. Its gold examples also fail
   some gate lines, so report every line that remains; never clear one by hiding or marking the element it names.
 
@@ -209,33 +169,13 @@ runtime (GPU instances from `instances.js`, shaders ported from the site) need a
 brief in `references/blender.md`, and review its overview sheet when it reports.
 
 ### 6. Sound
-- `media/export_sounds.sh <sounds_dir> <out>/NN_sound <accent> <bg> <font>` exports, for every sound, the original file, a copy normalized to −1 dB peak,
-  a 16:9 waveform and a spectrogram.
-- Sprite-only projects (one file + offsets JSON): cut each sound out first, e.g. `ffmpeg -ss <start_s> -t <dur_s> -i sprite.mp3 <name>.wav`.
-- If the volumes are keyframed (Theatre `sounds` objects, GSAP timelines), rebuild the real mix for each capture's scroll path with
-  `media/soundtrack.py` (spec documented in the file; example in `examples/soundtrack-spec.json`). Add one-shots where the
-  code fires them: loop events, click times, progress windows. Otherwise place stems by hand along the clip timeline (ffmpeg `adelay` +
-  `amix`), following the triggers in the code. Mux the result onto each clip, and export each clip's soundtrack as its own WAV.
+Read the sound section of `references/asset-export.md` before exporting individual sounds and rebuilding each clip's mix.
 
 ### 7. Image assets
-- `node media/export_svgs.js <svg_dir> <out>/NN_image_assets/svg <dir with sharp>` (the project's `node_modules` usually has it; otherwise
-  `bun add --cwd <WORK> sharp` and pass `<WORK>`): each SVG as svg + 2048 px
-  transparent PNG + PNG on dark, grouped into glyphs / logos / frames / ui. Then add a 16:9 sheet of the glyphs.
-- Copy the full-resolution textures (skip `_SD` copies), MSDF atlases, favicons and patterns.
-- **Sprite sheets** (TexturePacker-style PNG + JSON): export every frame, each animation as a 16:9 strip and a loop at its in-game fps, and the
-  unique tiles of tile atlases (packers alias many cells to one rect: count both). A tiled level can be rebuilt whole from its atlases at native
-  resolution, which stands in for a turntable. Check each PNG against the atlas's `meta.size` (one splash shipped at half its authored size).
+Read the image assets section of `references/asset-export.md` before exporting SVGs, textures, and sprite sheets. Check each sprite PNG against the atlas's `meta.size`.
 
 ### 8. Colours and typography
-- `OUT=<WORK>/tokens.json node cdp.js tokens.js <y1,y2,…>` (multi-page: `PAGES="url1,url2,…"`; `HIDE="<css>"` keeps dev overlays out) records what the live site really uses: `@font-face` files, every rendered text style
-  (family, size, line-height, tracking, weight, case) with counts and a real sample, CSS colour variables, colours in use.
-- Scene colours often live in animation data rather than CSS (Theatre state JSON, GSAP configs): walk it for `{r, g, b}` objects and make each
-  scene a group ("Letter room", "Globe"), labelled as approximate when values are linear.
-- Write a `design.json` from the source tokens (`examples/design-template.json`): named palette, themes / modes as groups, typefaces with roles,
-  the named type scale with real copy from the site. It gives the sheets proper names; skip it and the sheets fall back to the live tokens.
-- `OUT=<out>/NN_colors_typography node cdp.js specimens.js <tokens.json> [design.json]` renders 16:9 sheets in the project's own fonts: palette,
-  one per theme, one specimen per typeface, the type scale, and the styles found live. Compare the last two: drift between the system and
-  what shipped is a finding.
+Read the colours and typography section of `references/asset-export.md` before collecting tokens and rendering the specimens. Compare the type scale with the styles found live.
 
 ### 9. Process material (if available)
 Dated animation-state exports (Theatre `config/*.json`) tell a growth story: `media/theatre_history.py <dir>` gives keyframes per export
@@ -265,7 +205,7 @@ Dated animation-state exports (Theatre `config/*.json`) tell a growth story: `me
 - `scripts/browser/`: `chrome.sh`, `cdp.js`, `hook.js`, `timers.js` (TIMERS=1), `netguard.js` (BLOCK / FAKE_OK), `fakedata.js` (fake data in every response), `leakcheck.js` (finds real values on the live page or in outputs), `rec.js`, `prelude.js`, `goto.js` (scroll like a visitor, never jump; `SCROLLER` for inner scrollers), `boot.js`, `cold.js`, `map.js`, `solo.js`, `layers.js`, `film.js`, `hold.js`, `click.js`, `interact.js`, `spin.js`, `instances.js`, `tokens.js`, `specimens.js`, `origin-swap.js`
 - `scripts/media/`: `frames2mp4.sh`, `cut_film.sh`, `enc_web.sh`, `sheet.sh`, `export_sounds.sh`, `soundtrack.py`, `export_svgs.js`, `theatre_history.py`, `drive_upload.sh`, `join_takes.py`
 - `scripts/blender/`: `turntable.py` (generic runner), `common.py`, `chapters_lib.py`, `encode.sh`
-- `references/`: `gotchas.md` (read first), `blender.md`, `board.md`
+- `references/`: `gotchas.md` (read first), `blender.md`, `board.md`, `capture-recipes.md`, `faux-ui.md`, `asset-export.md`
 - `examples/`: `recipe-template.js`, `play-template.js` (scripted play for games and app journeys), `transition-anatomy.js`, `type-on-black.js`, `clips-template.txt`, `soundtrack-spec.json`, `design-template.json`
 - Worked examples live in past projects' `<project>-case-study-assets/_toolkit/` folders next to the masters (a WebGL scroll site, a DOM site,
   a 2D maze game with scripted play, sprite exports and a board of playable pieces): look there before writing a recipe, a player or a board.

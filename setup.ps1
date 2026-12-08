@@ -10,7 +10,7 @@
 #   powershell -ExecutionPolicy Bypass -c "& ([scriptblock]::Create((irm https://raw.githubusercontent.com/darkroomengineering/cc-settings/main/setup.ps1))) --light"
 #
 # Flags (forwarded to src\setup.ts):
-#   --target=TARGET   auto, claude, codex, or both (default: auto)
+#   --target=TARGET   auto, claude, codex, antigravity, both, claude-antigravity, or all (default: auto)
 #   --light           smaller product-specific profile; see docs\install.md
 #   --typesafe-key=<key>  TypeSafe key for verbatim Jev compaction (prompted when interactive)
 #   --fresh           reinstall as if from scratch; see docs\install.md
@@ -19,7 +19,7 @@
 #   --uninstall       remove cc-settings-managed files from selected target
 #   --dry-run         print planned actions only
 #   --status          print installed vs packaged version info
-#   --migrate-only    Claude only; both skips Codex; codex target rejects
+#   --migrate-only    Claude only; combined targets migrate only Claude
 #   --interactive     prompt on settings.json conflicts (also: $env:CC_INTERACTIVE=1)
 #   --help, -h
 # Unknown flags and invalid flag values fail closed.

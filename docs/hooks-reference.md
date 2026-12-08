@@ -123,6 +123,7 @@ The dispatcher reads stdin once and groups synchronous hooks into one process pe
 | `SessionStart` | None | None | No | 3 s | `src/hooks/verify-hooks.ts` | None | Checks the installed hook fingerprint and reports safety-net overrides. |
 | `SessionStart` | None | None | No | Default | `src/scripts/session-start.ts` | None | Reports memory and Git push setup and warms the TLDR index. |
 | `SessionStart` | None | None | No | 2 s | `src/scripts/worktrees-stale.ts` `--session-start` | None | Hints when stale worktrees exceed 5 GiB apparent size. |
+| `SessionStart` | None | None | No | 3 s | `src/hooks/agent-priority.ts` `priority` | None | Sets the Claude Code process nice value to at least 10. |
 | `SessionStart` | None | None | Yes | 3 s | `src/hooks/codex-verify.ts` | None | Checks Codex CLI login for the statusline badge. |
 | `SessionStart` | `resume\|fork` | None | No | 3 s | `src/hooks/cache-cold.ts` | None | Warns of a large cache write when a session resumes or forks. |
 
@@ -149,10 +150,15 @@ Claude Code runs `UserPromptSubmit` before it expands a slash command, so a bloc
 
 ### Before tool execution
 
+On macOS and Linux, the SessionStart priority hook walks up from the hook process to Claude Code and raises its nice value to 10 if it is lower. New subprocesses inherit that value, giving the user's apps more CPU time when they compete. On darky-body, export `CC_AGENT_PRIORITY=normal` before launching Claude Code to disable both hooks.
+
+The Bash hook recognizes `next build`, `vite build`, `bun run build`, `bun test`, `bun run test`, `bun run typecheck`, `bun check`, `vitest`, `jest`, `tsc`, `cargo build`, `cargo test`, `xcodebuild`, `swift build`, `gradle` / `gradlew`, and `playwright test`. It counts live matching process trees owned by the current OS user across sessions and checks again every two seconds while the count is at or above `CC_AGENT_BUILD_CAP` (default 2). Simultaneous commands can see the same free slot. A process-list error or the configured deadline releases the command. The hook passes the original Bash input through to the existing permission checks. See the [agent hook environment overrides](settings-reference.md#agent-hook-environment-overrides).
+
 <!-- BEGIN AUTOGEN:hooks PreToolUse:Bash PreToolUse:Edit PreToolUse:Edit|Write PreToolUse:Bash|Edit|Write PreToolUse:Agent|Task -->
 
 | Event | Matcher | `if` filter | Async | Timeout | Source and arguments | `onFailure` | Purpose |
 |---|---|---|---|---|---|---|---|
+| `PreToolUse` | `Bash` | None | No | 3630 s | `src/hooks/agent-priority.ts` `cap` | None | Waits for a build slot before a matching Bash command. |
 | `PreToolUse` | None | `Bash(bun add*) Bash(bun install*) Bash(npm install*)` | No | Default | `src/scripts/check-docs-before-install.ts` | None | Reminds the agent to fetch docs before installing packages. |
 
 | Event | Handler matcher | Handler source | Purpose |
@@ -276,16 +282,16 @@ Cleanup considers worktrees the session creates through `EnterWorktree` or Agent
 
 | Event | Matcher | `if` filter | Async | Timeout | Source and arguments | `onFailure` | Purpose |
 |---|---|---|---|---|---|---|---|
-| `WorktreeCreate` | None | None | No | 180 s | `src/hooks/worktree-cow.ts` `create` | None | Creates a copy-on-write worktree using git-cow. |
-| `WorktreeRemove` | None | None | No | 60 s | `src/hooks/worktree-cow.ts` `remove` | None | Removes a discarded worktree and warms the git-cow spare. |
+| `WorktreeCreate` | None | None | No | 180 s | `src/hooks/worktree-cow.ts` `create` | None | Creates a copy-on-write worktree. |
+| `WorktreeRemove` | None | None | No | 60 s | `src/hooks/worktree-cow.ts` `remove` | None | Removes a discarded worktree. |
 
 <!-- END AUTOGEN:hooks WorktreeCreate WorktreeRemove -->
 
-Setup enables the two worktree entries when a supported git-cow is installed on macOS or Linux. git-cow has no version flag, so setup uses Cargo's install record to verify the version.
+Full setup enables the worktree hooks on macOS and Linux. Windows uses native worktrees.
 
-On Windows, cc-settings uses native worktrees. Upstream git-cow supports ReFS block cloning. Enabling these hooks on Windows requires coverage for supported filesystems, the shell, and the worktree lifecycle.
+The create hook honors `worktree.baseRef` and clones clean files that match the target commit on filesystems that support copy-on-write. Git verifies the cloned files and checks out the rest. The hook clones `node_modules` at the root and in workspace directories when the corresponding lockfiles match byte for byte. If cloning fails, it falls back to `git worktree add`.
 
-A `WorktreeCreate` command replaces native creation. The hook honors `worktree.baseRef`, falls back to `git worktree add` when git-cow fails, and reserves stdout for the final path. It refuses symlinked worktree parents and copies `.worktreeinclude` files only within the worktree. Removal operates on registered, unlocked worktrees in the managed directory and protects the spare checkout. Claude Code does not fire `WorktreeRemove` when an isolated subagent finishes, so session cleanup uses the recorded worktree paths.
+The hook reserves stdout for the final path, refuses symlinked worktree parents, and copies `.worktreeinclude` files only within the worktree. The remove hook operates on registered, unlocked worktrees in the managed directory. Claude Code does not fire `WorktreeRemove` when an isolated subagent finishes, so session cleanup uses the recorded worktree paths.
 
 ## Adding New Hooks
 

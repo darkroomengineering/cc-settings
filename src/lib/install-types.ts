@@ -23,11 +23,34 @@ export type InstallArgs = {
   errors: string[];
 };
 
-export type InstallTarget = "auto" | "claude" | "codex" | "both";
+export const INSTALL_TARGETS = [
+  "auto",
+  "claude",
+  "codex",
+  "antigravity",
+  "both",
+  "claude-antigravity",
+  "all",
+] as const;
+export type InstallTarget = (typeof INSTALL_TARGETS)[number];
+export type ResolvedInstallTarget = Exclude<InstallTarget, "auto">;
+
+export function isInstallTarget(value: string): value is InstallTarget {
+  return INSTALL_TARGETS.some((target) => target === value);
+}
+
+export function isCombinedTarget(target: ResolvedInstallTarget): boolean {
+  return target === "both" || target === "all" || target === "claude-antigravity";
+}
 
 export function includesTarget(
-  target: Exclude<InstallTarget, "auto">,
-  candidate: "claude" | "codex",
+  target: ResolvedInstallTarget,
+  candidate: "claude" | "codex" | "antigravity",
 ): boolean {
-  return target === candidate || target === "both";
+  return (
+    target === candidate ||
+    target === "all" ||
+    (target === "both" && candidate !== "antigravity") ||
+    (target === "claude-antigravity" && candidate !== "codex")
+  );
 }

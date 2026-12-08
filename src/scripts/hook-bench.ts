@@ -43,6 +43,7 @@ export const SKIP: Record<string, string> = {
   "verify-hooks": "needs the installed src manifest and hashes the install tree; once per session",
   "session-start":
     "starts the code-intel daemon, a gh knowledge refresh and an MCP prune; once per session",
+  "agent-priority priority": "changes the live Claude Code process priority; once per session",
   "handoff create --from-hook": "git-bound, writes handoff files; once per compaction",
   "worktree-cow create": "creates a git worktree in the repo; once per worktree",
   "worktree-cow remove": "removes a git worktree; once per worktree",
@@ -120,6 +121,7 @@ function buildCases(work: string, sample: string, transcript: string): Record<st
       pre("Agent", { subagent_type: "explore", prompt: "map the repo" }),
     ],
     "check-docs-before-install": [pre("Bash", { command: "bun add zod" })],
+    "agent-priority cap": [pre("Bash", { command: "git status" })],
     "dispatch PostToolUse": [
       post("Edit", edit, { cwdWork: true }),
       post("Bash", { command: "git status" }),

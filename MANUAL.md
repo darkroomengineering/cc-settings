@@ -1,12 +1,12 @@
 # cc-settings manual
 
-> **Audience:** people doing daily work with Darkroom's Claude Code or Codex setup
+> **Audience:** people doing daily work with Darkroom's Claude Code, Codex, or Antigravity setup
 > **Purpose:** choose the right workflow from the outcome you want
 > **Status:** canonical task-oriented manual
 
 You do not need to memorize commands. Describe the outcome and let the host choose. Pin a shared
-skill as `/skill-name` in Claude Code or `$skill-name` in standalone Codex when you need an exact
-workflow.
+skill as `/skill-name` in Claude Code and Antigravity, or `$skill-name` in standalone Codex
+when you need an exact workflow.
 
 ## Contents
 
@@ -26,7 +26,7 @@ New users should follow [installation](./docs/install.md) and then
 
 ## Start here
 
-Open Claude Code or Codex in a project and say the outcome:
+Open Claude Code, Codex, or Antigravity in a project and say the outcome:
 
 | You say | What happens |
 |---|---|
@@ -243,9 +243,9 @@ No skill name is required for these behaviors:
 - Never fabricate builds, tests, screenshots, performance numbers, or savings.
 - Keep AI fingerprints out of commits and public text.
 
-Claude implements many of these through lifecycle hooks, which run around session and tool events.
-Codex installs the compatible plugin subset. See [hooks](./docs/hooks-reference.md) for the canonical
-event list.
+Lifecycle hooks run around session and tool events. See the [hook reference](./docs/hooks-reference.md)
+for Claude Code and Codex, and [Antigravity hook coverage](./docs/antigravity.md#hook-coverage) for
+Antigravity.
 
 ## Inspect and troubleshoot
 
@@ -274,6 +274,7 @@ warnings, run `bun ~/.claude/src/scripts/audit-hooks.ts`. Follow
 - [All 24 skills, effects, approvals, output, prerequisites, and host behavior](./docs/skills.md)
 - [Installation flags, tiers, paths, side effects, rollback, and uninstall](./docs/install.md)
 - [Claude Code and Codex parity](./docs/claude-vs-codex.md)
+- [Antigravity installation, skill invocation, and hook coverage](./docs/antigravity.md)
 - [Models, effort, advisor, and quota policy](./docs/agent-models.md)
 - [Settings and merge behavior](./docs/settings-reference.md)
 - [Skill authoring](./docs/skill-authoring.md)

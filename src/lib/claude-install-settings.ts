@@ -8,7 +8,6 @@ import { Settings } from "../schemas/settings.ts";
 import { type EngineDescriptor, ensureEngineInstalled } from "./code-intel-engine.ts";
 import { debug, info, progressArrow, progressOk, warn, withProgress } from "./colors.ts";
 import { composeSettings } from "./compose-settings.ts";
-import { gitCowUsable } from "./git-cow.ts";
 import { writeFingerprint as writeHooksFingerprint } from "./hooks-fingerprint.ts";
 import { atomicWriteJson, readJsonOrNull } from "./json-io.ts";
 import { applyLightProfile, type Profile, stripManagedSettings } from "./light-profile.ts";
@@ -22,16 +21,19 @@ import {
 import { ensureSystemPackage, getInstallHint } from "./packages.ts";
 import { appliedByMerge, appliedOverrides, readPersonalOverrides } from "./personal-overrides.ts";
 import { ensurePinnedTool, TLDR_CODE_TOOL } from "./pinned-tools.ts";
-import { CLAUDE_DIR, hasCommand } from "./platform.ts";
+import { CLAUDE_DIR, hasCommand, isWindows } from "./platform.ts";
+import {
+  collectText,
+  KILL_DRAIN_GRACE_MS,
+  killProcessTree,
+  settlesWithin,
+} from "./process-tree.ts";
 import { isInteractive, promptSecret } from "./prompts.ts";
 import { type SettingsBaseline, writeSettingsBaseline } from "./settings-baseline.ts";
 import { mergeSettings, printMergeAccounting } from "./settings-merge.ts";
 
 const WORKTREE_EVENTS = ["WorktreeCreate", "WorktreeRemove"] as const;
 
-/** The composed settings, minus the worktree-cow.ts hooks when git-cow is not
- *  usable. A hook a previous install wired survives as a user extra, and still
- *  works: create falls back to `git worktree add`. */
 export function withWorktreeHooks<T extends { hooks?: Record<string, unknown> }>(
   settings: T,
   wire: boolean,
@@ -59,15 +61,20 @@ export async function installSettings(
   // The PREVIOUS install's settings baseline, read by the caller BEFORE
   // runFullInstall — removeClaudeFilesWithHashes deletes the managed
   // footprint (baseline included) ahead of this function, so a read here
-  // would always come back null. Null/undefined on a first install, a light
-  // prior profile, or a pre-v13.1.0 install with no baseline.
+  // would always come back null. Settings-only migrations can store the prior
+  // team contribution in the sentinel when the installed profile owns no baseline.
   priorSettingsBaseline?: SettingsBaseline | null,
   // The overrides setup confirmed; read here only when the caller passes none.
   confirmedOverrides?: PersonalOverrides,
   // The team settings those overrides were checked against. Composing again
   // could merge a rule the source started shipping after the check.
   checkedTeamSettings?: Record<string, unknown>,
-): Promise<{ overridden: string[]; mcpWritten: McpServers | null }> {
+  baseline: "file" | "sentinel" = "file",
+): Promise<{
+  overridden: string[];
+  mcpWritten: McpServers | null;
+  settingsProvenance?: SettingsBaseline;
+}> {
   const userSettingsPath = join(CLAUDE_DIR, "settings.json");
   // Compose team settings from config/ fragments (always the full baseline).
   // composeSettings schema-validates the composed object and throws on a bad
@@ -149,7 +156,9 @@ export async function installSettings(
   // when their script is already installed.
   const settingsForMerge = withWorktreeHooks(
     composedForMerge,
-    gitCowUsable() && existsSync(join(CLAUDE_DIR, "src", "hooks", "worktree-cow.ts")),
+    !isWindows() &&
+      existsSync(join(CLAUDE_DIR, "src", "hooks", "worktree-cow.ts")) &&
+      existsSync(join(CLAUDE_DIR, "src", "lib", "cow-worktree.ts")),
   );
   // The previous team's contribution lets the merge decide three-way: prune
   // env keys cc-settings retired, and move values still equal to what that
@@ -194,16 +203,22 @@ export async function installSettings(
   }
   // Keep the merged restoration snapshot separate from the team's contribution
   // used by the next merge. A failed ownership write must fail the install.
-  await writeSettingsBaseline(
-    CLAUDE_DIR,
-    version,
-    mergedReadBack as Record<string, unknown>,
-    settingsForMerge,
-    applied,
-  );
+  if (baseline === "file") {
+    await writeSettingsBaseline(
+      CLAUDE_DIR,
+      version,
+      mergedReadBack as Record<string, unknown>,
+      settingsForMerge,
+      applied,
+    );
+  }
   // teamMcp is post-engine-rewrite, so the tldr entry recorded here is the
   // resolved engine's — same value the old tldr-only branch reconstructed.
-  return { overridden: mcpOverridden, mcpWritten: teamMcp };
+  return {
+    overridden: mcpOverridden,
+    mcpWritten: teamMcp,
+    ...(baseline === "sentinel" ? { settingsProvenance: { team_settings: settingsForMerge } } : {}),
+  };
 }
 
 /**
@@ -495,12 +510,56 @@ export async function persistTypesafeKeyToSettingsEnv(
   }
 }
 
-type ClaudeCommandResult = {
-  exitCode: number | null;
+interface CommandOutput {
   stdout: string;
   stderr: string;
-  timedOut: boolean;
-};
+}
+
+type PluginChild = Bun.Subprocess<"ignore" | Blob, "pipe", "pipe">;
+const isolatePluginCommands = process.platform !== "win32";
+type ActivePluginCommand =
+  | { kind: "running"; child: PluginChild }
+  | { kind: "draining"; child: PluginChild; cause: "exit" | "deadline" };
+type ClaudeCommandResult =
+  | ({ kind: "exited"; exitCode: number } & CommandOutput)
+  | ({ kind: "timed-out" } & CommandOutput);
+type PluginCommand = ActivePluginCommand | ClaudeCommandResult;
+type ProcessEvent =
+  | { type: "exit" }
+  | { type: "deadline" }
+  | { type: "finished"; exitCode: number; output: CommandOutput }
+  | { type: "drain-ended"; output: CommandOutput };
+
+function transitionPluginCommand(state: PluginCommand, event: ProcessEvent): PluginCommand {
+  if (state.kind === "exited" || state.kind === "timed-out") return state;
+  if (state.kind === "draining" && state.cause === "deadline") {
+    return event.type === "drain-ended" ? { kind: "timed-out", ...event.output } : state;
+  }
+  switch (event.type) {
+    case "exit":
+      return { kind: "draining", child: state.child, cause: "exit" };
+    case "deadline":
+      if (isolatePluginCommands) {
+        // A helper can keep the group and pipes alive after the launcher exits.
+        try {
+          process.kill(-state.child.pid, "SIGKILL");
+        } catch (err) {
+          if ((err as NodeJS.ErrnoException).code !== "ESRCH") throw err;
+        }
+      } else if (
+        state.kind === "running" &&
+        state.child.exitCode === null &&
+        state.child.signalCode === null
+      ) {
+        killProcessTree(state.child);
+      }
+      return { kind: "draining", child: state.child, cause: "deadline" };
+    case "finished":
+      return { kind: "exited", exitCode: event.exitCode, ...event.output };
+    case "drain-ended":
+      return state;
+  }
+}
 
 // --- No-op skip detection --------------------------------------------------
 //
@@ -602,7 +661,7 @@ export function decidePluginCommands(
 }
 
 function parsePluginListJson(result: ClaudeCommandResult): ParsedPluginEntry[] | null {
-  if (result.timedOut || result.exitCode !== 0) return null;
+  if (result.kind === "timed-out" || result.exitCode !== 0) return null;
   try {
     const data = JSON.parse(result.stdout);
     if (!Array.isArray(data)) return null;
@@ -625,7 +684,7 @@ function parsePluginListJson(result: ClaudeCommandResult): ParsedPluginEntry[] |
 }
 
 function parseMarketplaceListJson(result: ClaudeCommandResult): ParsedMarketplaceEntry[] | null {
-  if (result.timedOut || result.exitCode !== 0) return null;
+  if (result.kind === "timed-out" || result.exitCode !== 0) return null;
   try {
     const data = JSON.parse(result.stdout);
     if (!Array.isArray(data)) return null;
@@ -741,24 +800,34 @@ async function runClaudeCommand(
 ): Promise<ClaudeCommandResult> {
   const child = Bun.spawn(["claude", ...args], {
     ...(env ? { env } : {}),
+    detached: isolatePluginCommands,
     stdin: stdin === undefined ? "ignore" : new Blob([stdin]),
     stdout: "pipe",
     stderr: "pipe",
   });
-  let timedOut = false;
-  const timer = setTimeout(() => {
-    timedOut = true;
-    child.kill();
-  }, PLUGIN_INSTALL_TIMEOUT_MS);
+  let state: PluginCommand = { kind: "running", child };
+  const stdout = collectText(child.stdout);
+  const stderr = collectText(child.stderr);
+  const output = () => ({ stdout: stdout.text(), stderr: stderr.text() });
+  const exited = child.exited.then((exitCode) => {
+    state = transitionPluginCommand(state, { type: "exit" });
+    return exitCode;
+  });
+  const finished = Promise.all([exited, stdout.done, stderr.done]);
   try {
-    const [exitCode, stdout, stderr] = await Promise.all([
-      child.exited,
-      new Response(child.stdout).text(),
-      new Response(child.stderr).text(),
-    ]);
-    return { exitCode, stdout, stderr, timedOut };
+    if (await settlesWithin(finished, PLUGIN_INSTALL_TIMEOUT_MS)) {
+      const [exitCode] = await finished;
+      state = transitionPluginCommand(state, { type: "finished", exitCode, output: output() });
+    } else {
+      state = transitionPluginCommand(state, { type: "deadline" });
+      await settlesWithin(finished, KILL_DRAIN_GRACE_MS);
+      state = transitionPluginCommand(state, { type: "drain-ended", output: output() });
+    }
+    if (state.kind === "exited" || state.kind === "timed-out") return state;
+    throw new Error("Plugin command settled without a result");
   } finally {
-    clearTimeout(timer);
+    stdout.cancel();
+    stderr.cancel();
   }
 }
 
@@ -766,7 +835,7 @@ async function runClaudeCommand(
 // with an "already exists"/"already installed" message — that's success, not
 // a failure to warn about.
 function claudeCommandSucceeded(result: ClaudeCommandResult): boolean {
-  if (result.timedOut) return false;
+  if (result.kind === "timed-out") return false;
   if (result.exitCode === 0) return true;
   const combined = `${result.stdout}\n${result.stderr}`.toLowerCase();
   return combined.includes("already exists") || combined.includes("already installed");
@@ -798,7 +867,7 @@ async function storePluginKey(key: string): Promise<void> {
     `apiKey=${key}`,
   ]);
   if (!claudeCommandSucceeded(legacy)) {
-    const detail = (legacy.timedOut ? "timed out" : legacy.stderr || legacy.stdout)
+    const detail = (legacy.kind === "timed-out" ? "timed out" : legacy.stderr || legacy.stdout)
       .trim()
       .slice(0, 300);
     warn(`Storing the TypeSafe key in the plugin failed: ${redactKey(detail, key)}`);
@@ -880,7 +949,7 @@ export async function installPlugins(
         runClaudeCommand(args),
       );
       if (!claudeCommandSucceeded(result)) {
-        const detail = (result.timedOut ? "timed out" : result.stderr || result.stdout)
+        const detail = (result.kind === "timed-out" ? "timed out" : result.stderr || result.stdout)
           .trim()
           .slice(0, 300);
         warn(`${shown(args)} failed: ${redactKey(detail, resolved?.key)}`);

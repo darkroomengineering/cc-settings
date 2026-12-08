@@ -1,8 +1,8 @@
 # cc-settings
 
-cc-settings gives Claude Code and Codex the Darkroom engineering team's standards, task workflows,
-safety checks, and proof gates. One installer makes a new machine behave like the rest of the team
-without replacing personal configuration that cc-settings does not own.
+cc-settings gives Claude Code, Codex, and Google Antigravity the Darkroom engineering team's
+standards, task workflows, safety checks, and proof gates. One installer applies the team setup
+while preserving personal configuration.
 
 The practical effect is simple: "fix this bug" gets a cause-first debugging workflow, "review my
 changes" stays read-only, and "ship it" must prove the real build and tests before anything is
@@ -16,9 +16,10 @@ section is reference you can come back to.
 
 ### 1. Install the product you plan to use
 
-Install and authenticate [Claude Code](https://docs.anthropic.com/en/docs/claude-code/getting-started),
-[Codex CLI](https://developers.openai.com/codex/cli/), or both. cc-settings configures those
-products; it does not install a subscription or account.
+Install and authenticate the products you use. cc-settings configures
+[Claude Code](https://docs.anthropic.com/en/docs/claude-code/getting-started),
+[Codex CLI](https://developers.openai.com/codex/cli/), and
+[Google Antigravity](./docs/antigravity.md).
 
 ### 2. Install cc-settings
 
@@ -56,8 +57,9 @@ To pass flags remotely on Windows, invoke the downloaded script as a script bloc
 powershell -ExecutionPolicy Bypass -c "& ([scriptblock]::Create((irm https://raw.githubusercontent.com/darkroomengineering/cc-settings/main/setup.ps1))) --light"
 ```
 
-The default target installs both products when `codex` is on `PATH`, and Claude Code only
-otherwise. `--light` installs a minimal beginner tier; re-run without it to get the full setup.
+The default target starts with Claude Code and detects `codex` and `agy` on `PATH`.
+Use `--target=antigravity` for Antigravity alone, `--target=both` for Claude Code and Codex,
+or `--target=all` for all three. `--light` selects the minimal Claude Code and Codex profiles.
 Clone the repository only when you want a source checkout you own:
 
 ```bash
@@ -99,7 +101,8 @@ follow-up, and recovery.
 
 You do not need to memorize commands. Describe the outcome in plain language and cc-settings picks
 the matching workflow (a "skill"). Type the skill name only when you want to force a specific one:
-`/name` in Claude Code, `$name` in Codex.
+`/name` in Claude Code and Antigravity, or `$name` in Codex. Antigravity can display installed
+plugin skills with the `darkroom:` prefix.
 
 Most days are some path through these steps:
 
@@ -255,7 +258,7 @@ on every machine. The same request behaves differently once it is installed:
 - **11 role agents.** Planner, explorer, implementer, tester, reviewer, security reviewer,
   deslopper, orchestrator, browser, Linear, and a cross-model verifier. Each role handles a
   distinct part of larger tasks and runs on the model tier its job needs.
-- **28 hooks on 18 lifecycle events.** Small programs that run around tool calls, compaction, and
+- **30 hooks on 18 lifecycle events.** Small programs that run around tool calls, compaction, and
   session start or end. They block destructive commands and git hook skips, remind about docs
   before an install, nudge when unreviewed agent output piles up, and inject
   context the model would otherwise never see. Claude gets the full set; Codex gets the compatible
@@ -295,6 +298,7 @@ host can and cannot do.
 | Prove the setup with a harmless first task | [Your first session](./docs/first-session.md) |
 | Install safely and understand every side effect | [Installation](./docs/install.md) |
 | Compare Claude Code and Codex behavior | [Host parity](./docs/claude-vs-codex.md) |
+| Install and use Google Antigravity | [Antigravity support](./docs/antigravity.md) |
 | Diagnose an installed setup | [Troubleshooting](./docs/troubleshooting.md) |
 | Understand the whole system | [System overview](./docs/system-overview.md) |
 | Understand why advice becomes an enforced gate | [The flow](./docs/the-flow.md) |

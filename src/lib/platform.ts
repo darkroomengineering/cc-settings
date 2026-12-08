@@ -101,6 +101,13 @@ export function getTimestamp(d: Date = new Date()): string {
   return `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
 }
 
+let installBackupSequence = 0;
+
+export function createInstallBackupId(): string {
+  const now = new Date();
+  return `${getTimestamp(now)}-${String(now.getMilliseconds()).padStart(3, "0")}-${process.pid}-${installBackupSequence++}`;
+}
+
 // YYYY-MM-DD — used for daily log filenames and date grouping. Stable across locales.
 export function ymd(d: Date = new Date()): string {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
