@@ -42,7 +42,7 @@ describe("auto-update status", () => {
           mkdir(bin),
           mkdir(join(home, "Library", "LaunchAgents"), { recursive: true }),
         ]);
-        await writeSentinel(claudeDir, { auto_update: true });
+        await writeSentinel(claudeDir, { auto_update: true, ownership: { kind: "legacy" } });
         await writeFile(plist, "fixture plist");
         await writeFile(
           launchctl,
@@ -593,7 +593,11 @@ describe("snapshotAutoUpdateState — canonical plist ownership", () => {
         async ({ home, repo }) => {
           const claudeDir = join(home, ".claude");
           await mkdir(claudeDir);
-          await writeSentinel(claudeDir, { auto_update: true, repo_path: repo });
+          await writeSentinel(claudeDir, {
+            auto_update: true,
+            repo_path: repo,
+            ownership: { kind: "legacy" },
+          });
           await rm(repo, { recursive: true, force: true });
         },
         async (home) => {

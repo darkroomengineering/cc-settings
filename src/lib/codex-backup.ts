@@ -61,6 +61,27 @@ import { RUNTIME_SOURCE_FILES, runtimePathsForVersion } from "./codex-runtime-ma
 import { isPlainObject } from "./merge-keyed.ts";
 import { getTimestamp } from "./platform.ts";
 
+type ExactBackupPayload = Omit<BackupManifest, "createdAt" | "restoreScope">;
+
+export type BackupCapture =
+  | { kind: "managed-absent"; createdAt: string; payload?: never }
+  | { kind: "exact"; createdAt: string; payload: ExactBackupPayload };
+
+function backupManifestForCapture(capture: BackupCapture): BackupManifest {
+  const payload = capture.kind === "exact" ? capture.payload : null;
+  return {
+    createdAt: capture.createdAt,
+    restoreScope: capture.kind,
+    present: payload?.present ?? [],
+    previousManagedAgents: payload?.previousManagedAgents ?? [],
+    nextManagedAgents: payload?.nextManagedAgents ?? [],
+    pluginState: payload?.pluginState ?? null,
+    restoredProfile: payload?.restoredProfile ?? null,
+    runtimeManifestVersion: payload?.runtimeManifestVersion ?? null,
+    payloadHashes: payload?.payloadHashes ?? {},
+  };
+}
+
 export async function createCodexBackup(
   paths: CodexInstallPaths,
   nextManagedAgents: string[],
@@ -114,6 +135,9 @@ export async function createCodexBackup(
   await mkdir(backup, { recursive: true });
 
   try {
+    if (emptySnapshot && nextManagedAgents.length > 0) {
+      throw new Error(`Invalid managed-absent Codex backup scope: ${backup}`);
+    }
     const previousManagedAgents = previous?.managed_agents ?? [];
     const candidates = emptySnapshot
       ? []
@@ -151,28 +175,35 @@ export async function createCodexBackup(
         present.push(rel);
       }
     }
-    const manifest: BackupManifest = {
-      createdAt: now.toISOString(),
-      restoreScope: emptySnapshot ? "managed-absent" : "exact",
-      present,
-      previousManagedAgents,
-      nextManagedAgents,
-      pluginState,
-      restoredProfile: previous?.profile ?? null,
-      runtimeManifestVersion: previous?.runtime_manifest_version ?? null,
-      payloadHashes: Object.fromEntries(
-        await Promise.all(
-          present
-            .filter(
-              (relativePath) => relativePath !== backupRelativePath(paths.managedSource, paths),
-            )
-            .map(async (relativePath) => [
-              relativePath,
-              await regularFileHash(join(backup, "files", relativePath)),
-            ]),
-        ),
-      ) as Record<string, string>,
-    };
+    const createdAt = now.toISOString();
+    const capture: BackupCapture = emptySnapshot
+      ? { kind: "managed-absent", createdAt }
+      : {
+          kind: "exact",
+          createdAt,
+          payload: {
+            present,
+            previousManagedAgents,
+            nextManagedAgents,
+            pluginState,
+            restoredProfile: previous?.profile ?? null,
+            runtimeManifestVersion: previous?.runtime_manifest_version ?? null,
+            payloadHashes: Object.fromEntries(
+              await Promise.all(
+                present
+                  .filter(
+                    (relativePath) =>
+                      relativePath !== backupRelativePath(paths.managedSource, paths),
+                  )
+                  .map(async (relativePath) => [
+                    relativePath,
+                    await regularFileHash(join(backup, "files", relativePath)),
+                  ]),
+              ),
+            ) as Record<string, string>,
+          },
+        };
+    const manifest = backupManifestForCapture(capture);
     await writeFile(join(backup, "manifest.json"), `${JSON.stringify(manifest, null, 2)}\n`);
     await readBackupManifest(backup, paths);
   } catch (cause) {

@@ -116,9 +116,9 @@ export const DestructiveSentinelSchema = SentinelSchema.extend({
  * - managed-absent: cc-settings recorded that it manages no Claude files.
  */
 export type Ownership =
-  | { kind: "legacy" }
+  | { kind: "legacy"; files?: never; manifestVersion?: never }
   | { kind: "owned"; files: Record<string, string>; manifestVersion: number | undefined }
-  | { kind: "managed-absent" };
+  | { kind: "managed-absent"; files?: never; manifestVersion?: never };
 
 export type ParsedSentinel = Sentinel & { ownership: Ownership };
 
@@ -192,17 +192,39 @@ export async function readDestructiveSentinel(claudeDir: string): Promise<Parsed
   return withOwnership(result.data);
 }
 
-/**
- * Write `~/.claude/.cc-settings-version` through the shared {@link Sentinel}
- * shape — the single sentinel writer, called from src/setup.ts's
- * writeVersionSentinel(). Keeps the on-disk field set in one typed place
- * instead of an anonymous object literal.
- */
+type SentinelWrite = Sentinel & {
+  ownership: Ownership;
+  managed_files?: never;
+  managed_files_manifest_version?: never;
+  managed_files_state?: never;
+};
+
+function encodeOwnership(
+  ownership: Ownership,
+): Pick<Sentinel, "managed_files" | "managed_files_manifest_version" | "managed_files_state"> {
+  switch (ownership.kind) {
+    case "legacy":
+      return {};
+    case "owned":
+      return {
+        managed_files: ownership.files,
+        managed_files_manifest_version: ownership.manifestVersion,
+      };
+    case "managed-absent":
+      return { managed_files_state: "managed-absent" };
+  }
+}
+
 export async function writeSentinel(
   claudeDir: string,
-  data: Sentinel & { ownership?: never },
+  { ownership, auto_update, ...metadata }: SentinelWrite,
+  mode?: number,
 ): Promise<void> {
-  await atomicWriteJson(join(claudeDir, ".cc-settings-version"), data);
+  await atomicWriteJson(
+    join(claudeDir, ".cc-settings-version"),
+    { ...metadata, ...encodeOwnership(ownership), auto_update },
+    mode,
+  );
 }
 
 export interface SentinelInfo {

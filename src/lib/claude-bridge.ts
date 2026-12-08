@@ -32,17 +32,11 @@ export const CLAUDE_BRIDGE_ALLOWED_TOOLS = [
   "Bash(git log:*)",
 ] as const;
 
-export type ClaudeBridgeState =
-  | "available"
-  | "not-installed"
-  | "inside-claude"
-  | "network-disabled"
-  | "unknown";
+type ClaudePreflightFailure = "not-installed" | "inside-claude" | "network-disabled";
 
-export interface ClaudeBridgeVerdict {
-  state: ClaudeBridgeState;
-  detail?: string;
-}
+export type ClaudeBridgeVerdict =
+  | { state: "available"; detail?: never }
+  | { state: ClaudePreflightFailure; detail: string };
 
 /** Preflight without spending a model call. The two refusals are structural:
  *  running from inside a Claude session would make Claude -> Codex -> Claude a
@@ -121,14 +115,16 @@ export interface ClaudeRunOptions {
 }
 
 export type ClaudeRunResult =
-  | { ok: true; output: string }
+  | { kind: "succeeded"; output: string; detail?: never; partial?: never }
   | {
-      ok: false;
-      state: ClaudeBridgeState;
+      kind: "refused";
+      state: ClaudePreflightFailure;
       detail: string;
-      /** Set on a timeout: the stdout read before the kill. */
-      output?: string;
-    };
+      output?: never;
+      partial?: never;
+    }
+  | { kind: "failed"; detail: string; output?: never; partial?: never }
+  | { kind: "timed-out"; detail: string; partial: string; output?: never };
 
 const DEFAULT_TIMEOUT_MS = 10 * 60 * 1000;
 const MAX_TIMEOUT_MS = 30 * 60 * 1000;
@@ -141,7 +137,7 @@ const MAX_TIMEOUT_MS = 30 * 60 * 1000;
 export async function runClaudePrint(opts: ClaudeRunOptions): Promise<ClaudeRunResult> {
   const verdict = preflightClaudeBridge();
   if (verdict.state !== "available") {
-    return { ok: false, state: verdict.state, detail: verdict.detail ?? verdict.state };
+    return { kind: "refused", ...verdict };
   }
   const requested = opts.timeoutMs && opts.timeoutMs > 0 ? opts.timeoutMs : DEFAULT_TIMEOUT_MS;
   const timeout = Math.min(requested, MAX_TIMEOUT_MS);
@@ -169,10 +165,9 @@ export async function runClaudePrint(opts: ClaudeRunOptions): Promise<ClaudeRunR
       if (timedOut) {
         // Returns without awaiting the exit, which can still be pending after the kill.
         return {
-          ok: false,
-          state: "unknown",
+          kind: "timed-out",
           detail: `claude timed out after ${Math.round(timeout / 60_000)}m; narrow the review scope or ask a smaller question.`,
-          output: stdoutPipe.text().trimEnd(),
+          partial: stdoutPipe.text().trimEnd(),
         };
       }
     }
@@ -180,16 +175,14 @@ export async function runClaudePrint(opts: ClaudeRunOptions): Promise<ClaudeRunR
     const exit = await proc.exited;
     if (exit !== 0) {
       return {
-        ok: false,
-        state: "unknown",
+        kind: "failed",
         detail: `claude exited ${exit}${stderr ? `: ${stderr}` : ""}`,
       };
     }
-    return { ok: true, output: stdoutPipe.text().trimEnd() };
+    return { kind: "succeeded", output: stdoutPipe.text().trimEnd() };
   } catch (error) {
     return {
-      ok: false,
-      state: "unknown",
+      kind: "failed",
       detail: error instanceof Error ? error.message : String(error),
     };
   }

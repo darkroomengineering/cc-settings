@@ -123,16 +123,21 @@ export interface CodexRunOptions {
   outputLastMessagePath?: string;
 }
 
-export interface CodexRunResult {
-  ok: boolean;
-  /** Codex's final message (plain stdout). Empty when the preflight gate blocked. */
-  output: string;
-  state: CodexState;
-  /** On block/failure: human-readable guidance. On success: undefined. */
-  detail?: string;
-  /** True when the run was killed at its timeout. */
-  timedOut?: boolean;
+type CodexFailureState = Exclude<CodexState, "available">;
+
+interface CodexRunRefusal {
+  kind: "refused";
+  state: CodexFailureState;
+  detail: string;
+  output?: never;
+  partial?: never;
 }
+
+export type CodexRunResult =
+  | { kind: "succeeded"; output: string; detail?: never; partial?: never; timedOut?: never }
+  | CodexRunRefusal
+  | { kind: "failed"; output: string; state: CodexFailureState; detail: string; partial?: never }
+  | { kind: "timed-out"; detail: string; partial: string; output?: never };
 
 // ── L0 + L1: cheap, no model call ──────────────────────────────────────────────
 
@@ -312,8 +317,8 @@ export function classifyCodexError(
 
 // ── Preflight gate + exec ──────────────────────────────────────────────────────
 
-function blocked(state: CodexState, message: string): CodexRunResult {
-  return { ok: false, output: "", state, detail: message };
+function blocked(state: CodexFailureState, detail: string): CodexRunRefusal {
+  return { kind: "refused", state, detail };
 }
 
 /** Is it worth attempting a Codex call right now? Returns a blocking result with
@@ -323,7 +328,7 @@ function blocked(state: CodexState, message: string): CodexRunResult {
  *  When `force` is true, sticky rate-limited and no-access verdicts are bypassed
  *  so the real call can re-probe. not-installed and unauthenticated are never
  *  bypassed — a call cannot succeed in those states regardless. */
-export async function codexPreflight(force = false): Promise<CodexRunResult | null> {
+export async function codexPreflight(force = false): Promise<CodexRunRefusal | null> {
   const v = await refreshCodexVerdict();
   switch (v.state) {
     case "available":
@@ -446,7 +451,7 @@ export async function runCodexExec(opts: CodexRunOptions): Promise<CodexRunResul
     // Any other launch failure is a one-off: don't sticky-disable the bridge.
     await commitReconciled({ state: "available", checkedAt: now2 });
     return {
-      ok: false,
+      kind: "failed",
       output: "",
       state: "unknown",
       detail: `Codex failed to launch: ${firstLine(msg)}`,
@@ -457,7 +462,7 @@ export async function runCodexExec(opts: CodexRunOptions): Promise<CodexRunResul
 
   if (exit === 0) {
     await writeCodexVerdict({ state: "available", checkedAt: now });
-    return { ok: true, output: sanitizeOutput(stdout.trim()), state: "available" };
+    return { kind: "succeeded", output: sanitizeOutput(stdout.trim()) };
   }
 
   // Detect timeout: the process was still running at the effective limit and its
@@ -469,11 +474,9 @@ export async function runCodexExec(opts: CodexRunOptions): Promise<CodexRunResul
     await commitReconciled({ state: "available", checkedAt: now });
     const minutes = Math.round(timeout / 60_000);
     return {
-      ok: false,
-      output: sanitizeOutput(stdout.trim()),
-      state: "unknown",
+      kind: "timed-out",
+      partial: sanitizeOutput(stdout.trim()),
       detail: `Codex timed out after ${minutes}m — split the task into smaller pieces or raise the timeout.`,
-      timedOut: true,
     };
   }
 
@@ -496,7 +499,7 @@ export async function runCodexExec(opts: CodexRunOptions): Promise<CodexRunResul
       detail: cls.detail,
     });
   }
-  return { ok: false, output: sanitizeOutput(stdout.trim()), state: cls.state, detail: cls.detail };
+  return { kind: "failed", output: sanitizeOutput(stdout.trim()), ...cls };
 }
 
 // ── Review scope (the /codex review subcommand) ─────────────────────────────
@@ -868,10 +871,10 @@ export function stallDetail(
   expectedMinutes: number | undefined,
   lastMessage: string,
 ): string | null {
-  if (expectedMinutes === undefined || result.ok || !result.timedOut) return null;
+  if (expectedMinutes === undefined || result.kind !== "timed-out") return null;
   const stallMinutes = expectedMinutes * STALL_FACTOR;
   if (stallTimeoutMs(expectedMinutes) !== stallMinutes * 60_000) return null;
-  if (result.output.trim() || lastMessage.trim()) return null;
+  if (result.partial.trim() || lastMessage.trim()) return null;
   return `Codex stalled: no output after ${stallMinutes}m (${STALL_FACTOR}x the expected ${expectedMinutes}m). Check the tree before rerunning.`;
 }
 

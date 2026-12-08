@@ -18,7 +18,6 @@ import { warn } from "./colors.ts";
 import { FINGERPRINT_FILENAME, SRC_MANIFEST_FILENAME } from "./hooks-fingerprint.ts";
 import { ClaudePrewriteOwnershipChangedError } from "./install-cmds.ts";
 import { CLAUDE_RUNTIME_MARKER } from "./install-fs.ts";
-import { atomicWriteJson } from "./json-io.ts";
 import type { Profile } from "./light-profile.ts";
 import { CLAUDE_JSON_PATH, type McpServers } from "./mcp.ts";
 import { CLAUDE_DIR, sha256 } from "./platform.ts";
@@ -28,7 +27,6 @@ import {
   type Ownership,
   type ParsedSentinel,
   readDestructiveSentinel,
-  type Sentinel,
   writeSentinel,
 } from "./version-delta.ts";
 
@@ -72,10 +70,7 @@ interface PreparedClaudeInstallOwnership {
   snapshot: ClaudeLifecycleOwnershipSnapshot;
 }
 
-interface ClaudeLifecycleFileState {
-  present: boolean;
-  hash: string | null;
-}
+type ClaudeLifecycleFileState = { present: false; hash: null } | { present: true; hash: string };
 
 export interface ClaudeLifecycleOwnershipSnapshot {
   managedFiles: Record<string, string>;
@@ -85,12 +80,9 @@ export interface ClaudeLifecycleOwnershipSnapshot {
   nodeModulesTarget: string | null;
 }
 
-interface ClaudeSharedFileState {
-  present: boolean;
-  hash: string | null;
-  bytes?: Uint8Array;
-  mode?: number;
-}
+type ClaudeSharedFileState =
+  | { present: false; hash: null; bytes?: never; mode?: never }
+  | { present: true; hash: string; bytes: Uint8Array; mode: number };
 
 export interface ClaudeSharedExplicitSnapshot {
   settings: ClaudeSharedFileState;
@@ -137,7 +129,6 @@ function claudeSharedFileStateMatches(
 
 function isSafeClaudeSharedDrift(state: ClaudeSharedFileState): boolean {
   if (!state.present) return true;
-  if (!state.bytes) return false;
   try {
     const parsed: unknown = JSON.parse(Buffer.from(state.bytes).toString("utf8"));
     return parsed !== null && typeof parsed === "object" && !Array.isArray(parsed);
@@ -183,7 +174,7 @@ export async function restoreClaudeSharedExplicitDrift(
   ] as const) {
     if (!state) continue;
     await rm(path, { recursive: true, force: true });
-    if (!state.present || state.bytes === undefined || state.mode === undefined) continue;
+    if (!state.present) continue;
     await mkdir(dirname(path), { recursive: true });
     await writeFile(path, state.bytes);
     await chmod(path, state.mode);
@@ -950,7 +941,14 @@ export async function writeVersionSentinel(
 ): Promise<void> {
   const footprint = install.kind === "owned" ? install.footprint : null;
   const installed = install.kind === "legacy" ? install.prior : footprint;
-  const payload: Sentinel = {
+  const ownership: Ownership = footprint
+    ? {
+        kind: "owned",
+        files: footprint.files,
+        manifestVersion: footprint.manifestVersion ?? undefined,
+      }
+    : { kind: install.kind === "absent" ? "managed-absent" : "legacy" };
+  const payload = {
     ...(installed?.version != null ? { version: installed.version } : {}),
     installed_at: new Date().toISOString(),
     // Where this install came from — lets the SessionStart drift check locate
@@ -984,20 +982,12 @@ export async function writeVersionSentinel(
     ...(settingsProfile === "full" && mcpWritten ? { mcp_written: mcpWritten } : {}),
     // A settings-only migration can apply full settings over light-owned files.
     ...(settingsProvenance ? { settings_provenance: settingsProvenance } : {}),
-    ...(footprint ? { managed_files: footprint.files } : {}),
-    ...(footprint?.manifestVersion != null
-      ? { managed_files_manifest_version: footprint.manifestVersion }
-      : {}),
-    ...(install.kind === "absent" ? { managed_files_state: "managed-absent" } : {}),
+    ownership,
     // Auto-update enrollment — omitted entirely when undecided (non-macOS, or
     // a non-interactive run with no prior decision) so "absent" never reads
     // as "declined". See decideAutoUpdate() in src/lib/schedule.ts.
     ...(autoUpdate !== undefined ? { auto_update: autoUpdate } : {}),
   };
-  if (settingsProvenance) {
-    // As with the baseline file, settings env values may contain secrets.
-    await atomicWriteJson(join(CLAUDE_DIR, ".cc-settings-version"), payload, 0o600);
-  } else {
-    await writeSentinel(CLAUDE_DIR, payload);
-  }
+  // As with the baseline file, settings env values may contain secrets.
+  await writeSentinel(CLAUDE_DIR, payload, settingsProvenance ? 0o600 : undefined);
 }

@@ -180,7 +180,7 @@ switch (subcommand) {
       console.error(stalled);
       process.exit(1);
     }
-    if (result.ok) {
+    if (result.kind === "succeeded") {
       console.log(result.output);
       console.log(`\n${await workerResultSummary(lastMessage)}`);
       // Surface the changed-file summary so callers always see what exec wrote.
@@ -199,7 +199,7 @@ switch (subcommand) {
       }
       process.exit(0);
     } else {
-      console.error(result.detail ?? `Codex exec failed (state: ${result.state})`);
+      console.error(result.detail);
       process.exit(1);
     }
     break;
@@ -224,11 +224,11 @@ switch (subcommand) {
       force: parsed.force,
       model: model.model,
     });
-    if (result.ok) {
+    if (result.kind === "succeeded") {
       console.log(result.output);
       process.exit(0);
     } else {
-      console.error(result.detail ?? `Codex review failed (state: ${result.state})`);
+      console.error(result.detail);
       process.exit(1);
     }
     break;
@@ -263,11 +263,11 @@ switch (subcommand) {
       force: flags.force,
       model: model.model,
     });
-    if (result.ok) {
+    if (result.kind === "succeeded") {
       console.log(result.output);
       process.exit(0);
     } else {
-      console.error(result.detail ?? `Codex ask failed (state: ${result.state})`);
+      console.error(result.detail);
       process.exit(1);
     }
     break;
