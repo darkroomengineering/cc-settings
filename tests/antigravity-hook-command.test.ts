@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { spawnSync } from "node:child_process";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -50,15 +51,15 @@ test.skipIf(process.platform !== "win32")(
       const script = join(dir, "hook.ts");
       await writeFile(script, 'console.log("hook-ok");');
       const command = windowsShellCommand([process.execPath, script], { USERPROFILE: home });
-      const child = Bun.spawn(["cmd.exe", "/d", "/s", "/c", command], {
+      const child = spawnSync("cmd.exe", ["/d", "/s", "/c", command], {
         env: { ...process.env, USERPROFILE: home },
         cwd: base,
-        stdout: "pipe",
-        stderr: "pipe",
+        encoding: "utf8",
+        windowsVerbatimArguments: true,
       });
-      const [code, out] = await Promise.all([child.exited, new Response(child.stdout).text()]);
-      expect(out.trim()).toBe("hook-ok");
-      expect(code).toBe(0);
+      expect(child.stderr).toBe("");
+      expect(child.stdout.trim()).toBe("hook-ok");
+      expect(child.status).toBe(0);
     } finally {
       await rm(base, { recursive: true, force: true });
     }
