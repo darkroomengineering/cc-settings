@@ -66,6 +66,16 @@ A bare `launchApp` leaves permissions as they are, so a system prompt can cover 
 
 Connect the unlocked iPhone over USB, accept **Trust This Computer**, and enable **Developer Mode** in **Settings > Privacy & Security**. In Xcode, select a development team for the app under **Signing & Capabilities**. On the Mac, run `sudo DevToolsSecurity -enable` once; without it `agent-device` can launch and screenshot the app but cannot read the tree or tap. For UI automation setup, see [`agent-device help physical-device`](https://github.com/callstack/agent-device/blob/main/website/docs/docs/installation.md#ios-physical-device-prerequisites).
 
+agent-device installs its own test runner on the phone, and that runner signs with agent-device's upstream team by default. On your Mac the build fails with `No Account for Team` and `No profiles for 'com.callstack.agentdevice.runner'`. Sign it with your team instead: read the team ID from your app build (`codesign -dv <App>.app 2>&1 | grep TeamIdentifier`), then export these before any `agent-device` call:
+
+```bash
+export AGENT_DEVICE_IOS_TEAM_ID=<your team ID>
+export AGENT_DEVICE_IOS_RUNNER_APP_BUNDLE_ID=com.<you>.agentdevice.runner
+export AGENT_DEVICE_IOS_RUNNER_TEST_BUNDLE_ID=com.<you>.agentdevice.runner.uitests
+```
+
+The agent-device daemon keeps the environment it started with, so stop it (`pkill -f agent-device/dist/src/internal/daemon.js`) after setting them.
+
 Run `drive init`, then `drive device ios` to list simulators and paired USB iPhones. Pin the phone with `drive device ios <UDID>`. With no pin and no booted simulator, Drive selects a sole paired USB iPhone. Run `drive build ios`, `drive launch ios`, and the printed `agent-device open` command. UI waits use the same UDID.
 
 `drive logs ios --since 5m` collects a temporary archive. Add `--grep <text>` or `--debug` as needed. macOS may require administrator privileges to collect device logs and Drive reports the collection error directly. `drive wait log` is unavailable on iPhones because device logs use archive collection.
