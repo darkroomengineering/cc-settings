@@ -141,6 +141,11 @@
 					},
 					{
 						"type": "command",
+						"command": "bun --no-env-file --config=\"$HOME/.claude/src/bunfig.toml\" \"$HOME/.claude/src/scripts/worktrees-stale.ts\" --session-start",
+						"timeout": 2
+					},
+					{
+						"type": "command",
 						"command": "bun --no-env-file --config=\"$HOME/.claude/src/bunfig.toml\" \"$HOME/.claude/src/hooks/codex-verify.ts\"",
 						"timeout": 3,
 						"async": true

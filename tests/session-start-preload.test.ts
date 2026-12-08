@@ -32,7 +32,7 @@ describe("session-start background scripts", () => {
       await mkdir(project, { recursive: true });
       await copyFile(BUNFIG, join(home, ".claude", "src", "bunfig.toml"));
       const ran = (name: string) => join(root, `${name}-ran`);
-      const background = ["prune-mcp-auth-cache", "disk-floor", "refresh-knowledge-index"];
+      const background = ["prune-mcp-auth-cache", "refresh-knowledge-index"];
       for (const name of background) {
         await writeFile(
           join(scripts, `${name}.ts`),

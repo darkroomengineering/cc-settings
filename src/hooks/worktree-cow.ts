@@ -15,9 +15,6 @@ import { homedir } from "node:os";
 import { basename, delimiter, dirname, isAbsolute, join, sep } from "node:path";
 import { z } from "zod";
 import { findUsableGitCow } from "../lib/git-cow.ts";
-import { acquireInstallLock, InstallLockError } from "../lib/install-lock.ts";
-import { atomicWriteJson, readJsonOrNull } from "../lib/json-io.ts";
-import { claudePath } from "../lib/platform.ts";
 
 const NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 const WORKTREES_DIR = join(".claude", "worktrees");
@@ -224,39 +221,6 @@ async function copyIncluded(root: string, target: string): Promise<void> {
 
 const CreateInput = z.object({ name: z.string(), cwd: z.string().optional() });
 
-export async function recordCowRepo(
-  root: string,
-  registry = claudePath("git-cow-repos.json"),
-): Promise<void> {
-  try {
-    const path = await realpath(root);
-    const lock = `${registry}.lock`;
-    const deadline = Date.now() + 500;
-    let release: () => Promise<void>;
-    while (true) {
-      try {
-        release = await acquireInstallLock(lock);
-        break;
-      } catch (err) {
-        if (!(err instanceof InstallLockError) || Date.now() >= deadline) throw err;
-        await Bun.sleep(25);
-      }
-    }
-    try {
-      const saved = await readJsonOrNull(registry);
-      const roots = z.array(z.string()).parse(saved ?? []);
-      const unique = [...new Set([...roots.filter(isAbsolute), path])];
-      if (unique.length !== roots.length || !roots.includes(path)) {
-        await atomicWriteJson(registry, unique);
-      }
-    } finally {
-      await release();
-    }
-  } catch (err) {
-    log(`could not register ${root}: ${err instanceof Error ? err.message : String(err)}`);
-  }
-}
-
 export async function create(raw: string): Promise<number> {
   let payload: unknown;
   try {
@@ -318,7 +282,6 @@ export async function create(raw: string): Promise<number> {
     }
     await copyIncluded(root, path);
   }
-  await recordCowRepo(root);
   // Synchronous: process.exit follows, and Claude Code reads this line as the path.
   writeSync(1, `${await realpath(path)}\n`);
   return 0;

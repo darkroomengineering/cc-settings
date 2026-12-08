@@ -383,12 +383,6 @@ const mcpPrune = Bun.spawn(
 );
 mcpPrune.unref?.();
 
-const diskFloor = Bun.spawn(
-  [...hookBunArgv(), join(CLAUDE_DIR, "src", "scripts", "disk-floor.ts")],
-  { stdout: "ignore", stderr: "ignore" },
-);
-diskFloor.unref?.();
-
 // Warm the team-knowledge TTL cache in the background. The TTL gate inside
 // refreshKnowledgeIndex means this only calls `gh api` when the cache is stale
 // (>6h), so spawning it every session is cheap.

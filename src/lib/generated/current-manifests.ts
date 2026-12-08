@@ -120,6 +120,11 @@ export const CLAUDE_MANIFEST_RECORDS: readonly ClaudeManifestRecord[] = [
     full: { added: ["rules/code-shape.md", "src/lib/swiftlint-default.yml"], removed: [] },
     light: { added: ["src/lib/swiftlint-default.yml"], removed: [] },
   },
+  {
+    version: 67,
+    full: { added: ["src/scripts/worktrees-stale.ts"], removed: ["src/scripts/disk-floor.ts"] },
+    light: { added: ["src/scripts/worktrees-stale.ts"], removed: ["src/scripts/disk-floor.ts"] },
+  },
 ];
 
 export const CODEX_RUNTIME_MANIFEST_RECORDS: readonly RuntimeManifestRecord[] = [
@@ -173,4 +178,9 @@ export const CODEX_RUNTIME_MANIFEST_RECORDS: readonly RuntimeManifestRecord[] = 
   },
   { version: 50, added: ["profiles/android.md", "profiles/swift.md"], removed: [] },
   { version: 51, added: ["src/lib/swiftlint-default.yml"], removed: [] },
+  {
+    version: 52,
+    added: ["src/scripts/worktrees-stale.ts"],
+    removed: ["src/scripts/disk-floor.ts"],
+  },
 ];
