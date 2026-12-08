@@ -1,5 +1,5 @@
-import { expect, test } from "bun:test";
-import { descendantPids } from "../src/lib/process-tree.ts";
+import { expect, mock, spyOn, test } from "bun:test";
+import { descendantPids, killProcessTree } from "../src/lib/process-tree.ts";
 
 test("finds descendants and preserves their exact creation times", () => {
   const snapshot = [
@@ -65,4 +65,34 @@ test("ignores malformed snapshot lines", () => {
   ].join("\n");
 
   expect(descendantPids(100, snapshot)).toEqual([{ pid: 105 }]);
+});
+
+test("runs Windows tree cleanup in one PowerShell launch before killing the root", () => {
+  const platform = process.platform;
+  const snapshot = Bun.spawnSync([
+    process.execPath,
+    "-e",
+    'console.log("100 0 134100000000000000\\n101 100 134100000000000001")',
+  ]);
+  const spawn = spyOn(Bun, "spawnSync").mockReturnValue(snapshot);
+  const kill = mock<(signal: NodeJS.Signals) => void>();
+  try {
+    Object.defineProperty(process, "platform", { value: "win32" });
+    killProcessTree({ pid: 100, kill });
+
+    expect(spawn).toHaveBeenCalledTimes(1);
+    const [command, options] = spawn.mock.calls[0] ?? [];
+    expect(command?.slice(0, 3)).toEqual(["powershell", "-NoProfile", "-Command"]);
+    expect(options).toMatchObject({ timeout: 10_000 });
+    expect(command?.[3]).toMatch(
+      /Get-CimInstance Win32_Process[\s\S]*taskkill(?:\.exe)? \/T \/F \/PID[\s\S]*Get-CimInstance Win32_Process -Filter[\s\S]*\.CreationDate\.ToFileTimeUtc\(\) -eq [^\n]+[\s\S]*Stop-Process [^\n]+-Force/,
+    );
+    expect(kill.mock.calls).toEqual([["SIGKILL"]]);
+    expect(kill.mock.invocationCallOrder[0]).toBeGreaterThan(
+      spawn.mock.invocationCallOrder[0] ?? 0,
+    );
+  } finally {
+    Object.defineProperty(process, "platform", { value: platform });
+    spawn.mockRestore();
+  }
 });
