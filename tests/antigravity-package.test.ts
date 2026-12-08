@@ -18,7 +18,7 @@ test("the package carries the shared skills and agents, rules, hooks and MCP ser
       [
         process.execPath,
         "-e",
-        'import { buildAntigravityPackage } from "./src/lib/antigravity-package.ts"; await buildAntigravityPackage(Bun.argv[1], Bun.argv[2], "16.10.0", Bun.argv[3]);',
+        'import { buildAntigravityPackage } from "./src/lib/antigravity-package.ts"; await buildAntigravityPackage(Bun.argv[1], Bun.argv[2], "16.10.0", Bun.argv[2], Bun.argv[3]);',
         ROOT,
         destination,
         home,
@@ -48,9 +48,10 @@ test("the package carries the shared skills and agents, rules, hooks and MCP ser
       subagent: true,
       tools: ["read_file", "write_file", "edit_file", "run_command", "manage_task"],
     });
-    expect(JSON.parse(await read("hooks.json"))).toMatchObject({
-      darkroom: { PreToolUse: expect.any(Array) },
-    });
+    const hooks = JSON.parse(await read("hooks.json"));
+    expect(hooks.darkroom.PreToolUse[0].hooks[0].command).toContain(
+      join(destination, "src", "scripts", "antigravity-hook.ts"),
+    );
     expect(JSON.parse(await read("mcp_config.json"))).toEqual({
       mcpServers: {
         figma: { serverUrl: "https://mcp.figma.com/mcp" },

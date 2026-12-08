@@ -508,7 +508,8 @@ async function prepareAntigravityRelease(
   const files = [packagePath];
   let hooks = {};
   let mcp = {};
-  await buildAntigravityPackage(sourceDir, bundle, version);
+  const installRoot = join(antigravityPaths().root, packagePath);
+  await buildAntigravityPackage(sourceDir, bundle, version, installRoot);
   if (usePlugin) {
     await runAgy(["validate", bundle], true);
   } else {
@@ -527,7 +528,7 @@ async function prepareAntigravityRelease(
     assertAntigravityRuleSize(rulePath, rule);
     await writeFile(join(storage, rulePath), rule);
     files.push(rulePath);
-    hooks = { darkroom: antigravityHookDefinition(join(antigravityPaths().root, RUNTIME_PATH)) };
+    hooks = { darkroom: antigravityHookDefinition(installRoot) };
     mcp = z
       .object({ mcpServers: z.record(z.string(), z.json()) })
       .parse(await readJsonOrNull(join(bundle, "mcp_config.json"))).mcpServers;

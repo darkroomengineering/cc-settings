@@ -1,4 +1,4 @@
-import { join } from "node:path";
+import { isAbsolute, join } from "node:path";
 import { isWindows } from "./platform.ts";
 
 export const ANTIGRAVITY_HOOK_TARGETS = {
@@ -25,8 +25,11 @@ function shellCommand(args: string[]): string {
   return args.map((arg) => `'${arg.replaceAll("'", "'\\''")}'`).join(" ");
 }
 
-/** The named Darkroom entry, usable with plugin-relative or loose runtime paths. */
-export function antigravityHookDefinition(runtimeRoot = ".") {
+/** The named Darkroom entry. Antigravity runs hooks from the project folder, so the root must be absolute. */
+export function antigravityHookDefinition(runtimeRoot: string) {
+  if (!isAbsolute(runtimeRoot)) {
+    throw new Error(`Antigravity hook root must be absolute: ${runtimeRoot}`);
+  }
   const command = (target: AntigravityHookTarget, timeout: number) => ({
     type: "command",
     command: shellCommand([
