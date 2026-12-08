@@ -58,6 +58,11 @@ not need repeated approval.
 | [`case-study`](../skills/case-study/SKILL.md): "make a case study of this project" | Turns a shipped site or browser game into case-study material: 16:9 clips per chapter and transition (games played through by a script), layer-by-layer scene decompositions, Blender turntables, colour and typography sheets, every sound, image asset and sprite sheet as its own file, faux UI pieces rebuilt with Stageshow for DOM product UI, fake data in place of private data with a leak check before export, and a shareable board with playable pieces rebuilt from the project's assets. | Writes masters next to the project in `<project>-case-study-assets/`; the project repo stays clean. Publishes the board as a private artifact. | Inline, delegates Blender to a background agent. Needs ffmpeg, Chrome, Blender and puppeteer-core. |
 | [`land`](../skills/land/SKILL.md): "ship it", "create a PR", or "land this" | Runs the configured proof gates, reviews the diff, performs the requested GitHub operation, watches CI, and reports the final state. | Repository and external write. A failing selected suite stops the pipeline; publication and external-repository policy remain explicit boundaries. | Background. Both hosts need Git and authenticated GitHub access; standalone Codex uses native reviewers. |
 
+During implementation, `build` checks the repo's sync targets. During PR
+review, `land` checks them again. Update each applicable target in the PR and
+explain any exceptions in the PR body.
+[Sync targets reference](./settings-reference.md#sync-targets)
+
 ## Understand, plan, and decide
 
 | Skill and what to say | Value and output | Effects and approval | Run style and host notes |

@@ -1352,6 +1352,55 @@ Hooks are configured under the `hooks` key in `settings.json`. The structure is:
 
 ---
 
+## Sync targets
+
+Commit `.claude/sync-targets.json` at the repo root to track settings screens,
+defaults files, or indexes that should be updated alongside other changes.
+Each entry in `targets` has a `name` for the destination, lists of
+repo-relative Bun globs in `sources` and `target`, and short `when` and `how`
+instructions. The instructions describe which changes need a follow-up and
+what to update.
+
+The commit reminder appears when a changed path matches any source glob and
+no changed path matches a target glob. The hook always lets the commit proceed
+and stays silent if the mapping is missing or invalid. The `build` and `land`
+skills check the diff so applicable updates land in the same PR. Explain in
+the PR body when a mapped update does not apply.
+
+### App settings screen
+
+```json
+{
+  "targets": [
+    {
+      "name": "Settings screen",
+      "sources": ["src/features/**"],
+      "target": ["src/settings/**"],
+      "when": "a new user-facing option or feature flag",
+      "how": "add a toggle in the matching section"
+    }
+  ]
+}
+```
+
+### Knowledge repo index
+
+```json
+{
+  "targets": [
+    {
+      "name": "Notes index",
+      "sources": ["notes/**/*.md"],
+      "target": ["index.md", "README.md"],
+      "when": "a note readers should be able to find from the index",
+      "how": "link to the note from its topic in the index"
+    }
+  ]
+}
+```
+
+---
+
 ## Settings Precedence
 
 When the same setting exists in multiple locations, the resolution order is:

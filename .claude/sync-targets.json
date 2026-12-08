@@ -1,0 +1,18 @@
+{
+  "targets": [
+    {
+      "name": "Skill catalog",
+      "sources": ["skills/*/SKILL.md"],
+      "target": ["docs/skills.md"],
+      "when": "a skill or a change to how a skill works",
+      "how": "update the skill's catalog entry"
+    },
+    {
+      "name": "Hooks reference",
+      "sources": ["src/hooks/*.ts", "config/40-hooks.json"],
+      "target": ["docs/hooks-reference.md"],
+      "when": "a hook or a change to documented hook behavior",
+      "how": "update the hook's reference entry"
+    }
+  ]
+}
