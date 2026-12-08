@@ -1,8 +1,6 @@
 #!/usr/bin/env bun
 
-import { createHash } from "node:crypto";
 import { statSync, writeSync } from "node:fs";
-import { mkdir, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -11,11 +9,8 @@ import type { HookIO } from "../lib/hook-runtime.ts";
 import { installedHookPaths, parseHookObject } from "../lib/installed-hook-runner.ts";
 import { isPlainObject } from "../lib/merge-keyed.ts";
 
-type Event = "PreToolUse" | "PreInvocation";
-
 interface HookInput {
   session_id?: string;
-  prompt?: string;
   cwd: string;
   tool_name?: "Agent" | "Bash" | "Edit" | "Write";
   tool_input?: Record<string, string | number | boolean>;
@@ -47,15 +42,11 @@ function normalizedInputs(
   payload: Record<string, unknown>,
   target: AntigravityHookTarget,
 ): HookInput[] {
-  const event = payload.hookEventName;
+  if (payload.hookEventName !== "PreToolUse") return [];
   const base = {
     session_id: stringField(payload.conversationId),
     cwd: "",
   };
-  if (event === "PreInvocation" && target === "delegation-detector") {
-    return [{ ...base, prompt: stringField(payload.lastUserInput) }];
-  }
-  if (event !== "PreToolUse" || target === "delegation-detector") return [];
 
   const call = payload.toolCall;
   if (!isPlainObject(call) || !isPlainObject(call.args)) return [];
@@ -182,21 +173,6 @@ async function within(work: Promise<void>, ms: number): Promise<void> {
   }
 }
 
-async function invocationResult(message: string, dataDir: string, sessionId: string | undefined) {
-  if (sessionId) {
-    const key = createHash("sha256")
-      .update(JSON.stringify([sessionId, message]))
-      .digest("hex");
-    await mkdir(dataDir, { recursive: true }).catch(() => {});
-    try {
-      await writeFile(join(dataDir, `delegation-injection-${key}`), "", { flag: "wx" });
-    } catch (cause) {
-      if ((cause as NodeJS.ErrnoException).code === "EEXIST") return {};
-    }
-  }
-  return { injectSteps: [{ systemMessage: { systemMessage: message } }] };
-}
-
 async function main() {
   const rawArgs = process.argv.slice(2);
   if (rawArgs.length === 0) throw new Error("unknown Antigravity hook target");
@@ -231,8 +207,7 @@ async function main() {
   }
 
   const payload = parseHookObject(await Bun.stdin.text());
-  const event = payload.hookEventName as Event;
-  const deadline = performance.now() + (event === "PreInvocation" ? 2400 : 4400);
+  const deadline = performance.now() + 4400;
   const asks: string[] = [];
 
   const originalCwd = process.cwd();
@@ -281,9 +256,6 @@ async function main() {
             // ignore restore errors on exit
           }
         }
-      }
-      if (event === "PreInvocation" && io.contexts.length > 0) {
-        return invocationResult(io.contexts.join("\n"), paths.dataDir, input.session_id);
       }
       if (io.asks.length > 0) asks.push(...io.asks);
     }

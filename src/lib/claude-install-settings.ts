@@ -416,10 +416,9 @@ export type ResolvedTypesafeKey = { key: string; source: KeySource } | null;
  *  when a key is supplied by flag. Keep in step with docs/hooks-reference.md. */
 export const TYPESAFE_DISCLOSURE: readonly string[] = [
   "TypeSafe sends session content to api.typesafe.ai, a third party. With a key:",
-  "  - delegation-detector sends the text of every prompt you type",
   "  - drift-fuse sends the task prompt, edited file paths, Bash command heads and the start of the answer, each scored turn",
   "  - fast-jev-compaction sends the conversation (messages, tool calls and results) when a session compacts",
-  "That can be client material. cc-settings' own senders (the first two) stay off in a project until it sets",
+  "That can be client material. Drift scoring stays off in a project until it sets",
   '  "env": { "CC_TYPESAFE_PROJECT": "1" } in that project\'s .claude/settings.json or settings.local.json.',
   "fast-jev-compaction is upstream code that variable cannot gate: it sends in every project where it is enabled.",
   '  Keep a client project off it with "enabledPlugins": { "fast-jev-compaction@fast-jev-compaction": false } in that project\'s .claude/settings.json.',

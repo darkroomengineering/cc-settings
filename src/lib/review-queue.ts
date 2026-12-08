@@ -1,8 +1,7 @@
 // Review-queue backpressure.
 //
-// The delegation-detector hook encourages agent spawning. This models the constraint the "Orchestration Tax"
-// essay names: human review throughput. We count agent spawns since the last
-// commit and nudge when that exceeds your review rate (CC_MAX_UNREVIEWED).
+// Count agent work awaiting integration since the last commit. Nudge when
+// the queue reaches CC_MAX_UNREVIEWED.
 //
 // Drain model: a `git commit` resets the counter — committing means you
 // reviewed + integrated the work. It's a heuristic (commits and agents aren't
