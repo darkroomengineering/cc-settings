@@ -1,8 +1,1 @@
-[
-  {
-    "case": "audit-tests-prune",
-    "owner": "franco",
-    "expires": "2026-12-29",
-    "reason": "Runs its shell steps now, but fails 3 of 3 on judgment: /audit keeps the 'banner copy and class' test the grader expects deleted. Tracked in OSS-351."
-  }
-]
+[]
