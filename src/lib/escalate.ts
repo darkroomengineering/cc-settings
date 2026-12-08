@@ -1,7 +1,7 @@
 // Pure decision logic + state IO for escalate-model.ts (UserPromptSubmit).
 // Mirrors quota.ts's split: pure functions here, the hook does IO + wiring.
 
-import { isPlainObject, readState, writeState } from "./hook-runtime.ts";
+import { isPlainObject, readState, withStateLock, writeState } from "./hook-runtime.ts";
 import type { SignatureEntry, SignatureMap } from "./problem-signature.ts";
 import type { QuotaBand } from "./quota.ts";
 
@@ -24,20 +24,14 @@ export const MAX_ANNOUNCED = 50;
  *  the file without bound. Oldest session drops first. */
 export const MAX_ANNOUNCED_SESSIONS = 50;
 
+interface SessionAnnouncements {
+  sessionId: string;
+  keys: string[];
+}
+
 export interface EscalateState {
-  /** Announced signature keys, keyed by session id. Scoped per session on
-   *  purpose: session tallies are session-keyed
-   *  (`problem-signatures-<sessionId>`), so one session announcing signature
-   *  X must not suppress that same signature in every OTHER session until it
-   *  ages off a shared list — that starves unrelated sessions of a nudge
-   *  they've independently earned. */
-  bySession: Record<string, string[]>;
-  /** Insertion order of `bySession`'s keys, oldest first. Tracked explicitly
-   *  rather than relying on Object.keys() insertion order (not a safe
-   *  contract once session ids can look like array indices), so the oldest
-   *  session can be dropped deterministically once MAX_ANNOUNCED_SESSIONS is
-   *  exceeded. */
-  sessionOrder: string[];
+  /** Oldest session first. */
+  sessions: SessionAnnouncements[];
   /** Global debounce timestamp — see ESCALATE_DEBOUNCE_MS. */
   lastEmit: number;
 }
@@ -46,8 +40,6 @@ export interface TopSignature {
   key: string;
   entry: SignatureEntry;
 }
-
-const EMPTY_STATE: EscalateState = { bySession: {}, sessionOrder: [], lastEmit: 0 };
 
 /** The highest-count signature in `map` that has NOT already been announced
  *  for this session, or null if every signature is announced or the map is
@@ -63,7 +55,9 @@ export function topUnannouncedSignature(
   state: EscalateState,
   sessionId: string,
 ): TopSignature | null {
-  const announced = new Set(state.bySession[sessionId] ?? []);
+  const announced = new Set(
+    state.sessions.find((session) => session.sessionId === sessionId)?.keys,
+  );
   let best: TopSignature | null = null;
   for (const [key, entry] of Object.entries(map)) {
     if (announced.has(key)) continue;
@@ -167,60 +161,69 @@ export function buildEscalateMessage(
   ].join("\n");
 }
 
-/** Read + defensively normalize the escalate-model state file. Corrupt or
- *  missing fields fall back to empty rather than crashing the fail-open
- *  hook. A pre-migration state file (the old global `{announced, lastEmit}`
- *  shape) has no `bySession`/`sessionOrder` fields, so it falls back to an
- *  empty per-session history here — acceptable, since the worst case is one
- *  signature re-announcing once after an upgrade, not a crash or a stuck
- *  state. */
-export async function readEscalateState(): Promise<EscalateState> {
-  const raw = await readState<Partial<EscalateState>>(ESCALATE_STATE_FILE, EMPTY_STATE);
-  const bySession: Record<string, string[]> = {};
-  if (isPlainObject(raw.bySession)) {
-    for (const [sessionId, keys] of Object.entries(raw.bySession)) {
-      if (Array.isArray(keys)) {
-        bySession[sessionId] = keys.filter((k): k is string => typeof k === "string");
+async function readEscalateState(): Promise<EscalateState> {
+  const raw = await readState<Record<string, unknown>>(ESCALATE_STATE_FILE, {});
+  const sessions = new Map<string, string[]>();
+  const add = (sessionId: unknown, keys: unknown) => {
+    if (typeof sessionId === "string" && Array.isArray(keys)) {
+      sessions.set(
+        sessionId,
+        keys.filter((key): key is string => typeof key === "string"),
+      );
+    }
+  };
+  if (Array.isArray(raw.sessions)) {
+    for (const session of raw.sessions) {
+      if (isPlainObject(session)) add(session.sessionId, session.keys);
+    }
+  } else if (isPlainObject(raw.bySession)) {
+    const bySession = new Map(Object.entries(raw.bySession));
+    if (Array.isArray(raw.sessionOrder)) {
+      for (const id of raw.sessionOrder) {
+        if (typeof id === "string") add(id, bySession.get(id));
       }
     }
+    for (const [id, keys] of bySession) add(id, keys);
   }
-  const sessionOrder = Array.isArray(raw.sessionOrder)
-    ? raw.sessionOrder.filter((s): s is string => typeof s === "string" && s in bySession)
-    : Object.keys(bySession);
   return {
-    bySession,
-    sessionOrder,
+    sessions: Array.from(sessions, ([sessionId, keys]) => ({ sessionId, keys })),
     lastEmit: typeof raw.lastEmit === "number" ? raw.lastEmit : 0,
   };
 }
 
-/** Pure state transition: record that `key` was announced for `sessionId` at
- *  `now`, bumping the global debounce clock. Adds the session to
- *  `sessionOrder` if it's new to this file. Capping (MAX_ANNOUNCED,
- *  MAX_ANNOUNCED_SESSIONS) happens at write time, not here, so callers can
- *  compose state transitions without worrying about cap ordering. */
-export function withAnnouncement(
-  state: EscalateState,
-  sessionId: string,
-  key: string,
-  now: number,
-): EscalateState {
-  const existing = state.bySession[sessionId] ?? [];
-  const sessionOrder = state.sessionOrder.includes(sessionId)
-    ? state.sessionOrder
-    : [...state.sessionOrder, sessionId];
-  return {
-    bySession: { ...state.bySession, [sessionId]: [...existing, key] },
-    sessionOrder,
-    lastEmit: now,
-  };
+interface EscalationRequest {
+  signatures: SignatureMap;
+  sessionId: string;
+  threshold: number;
+  band: QuotaBand | "unknown";
 }
 
-export async function writeEscalateState(state: EscalateState): Promise<void> {
-  const sessionOrder = state.sessionOrder.slice(-MAX_ANNOUNCED_SESSIONS);
-  const bySession: Record<string, string[]> = {};
-  for (const sessionId of sessionOrder) {
-    bySession[sessionId] = (state.bySession[sessionId] ?? []).slice(-MAX_ANNOUNCED);
-  }
-  await writeState(ESCALATE_STATE_FILE, { bySession, sessionOrder, lastEmit: state.lastEmit });
+function reduceEscalation(
+  state: EscalateState,
+  { signatures, sessionId, threshold, band }: EscalationRequest,
+  now: number,
+): { kind: "silent" } | { kind: "reserved"; top: TopSignature; state: EscalateState } {
+  const top = topUnannouncedSignature(signatures, state, sessionId);
+  if (!top || !shouldEscalate(top, threshold, state, now, band)) return { kind: "silent" };
+
+  const sessions = new Map(state.sessions.map((session) => [session.sessionId, session.keys]));
+  sessions.set(sessionId, [...(sessions.get(sessionId) ?? []), top.key]);
+  const next = {
+    sessions: Array.from(sessions, ([id, keys]) => ({
+      sessionId: id,
+      keys: keys.slice(-MAX_ANNOUNCED),
+    })).slice(-MAX_ANNOUNCED_SESSIONS),
+    lastEmit: now,
+  };
+  return { kind: "reserved", top, state: next };
+}
+
+export function reserveEscalation(request: EscalationRequest): Promise<TopSignature | null> {
+  if (Object.keys(request.signatures).length === 0) return Promise.resolve(null);
+  return withStateLock(ESCALATE_STATE_FILE, async () => {
+    const result = reduceEscalation(await readEscalateState(), request, Date.now());
+    if (result.kind === "silent") return null;
+    await writeState(ESCALATE_STATE_FILE, result.state);
+    return result.top;
+  });
 }

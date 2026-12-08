@@ -21,27 +21,19 @@
 // exactly the wrong move: 2x spend when quota is already tight. Fail-open:
 // any error → silent success, never block the prompt.
 
-import { appendFile, mkdir } from "node:fs/promises";
-import { dirname } from "node:path";
 import {
   buildEscalateMessage,
   isFableSession,
-  readEscalateState,
-  shouldEscalate,
+  reserveEscalation,
   type TopSignature,
-  topUnannouncedSignature,
-  withAnnouncement,
-  writeEscalateState,
 } from "../lib/escalate.ts";
 import {
   buildFiredEvent,
   type EscalateVariant,
-  pendingStateName,
-  TELEMETRY_LOG,
-  toJsonLine,
+  recordAdvisoryFire,
 } from "../lib/escalate-telemetry.ts";
 import { intEnv } from "../lib/hook-config.ts";
-import { type HookIO, processIO, readState, runHook, writeState } from "../lib/hook-runtime.ts";
+import { type HookIO, processIO, readState, runHook } from "../lib/hook-runtime.ts";
 import { isoNow } from "../lib/platform.ts";
 import type { SignatureMap } from "../lib/problem-signature.ts";
 import {
@@ -73,11 +65,7 @@ async function recordFired(
     count: top.entry.count,
     variant,
   });
-  await mkdir(dirname(TELEMETRY_LOG), { recursive: true }).catch(() => {});
-  await appendFile(TELEMETRY_LOG, toJsonLine(event)).catch(() => {});
-  await writeState(pendingStateName(sessionId), { sig: top.key, firedAt: Date.now() }).catch(
-    () => {},
-  );
+  await recordAdvisoryFire(event);
 }
 
 // Recommend escalation after three occurrences of the same failure by default.
@@ -107,20 +95,11 @@ export async function main(io: HookIO = processIO): Promise<void> {
 
   const signatures = await readState<SignatureMap>(`problem-signatures-${sessionId}`, {});
 
-  const [state, band, sessionModel] = await Promise.all([
-    readEscalateState(),
-    resolveBand(),
-    readSessionModel(sessionId),
-  ]);
-  const top = topUnannouncedSignature(signatures, state, sessionId);
-  const now = Date.now();
-
-  if (!shouldEscalate(top, THRESHOLD, state, now, band)) return;
-  // top is non-null here: shouldEscalate returns false when top is null.
+  const [band, sessionModel] = await Promise.all([resolveBand(), readSessionModel(sessionId)]);
+  const top = await reserveEscalation({ signatures, sessionId, band, threshold: THRESHOLD });
   if (!top) return;
 
   io.context("UserPromptSubmit", buildEscalateMessage(top, THRESHOLD, sessionModel));
-  await writeEscalateState(withAnnouncement(state, sessionId, top.key, now));
   await recordFired(sessionId, top, sessionModel);
 }
 

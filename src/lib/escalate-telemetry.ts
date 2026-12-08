@@ -1,31 +1,13 @@
-// Pure helpers + types for advisory fired-vs-acted telemetry. Originally
-// built for the model-escalation advisory (see escalate-model.ts /
-// escalate-acted.ts) and generalized here to also cover the delegation-
-// detector advisory (see delegation-detector.ts). Mirrors escalate.ts's
-// split: pure line construction and parsing here, IO (log append, state
-// read/write) at the hook call sites.
-//
-// The Slack-thread thesis this whole feature answers is "advisories get
-// ignored" — this module measures whether ours do. The log therefore
-// carries NO sample text / prompt text / reasons (signature key, tool name,
-// score, count only): it is cross-session and long-lived, unlike the
-// per-session signature tally that legitimately needs the sample for
-// context injection.
-//
-// Two advisories share ONE log (TELEMETRY_LOG) and one JSONL line shape
-// family, distinguished by an `advisory` field. The escalate advisory
-// predates this field entirely — every escalate line on disk (and every
-// escalate line this module still writes) omits it, and the reader
-// defaults a missing `advisory` to "escalate" for backward compat. The
-// delegation advisory is the only one that ever writes `advisory:
-// "delegation"` explicitly. Escalate's on-disk shape is otherwise UNCHANGED
-// by this generalization — buildFiredEvent/buildActedEvent/parsePendingMarker
-// keep their exact prior signatures and output.
+// The cross-session advisory log excludes sample and prompt text. Pending markers
+// associate each advisory with the first Agent completion that claims it.
 
-import { join } from "node:path";
-import { claudePath } from "./platform.ts";
+import { appendFile, mkdir } from "node:fs/promises";
+import { dirname, join } from "node:path";
+import { readState, withStateLock, writeState } from "./hook-runtime.ts";
+import { claudePath, isoNow } from "./platform.ts";
 
 export const TELEMETRY_LOG = join(claudePath("logs"), "escalate-telemetry.jsonl");
+const TELEMETRY_LOCK = "escalate-telemetry";
 
 export type Advisory = "escalate" | "delegation";
 
@@ -66,22 +48,9 @@ export const DELEGATION_ACTED_WINDOW_MS = 10 * 60_000;
 
 export type EscalateVariant = "fable-session" | "escalate";
 
-export interface PendingMarker {
-  sig: string;
-  firedAt: number;
-}
-
-export interface DelegationPendingMarker {
-  /** Join key carried into the eventual acted line's `at` field — see
-   *  computeStats's (session, at) dedupe/match key for delegation. */
-  at: number;
-  /** Same value as `at`. Kept as a separate field (rather than reusing `at`
-   *  for staleness too) so the marker's two roles — "join key for pairing"
-   *  and "timestamp for staleness" — stay named distinctly, matching the
-   *  escalate marker's sig/firedAt split even though delegation's values are
-   *  numerically identical at write time. */
-  firedAt: number;
-}
+type PendingAdvisory =
+  | { kind: "escalate"; id: string; sig: string; at: number }
+  | { kind: "delegation"; id: string; at: number };
 
 export interface FiredEvent {
   t: string;
@@ -194,25 +163,71 @@ export function isWithinActedWindow(
   return now - firedAt <= windowMs;
 }
 
-/** Validate a raw pending-marker state value. Both a genuinely missing file
- *  (readState's fallback) and a marker cleared to `{}` land here as an
- *  object without a valid `sig`/`firedAt` pair, and both must read as "no
- *  marker" — the reader does not need to distinguish "never fired" from
- *  "already consumed". */
-export function parsePendingMarker(raw: unknown): PendingMarker | null {
-  if (typeof raw !== "object" || raw === null) return null;
-  const r = raw as Record<string, unknown>;
-  if (typeof r.sig !== "string" || typeof r.firedAt !== "number") return null;
-  return { sig: r.sig, firedAt: r.firedAt };
+async function readPending(name: string, kind: Advisory): Promise<PendingAdvisory | null> {
+  const raw = await readState<Record<string, unknown>>(name, {});
+  const id = typeof raw.id === "string" ? raw.id : null;
+  if (kind === "delegation" && typeof raw.at === "number") {
+    return { kind, id: id ?? `legacy:${raw.at}`, at: raw.at };
+  }
+  if (kind === "escalate" && typeof raw.sig === "string" && typeof raw.firedAt === "number") {
+    return { kind, id: id ?? `legacy:${raw.sig}:${raw.firedAt}`, sig: raw.sig, at: raw.firedAt };
+  }
+  return null;
 }
 
-/** Same contract as parsePendingMarker, for the delegation advisory's
- *  at/firedAt marker shape. */
-export function parseDelegationPendingMarker(raw: unknown): DelegationPendingMarker | null {
-  if (typeof raw !== "object" || raw === null) return null;
-  const r = raw as Record<string, unknown>;
-  if (typeof r.at !== "number" || typeof r.firedAt !== "number") return null;
-  return { at: r.at, firedAt: r.firedAt };
+async function appendEvent(event: TelemetryEvent): Promise<void> {
+  await mkdir(dirname(TELEMETRY_LOG), { recursive: true });
+  await appendFile(TELEMETRY_LOG, toJsonLine(event));
+}
+
+export async function recordAdvisoryFire(event: FiredEvent | DelegationFiredEvent): Promise<void> {
+  const id = crypto.randomUUID();
+  const { session } = event;
+  const [name, marker] =
+    event.advisory === "delegation"
+      ? [delegationPendingStateName(session), { id, at: event.at }]
+      : [pendingStateName(session), { id, sig: event.sig, firedAt: Date.now() }];
+  await withStateLock(TELEMETRY_LOCK, async () => {
+    await appendEvent(event);
+    await writeState(name, marker);
+  }).catch(() => {});
+}
+
+function reduceAdvisory(
+  pending: PendingAdvisory | null,
+  expected: PendingAdvisory,
+  now: number,
+): { kind: "unchanged" } | { kind: "claimed"; marker: PendingAdvisory } {
+  if (!pending || pending.id !== expected.id || pending.at > now) return { kind: "unchanged" };
+  return { kind: "claimed", marker: pending };
+}
+
+export async function recordAdvisoryActed(
+  kind: Advisory,
+  session: string,
+  model: string | null,
+  now: number,
+): Promise<void> {
+  const name =
+    kind === "delegation" ? delegationPendingStateName(session) : pendingStateName(session);
+  const observed = await readPending(name, kind);
+  if (!observed) return;
+  const marker = await withStateLock(TELEMETRY_LOCK, async () => {
+    const result = reduceAdvisory(await readPending(name, kind), observed, now);
+    if (result.kind === "unchanged") return null;
+    await writeState(name, {});
+    return result.marker;
+  }).catch(() => null);
+  if (!marker) return;
+
+  const window = marker.kind === "delegation" ? DELEGATION_ACTED_WINDOW_MS : ACTED_WINDOW_MS;
+  if (!isWithinActedWindow(marker.at, now, window)) return;
+  const params = { t: isoNow(), session, latencyMs: now - marker.at };
+  const event =
+    marker.kind === "delegation"
+      ? buildDelegationActedEvent({ ...params, at: marker.at })
+      : buildActedEvent({ ...params, sig: marker.sig, model });
+  await appendEvent(event).catch(() => {});
 }
 
 function isEscalateFiredEvent(v: unknown): v is FiredEvent {
@@ -350,24 +365,8 @@ function dedupeBy<T extends { t: string }>(items: T[], keyFn: (item: T) => strin
  *  counted only when a deduped `fired` line with the same match key exists,
  *  and both sides are deduped first (earliest `t` wins). The match key is
  *  (session, sig) for escalate and (session, at) for delegation — matching
- *  each advisory's own pending-marker join field. This is a reader-side fix
- *  for two failure modes in escalate-acted.ts's non-atomic read/clear/append
- *  of the pending marker, deliberately left as-is there (see its comments),
- *  and the same two modes apply equally to the delegation marker since it
- *  follows the identical read/clear/append pattern:
- *    1. Double-consume race — two Agent calls completing concurrently can
- *       both observe and clear the same marker, each appending its own
- *       `acted` line for one `fired` event. Deduping `acted` by the match key
- *       collapses these back to one.
- *    2. Write-ordering skew — if the `fired` log append fails (e.g. disk
- *       full) after the marker write already landed, an `acted` line can
- *       exist with no corresponding `fired` line. Requiring a matching
- *       deduped `fired` before counting `acted` drops these orphans.
- *  Together these make each advisory's act-rate structurally <= 100%,
- *  independent of either failure mode. Fired-side dedupe additionally
- *  absorbs the (currently impossible, but here for defense) case of a
- *  duplicate `fired` write for one key — the once-per-key gate means any
- *  duplicate is noise, not a second real fire.
+ *  each advisory's own pending-marker join field. Matching and deduplication
+ *  bound the act-rate even for historical logs with orphan or duplicate lines.
  *
  *  Backward compat: a line with no `advisory` field (every escalate line
  *  written before this field existed, and every escalate line this module

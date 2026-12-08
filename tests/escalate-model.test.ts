@@ -12,7 +12,6 @@ import {
   type EscalateState,
   shouldEscalate,
   topUnannouncedSignature,
-  withAnnouncement,
 } from "../src/lib/escalate.ts";
 import {
   computeSignatureKey,
@@ -295,6 +294,47 @@ describe("escalate-model — e2e", () => {
     }
   });
 
+  test("two eligible sessions cannot claim the same global debounce window", async () => {
+    const home = await mkdtemp(join(tmpdir(), "cc-escalate-"));
+    try {
+      const signatures = { abc123: { count: 3, tool: "Bash", sample: "command not found" } };
+      await writeSignatures(home, "sess-A", signatures);
+      await writeSignatures(home, "sess-B", signatures);
+      const runtime = resolve(import.meta.dir, "../src/lib/hook-runtime.ts");
+      const result = await spawnCapture(
+        [
+          "bun",
+          "-e",
+          `
+            import { main } from ${JSON.stringify(HOOK)};
+            import { captureIO } from ${JSON.stringify(runtime)};
+            const first = captureIO('{"session_id":"sess-A"}');
+            await main({
+              ...first,
+              context(event, message) {
+                first.context(event, message);
+                const second = Bun.spawnSync(["bun", ${JSON.stringify(HOOK)}], {
+                  stdin: Buffer.from('{"session_id":"sess-B"}'),
+                });
+                if (second.exitCode !== 0) throw new Error(second.stderr.toString());
+                process.stdout.write(second.stdout);
+              },
+            });
+            console.log(first.contexts.length);
+          `,
+        ],
+        {
+          env: { HOME: home, USERPROFILE: home, CC_ESCALATE_THRESHOLD: "3" },
+          stderr: "ignore",
+        },
+      );
+      expect(result.exit).toBe(0);
+      expect(result.stdout).toBe("1\n");
+    } finally {
+      await rm(home, { recursive: true, force: true });
+    }
+  });
+
   test("announcing a signature in session A does not suppress it in session B", async () => {
     const home = await mkdtemp(join(tmpdir(), "cc-escalate-"));
     try {
@@ -462,21 +502,19 @@ describe("problem-signature normalization", () => {
 });
 
 describe("escalate.ts — per-session announcements", () => {
-  const baseState: EscalateState = { bySession: {}, sessionOrder: [], lastEmit: 0 };
-
   test("topUnannouncedSignature skips signatures already announced for this session", () => {
     const map = {
       leader: { count: 5, tool: "Bash", sample: "leader error" },
       runnerUp: { count: 3, tool: "Edit", sample: "runner up error" },
     };
-    const state = withAnnouncement(baseState, "sess-a", "leader", 0);
+    const state = { sessions: [{ sessionId: "sess-a", keys: ["leader"] }], lastEmit: 0 };
     const top = topUnannouncedSignature(map, state, "sess-a");
     expect(top?.key).toBe("runnerUp");
   });
 
   test("an announcement in one session does not suppress the same signature in another session", () => {
     const map = { shared: { count: 5, tool: "Bash", sample: "shared error" } };
-    const state = withAnnouncement(baseState, "sess-a", "shared", 0);
+    const state = { sessions: [{ sessionId: "sess-a", keys: ["shared"] }], lastEmit: 0 };
     const topInB = topUnannouncedSignature(map, state, "sess-b");
     expect(topInB?.key).toBe("shared");
   });
@@ -486,20 +524,20 @@ describe("escalate.ts — per-session announcements", () => {
     // A realistic "now" far past epoch 0, so the never-emitted lastEmit:0
     // default doesn't itself look like a recent emission.
     const now = Date.now();
-    const neverEmitted: EscalateState = { bySession: {}, sessionOrder: [], lastEmit: 0 };
+    const neverEmitted: EscalateState = { sessions: [], lastEmit: 0 };
     expect(shouldEscalate(top, 3, neverEmitted, now, "normal")).toBe(true);
     expect(shouldEscalate(top, 3, neverEmitted, now, "unknown")).toBe(true);
     expect(shouldEscalate(top, 3, neverEmitted, now, "elevated")).toBe(false);
     expect(shouldEscalate(top, 3, neverEmitted, now, "critical")).toBe(false);
     expect(shouldEscalate(top, 6, neverEmitted, now, "normal")).toBe(false); // below threshold
-    const debounced: EscalateState = { bySession: {}, sessionOrder: [], lastEmit: now - 1000 };
+    const debounced: EscalateState = { sessions: [], lastEmit: now - 1000 };
     expect(shouldEscalate(top, 3, debounced, now, "normal")).toBe(false); // within debounce
   });
 
   test("shouldEscalate: exhausted band suppresses even when count/threshold/debounce all allow it", () => {
     const top = { key: "k", entry: { count: 10, tool: "Bash", sample: "x" } };
     const now = Date.now();
-    const neverEmitted: EscalateState = { bySession: {}, sessionOrder: [], lastEmit: 0 };
+    const neverEmitted: EscalateState = { sessions: [], lastEmit: 0 };
     expect(shouldEscalate(top, 3, neverEmitted, now, "exhausted")).toBe(false);
     expect(shouldEscalate(top, 3, neverEmitted, now, "normal")).toBe(true);
     expect(shouldEscalate(top, 3, neverEmitted, now, "unknown")).toBe(true);
