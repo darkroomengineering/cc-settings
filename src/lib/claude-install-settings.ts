@@ -546,11 +546,7 @@ function transitionPluginCommand(state: PluginCommand, event: ProcessEvent): Plu
         } catch (err) {
           if ((err as NodeJS.ErrnoException).code !== "ESRCH") throw err;
         }
-      } else if (
-        state.kind === "running" &&
-        state.child.exitCode === null &&
-        state.child.signalCode === null
-      ) {
+      } else {
         killProcessTree(state.child);
       }
       return { kind: "draining", child: state.child, cause: "deadline" };

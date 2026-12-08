@@ -14,6 +14,7 @@ import {
   pluginInstallAllowed,
   UPSTREAM_PINNED_SHA,
 } from "../src/lib/claude-install-settings.ts";
+import { killProcessTree } from "../src/lib/process-tree.ts";
 import { spawnCapture } from "./support/proc.ts";
 
 test("plugin discovery finishes when a helper retains stdout after the CLI exits", async () => {
@@ -75,6 +76,78 @@ console.log(JSON.stringify({ finish, cancelled, ranCommands: commandsAfterProbe 
     signals: process.platform === "win32" ? [] : [[-99999999, "SIGKILL"]],
   });
 });
+
+test("kills a detached helper started by the plugin launcher", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "cc-plugin-tree-"));
+  const launcherPath = join(dir, "launcher.ts");
+  const pidFile = Bun.file(join(dir, "helper.pid"));
+  const helperScript = `await Bun.write(process.argv[1], String(process.pid));
+                        await Bun.sleep(60_000);`;
+  let launcher: Bun.Subprocess | undefined;
+  let helperPid = 0;
+  try {
+    await writeFile(
+      launcherPath,
+      `const helper = Bun.spawn([process.execPath, "-e", ${JSON.stringify(helperScript)}, process.argv[2]], {
+         detached: true, stdin: "ignore", stdout: "ignore", stderr: "inherit",
+       });
+       if (process.platform === "win32") helper.unref();
+       else await helper.exited;`,
+    );
+    const child = Bun.spawn([process.execPath, launcherPath, join(dir, "helper.pid")], {
+      stdout: "ignore",
+      stderr: "inherit",
+      timeout: 5_000,
+    });
+    launcher = child;
+    const readyDeadline = performance.now() + 3_000;
+    do {
+      helperPid = Number(await pidFile.text().catch(() => ""));
+      if (Number.isSafeInteger(helperPid) && helperPid > 1) break;
+      await Bun.sleep(10);
+    } while (performance.now() < readyDeadline);
+    expect(Number.isSafeInteger(helperPid) && helperPid > 1).toBe(true);
+    if (process.platform === "win32") expect(await child.exited).toBe(0);
+    else expect(child.exitCode).toBeNull();
+    expect(() => process.kill(helperPid, 0)).not.toThrow();
+
+    killProcessTree(child);
+
+    const killDeadline = performance.now() + 3_000;
+    do {
+      try {
+        process.kill(helperPid, 0);
+      } catch (error) {
+        if (error instanceof Error && "code" in error && error.code === "ESRCH") return;
+        throw error;
+      }
+      // Linux PID 1 may leave the exited helper as a zombie.
+      if (
+        process.platform === "linux" &&
+        /^\d+ \(.*\) Z /.test(
+          await Bun.file(`/proc/${helperPid}/stat`)
+            .text()
+            .catch(() => ""),
+        )
+      )
+        return;
+      await Bun.sleep(10);
+    } while (performance.now() < killDeadline);
+    throw new Error(`Plugin helper (PID ${helperPid}) survived tree cleanup`);
+  } finally {
+    if (launcher?.exitCode === null && launcher.signalCode === null) launcher.kill("SIGKILL");
+    await launcher?.exited;
+    helperPid ||= Number(await pidFile.text().catch(() => ""));
+    if (Number.isSafeInteger(helperPid) && helperPid > 1) {
+      try {
+        process.kill(helperPid, "SIGKILL");
+      } catch {
+        // The helper may already be gone.
+      }
+    }
+    await rm(dir, { recursive: true, force: true });
+  }
+}, 13_000);
 
 describe("pluginInstallAllowed", () => {
   test("runs for a real install: HOME outside the temp dir", () => {
