@@ -33,6 +33,19 @@ prompt must carry the recon facts, the category to audit, an instruction to retu
 findings only (`file:line` + evidence, no fixes), and this mode's read-only rule
 verbatim.
 
+For **interruptibility**, test interrupting dynamic UI (dialogs, menus, popovers,
+drawers, tabs, toggles) at ~30% and ~70% of duration, plus quick repeated toggles
+and Escape halfway:
+
+| Symptom | Cause | Fix |
+|---|---|---|
+| Jumps to fully open, then closes | `@keyframes` always start from frame 0 | CSS transition with `@starting-style` or `data-mounted` |
+| Restarts from zero on every click | Changing `key` or re-applied `initial` | Keep mounted and change state |
+| Clicks ignored until animation ends | `isAnimating` guard or disabled trigger | Delete the guard; change state on click |
+| New content waits for old to leave | `AnimatePresence mode="wait"` | `mode="popLayout"` or `"sync"` |
+| Page blocked while overlay fades out | Overlay still catches pointer events | `pointer-events: none` as soon as closing starts |
+| Disappears or sticks after quick toggles | Stale timeout or `animationend` fires late | Cancel on change and check current state before unmounting |
+
 **Phase 3 — Vet, prioritize, confirm.** Re-read every finding's cited code yourself;
 reject anything by-design, mis-attributed, or exempt (e.g. `transform-origin: center`
 on a modal is correct). Present as one table ordered by leverage (impact ÷ effort):

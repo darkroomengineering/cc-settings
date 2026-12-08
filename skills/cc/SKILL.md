@@ -308,8 +308,9 @@ CC_REPO=""
 for c in "${CANDIDATES[@]}"; do
   [ -n "$c" ] && [ -d "$c/.git" ] || continue
   for bad in "${NON_CHECKOUTS[@]}"; do [ "$c" = "$bad" ] && continue 2; done
-  ORIGIN=$(git -C "$c" remote get-url origin 2>/dev/null | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//; s#^(git@|ssh://git@)github[.]com[:/]#https://github.com/#; s:/+$::; s:[.]git$::')
-  [ "$ORIGIN" = "https://github.com/darkroomengineering/cc-settings" ] && { CC_REPO="$c"; break; }
+  ORIGIN=$(git -C "$c" remote get-url origin 2>/dev/null) || continue
+  NORMALIZED_ORIGIN=$(printf '%s' "$ORIGIN" | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//; s#^git@github[.]com:#https://github.com/#; s#^ssh://git@github[.]com/#https://github.com/#; s:/+$::; s:[.]git$::')
+  [ "$NORMALIZED_ORIGIN" = "https://github.com/darkroomengineering/cc-settings" ] && { CC_REPO="$c"; break; }
 done
 [ -n "$CC_REPO" ] || { echo "No real cc-settings git checkout found. Provide its path."; exit 1; }
 ```
@@ -390,7 +391,7 @@ case "$TARGET" in *claude*|both|all) test "$(jq -r .version "$CLAUDE_SENTINEL")"
 Rollback names the same target explicitly:
 
 ```bash
-bash "$CC_REPO/setup.sh" --target="$TARGET" --rollback  # claude|codex|antigravity|both|claude-antigravity|all
+bash "$CC_REPO/setup.sh" --target=codex --rollback        # Codex (or claude|antigravity|both|claude-antigravity|all)
 ```
 
 To install an older release, check out that release in the real working repo
