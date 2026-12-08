@@ -119,6 +119,7 @@ export async function buildAntigravityPackage(
   sourceDir: string,
   destination: string,
   version: string,
+  hookRoot: string,
   homeDir: string = homedir(),
 ): Promise<void> {
   const source = await lstat(sourceDir);
@@ -162,7 +163,7 @@ export async function buildAntigravityPackage(
     }),
     "rules/AGENTS.md": rules,
     "rules/darkroom-antigravity.md": HOST_RULES,
-    "hooks.json": json({ darkroom: antigravityHookDefinition() }),
+    "hooks.json": json({ darkroom: antigravityHookDefinition(hookRoot) }),
     "mcp_config.json": json(mcp),
     ...Object.fromEntries(agentPrompts),
   };

@@ -308,11 +308,11 @@ test("injects persistent guidance once per conversation and allows changed guida
   }
 });
 
-test("uses the same named hook body with a relocated runtime", () => {
-  const plugin = antigravityHookDefinition();
-  const global = antigravityHookDefinition("./cc-settings-runtime");
-  const command = global.PreToolUse[0]?.hooks[0]?.command;
+test("hook commands use the absolute install root, since Antigravity runs them from the project", () => {
+  const root = join(tmpdir(), "cc-settings-runtime");
+  const command = antigravityHookDefinition(root).PreToolUse[0]?.hooks[0]?.command;
   expect(command).toContain(process.execPath);
-  expect(command).toContain(join("cc-settings-runtime", "src", "scripts", "antigravity-hook.ts"));
-  expect(plugin.PreToolUse[0]?.hooks[0]?.command).not.toContain("cc-settings-runtime");
+  expect(command).toContain(join(root, "src", "scripts", "antigravity-hook.ts"));
+  expect(command).toContain(`--config=${join(root, "src", "bunfig.toml")}`);
+  expect(() => antigravityHookDefinition(".")).toThrow(/absolute/);
 });
