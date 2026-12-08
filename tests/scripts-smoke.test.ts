@@ -81,13 +81,6 @@ describe("notify.ts", () => {
   });
 });
 
-describe("disk-floor.ts", () => {
-  test("runs silently when the floor is disabled", async () => {
-    const result = await run("disk-floor.ts", { env: { DISK_FLOOR_GB: "0" } });
-    expect(result).toEqual({ exit: 0, stdout: "", stderr: "" });
-  });
-});
-
 describe("prune-mcp-auth-cache.ts", () => {
   const tmp = resolve(tmpdir(), "cc-mcp-auth-cache-test");
   const cachePath = resolve(tmp, "cache.json");

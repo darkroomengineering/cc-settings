@@ -269,6 +269,8 @@ export const HOOK_DESCRIPTIONS: Record<string, string> = {
   "SessionStart verify-hooks":
     "Checks the installed hook fingerprint and reports safety-net overrides.",
   "SessionStart session-start": "Reports memory and Git push setup and warms the TLDR index.",
+  "SessionStart worktrees-stale --session-start":
+    "Hints when stale worktrees exceed 5 GiB apparent size.",
   "SessionStart agent-priority priority": "Sets the Claude Code process nice value to at least 10.",
   "SessionStart codex-verify": "Checks Codex CLI login for the statusline badge.",
   "SessionStart cache-cold": "Warns of a large cache write when a session resumes or forks.",

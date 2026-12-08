@@ -160,6 +160,9 @@ function buildCases(work: string, sample: string, transcript: string): Record<st
         },
       },
     ],
+    "worktrees-stale --session-start": [
+      { payload: { ...base, hook_event_name: "SessionStart", source: "startup" } },
+    ],
     "cache-cold": [
       {
         payload: {
