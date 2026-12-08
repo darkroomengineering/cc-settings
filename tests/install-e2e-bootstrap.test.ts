@@ -30,6 +30,7 @@ import {
   FILES_REMOVED_IN_V25,
   FILES_REMOVED_IN_V46,
   FILES_REMOVED_IN_V62,
+  FILES_REMOVED_IN_V72,
   INSTALL_TIMEOUT_MS,
   REPO,
   runInstall,
@@ -253,6 +254,7 @@ exit $rc
         ...FILES_REMOVED_IN_V25,
         ...FILES_REMOVED_IN_V46,
         ...FILES_REMOVED_IN_V62,
+        ...FILES_REMOVED_IN_V72,
       ])
         expect(existsSync(join(claudeDir, path))).toBe(false);
       expect(existsSync(join(claudeDir, "skills", "review"))).toBe(false);
@@ -326,7 +328,11 @@ exit $rc
       expect(existsSync(join(claudeDir, "skills", "dr-review", "SKILL.md"))).toBe(true);
       expect(existsSync(join(claudeDir, "skills", "ship"))).toBe(false);
       expect(existsSync(join(claudeDir, "skills", "land", "SKILL.md"))).toBe(true);
-      for (const path of [...FILES_REMOVED_IN_V46, ...FILES_REMOVED_IN_V62])
+      for (const path of [
+        ...FILES_REMOVED_IN_V46,
+        ...FILES_REMOVED_IN_V62,
+        ...FILES_REMOVED_IN_V72,
+      ])
         expect(existsSync(join(claudeDir, path))).toBe(false);
       expect(existsSync(join(claudeDir, "skills", "oracle"))).toBe(false);
       const upgraded = JSON.parse(await readFile(sentinelPath, "utf8")) as {

@@ -181,6 +181,12 @@ const FILES_REMOVED_IN_V51 = ["skills/ship/SKILL.md"];
 
 export const FILES_REMOVED_IN_V62 = ["docs/settings-merge-three-way-design.md"];
 
+export const FILES_REMOVED_IN_V72 = [
+  "hooks/README.md",
+  "hooks/hooks.json",
+  "hooks/verification-check.md",
+];
+
 export async function seedRemovedFiles(
   claudeDir: string,
   managedFiles?: Record<string, string>,
@@ -194,6 +200,7 @@ export async function seedRemovedFiles(
     ...FILES_REMOVED_IN_V46,
     ...FILES_REMOVED_IN_V51,
     ...FILES_REMOVED_IN_V62,
+    ...FILES_REMOVED_IN_V72,
   ]) {
     await mkdir(dirname(join(claudeDir, path)), { recursive: true });
     await writeFile(join(claudeDir, path), bytes);
@@ -262,7 +269,7 @@ export async function installHistoricalClaudeFiles(
   const commit = commits[0] as string;
   const staging = join(home, "historical-source");
   const archive = join(home, "historical-source.tar");
-  const selected = [
+  const candidates = [
     "CLAUDE-FULL.md",
     "AGENTS.md",
     "agents",
@@ -277,6 +284,13 @@ export async function installHistoricalClaudeFiles(
     "tsconfig.json",
     "bun.lock",
   ];
+  const present = new Set(
+    (await gitBytes(sourceDir, ["ls-tree", "--name-only", commit]))
+      .toString("utf8")
+      .split("\n")
+      .filter(Boolean),
+  );
+  const selected = candidates.filter((path) => present.has(path));
   await mkdir(staging);
   await writeFile(
     archive,
