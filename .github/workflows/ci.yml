@@ -132,7 +132,7 @@ jobs:
       - name: Run install E2E tests (HOME=tmpdir, CC_SKIP_DEPS=1)
         run: >-
           bun test tests/install-e2e-bootstrap.test.ts tests/install-e2e-ownership.test.ts
-          tests/install-e2e-upgrades.test.ts tests/golden-migrations.test.ts
+          tests/install-e2e-upgrades.test.ts tests/golden-migrations.test.ts tests/plugin-install-guard.test.ts
 
   install-bash-bootstrap:
     # Smoke test setup.sh's bootstrap path (the bash wrapper that ensures
