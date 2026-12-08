@@ -94,12 +94,14 @@ export function descendantPids(root: number, snapshot: string): ProcessIdentity[
 
 function killWindowsProcessTree(rootId: number): void {
   if (!Number.isSafeInteger(rootId)) return;
-  Bun.spawnSync(
-    [
-      "powershell",
-      "-NoProfile",
-      "-Command",
-      `[long]$rootId = ${rootId}
+  let finished = false;
+  try {
+    const result = Bun.spawnSync(
+      [
+        "powershell",
+        "-NoProfile",
+        "-Command",
+        `[long]$rootId = ${rootId}
       $createdById = @{}
       $childrenOf = @{}
       foreach ($entry in (Get-CimInstance Win32_Process)) {
@@ -135,13 +137,29 @@ function killWindowsProcessTree(rootId: number): void {
           Stop-Process -Id $processId -Force -ErrorAction SilentlyContinue
         }
       }`,
-    ],
-    {
-      stdout: "ignore",
-      stderr: "ignore",
-      timeout: WINDOWS_SNAPSHOT_TIMEOUT_MS,
-    },
-  );
+      ],
+      {
+        stdout: "ignore",
+        stderr: "ignore",
+        timeout: WINDOWS_SNAPSHOT_TIMEOUT_MS,
+      },
+    );
+    finished = result.exitCode !== null && !result.signalCode;
+  } catch {
+    // Falls through to the plain tree kill.
+  }
+  // PowerShell never ran to completion, so the tree kill may not have run.
+  if (!finished) {
+    try {
+      Bun.spawnSync(["taskkill", "/T", "/F", "/PID", String(rootId)], {
+        stdout: "ignore",
+        stderr: "ignore",
+        timeout: TREE_KILL_TIMEOUT_MS,
+      });
+    } catch {
+      // The kill of the root still runs.
+    }
+  }
 }
 
 /** Kill `proc` and the processes it started. */
