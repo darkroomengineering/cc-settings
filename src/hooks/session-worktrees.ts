@@ -1,7 +1,8 @@
 #!/usr/bin/env bun
-import { appendFile, readFile, realpath, rename, stat, unlink } from "node:fs/promises";
+import { appendFile, lstat, readFile, realpath, rename, stat, unlink } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
-import { isAbsolute, join, relative, sep } from "node:path";
+import { basename, isAbsolute, join, relative, sep } from "node:path";
+import { pruneStaleFiles } from "../lib/artifact-store.ts";
 import {
   type HookIO,
   isPlainObject,
@@ -27,6 +28,29 @@ async function ifPresent<T>(operation: () => Promise<T>): Promise<T | undefined>
 
 function log(error: unknown): void {
   console.error(`[session-worktrees] ${error instanceof Error ? error.message : String(error)}`);
+}
+
+export async function sweepStaleWorktreeTmp(dir: string, maxAgeDays: number): Promise<void> {
+  const pattern =
+    /^(?:session-worktrees-[0-9a-f]+\.jsonl(?:\.claimed)?|worktree-cleanup-([0-9a-f]+)\.lock\.sqlite(?:-journal|-wal|-shm)?)$/;
+  const stale = (await pruneStaleFiles(dir, pattern, maxAgeDays)).map((file) => ({
+    file,
+    lockHash: pattern.exec(basename(file))?.[1],
+  }));
+  await Promise.all(
+    stale.filter(({ lockHash }) => !lockHash).map(({ file }) => unlink(file).catch(() => {})),
+  );
+  await Promise.all(
+    stale.map(async ({ file, lockHash }) => {
+      if (!lockHash) return;
+      const ledger = join(dir, `session-worktrees-${lockHash}.jsonl`);
+      try {
+        if (await ifPresent(() => lstat(ledger))) return;
+        if (await ifPresent(() => lstat(`${ledger}.claimed`))) return;
+        await unlink(file);
+      } catch {}
+    }),
+  );
 }
 
 export function cleanArgs(paths: string[]): string[] {
@@ -94,7 +118,7 @@ async function record(file: string, path: unknown): Promise<void> {
   );
 }
 
-async function recordedPaths(file: string): Promise<string[]> {
+async function recordedPaths(file: string): Promise<{ paths: string[]; failed: boolean }> {
   const text = await readFile(file, "utf8");
   const paths = new Set<string>();
   for (const line of text.split("\n")) {
@@ -106,14 +130,19 @@ async function recordedPaths(file: string): Promise<string[]> {
       log(error);
     }
   }
+  let failed = false;
   const roots = await Promise.all(
     [...paths].map(async (path) => {
-      const root = await ifPresent(() => linkedWorktree(path));
+      const root = await ifPresent(() => linkedWorktree(path)).catch((error) => {
+        log(error);
+        failed = true;
+        return null;
+      });
       // Revalidate roots so a main checkout never becomes a cleanup scope.
       return root === path ? root : null;
     }),
   );
-  return roots.filter((root) => root !== null);
+  return { paths: roots.filter((root) => root !== null), failed };
 }
 
 async function cleanupCwd(paths: string[]): Promise<string> {
@@ -182,7 +211,9 @@ async function transitionCleanup(state: Cleanup, discard: boolean): Promise<Clea
     });
     return found ? { kind: "claimed", file: claimed } : { kind: "complete" };
   }
-  if ((await clean(await recordedPaths(state.file))) === "retry") {
+  const { paths, failed } = await recordedPaths(state.file);
+  // Keep the ledger when a lookup failed so the next SessionEnd retries that path.
+  if ((await clean(paths)) === "retry" || failed) {
     return { kind: "deferred", file: state.file };
   }
   await unlink(state.file);

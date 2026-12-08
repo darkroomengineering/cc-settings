@@ -79,7 +79,6 @@ const CLAUDE_ONLY_SOURCES = [
   "src/hooks/config-guard.ts",
   "src/hooks/dispatch.ts",
   "src/hooks/linear-gate.ts",
-  "src/hooks/session-worktrees.ts",
   "src/hooks/spawn-cap.ts",
   "src/hooks/sync-reminder.ts",
   "src/hooks/test-protect.ts",

@@ -9,6 +9,7 @@ import {
   realpath,
   rm,
   stat,
+  utimes,
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -308,6 +309,23 @@ describe("session worktree ownership", () => {
 });
 
 describe("cleanup fails open", () => {
+  test("a failed Git lookup is logged, the other recorded worktrees are cleaned, and the ledger is kept for retry", async () => {
+    const broken = await worktree("broken");
+    const missing = await worktree("missing");
+    await programa();
+    await drive([created(broken), created(missing), created(linked)]);
+    gitMap[broken] = ["\0", repository, broken];
+    gitMap[missing] = [join(home, "missing-gitdir"), repository, missing];
+
+    const [step] = await drive([event("SessionEnd")]);
+
+    expect(step?.errors).toEqual([expect.stringContaining("[session-worktrees]")]);
+    expect(await calls()).toEqual([
+      ["storage", "clean", "--path", linked, "--now", "--include-external", "--json"],
+    ]);
+    expect(await stateFiles()).toHaveLength(1);
+  });
+
   test("the hook leaves its target and retains the claimed ledger until Programa finishes", async () => {
     await programa();
     await drive([created(linked)]);
@@ -408,5 +426,49 @@ describe("cleanup fails open", () => {
     expect(steps.flatMap((step) => step.output)).toEqual(["Removed 2 merged worktrees"]);
     expect(steps.flatMap((step) => step.errors)).toEqual([]);
     expect(await stateFiles()).toEqual([]);
+  });
+});
+
+describe("worktree tmp sweep", () => {
+  test("stale ledgers and orphaned locks expire while surviving ledgers protect their locks", async () => {
+    const stale = [
+      "session-worktrees-aa.jsonl",
+      "session-worktrees-aa.jsonl.claimed",
+      "worktree-cleanup-aa.lock.sqlite",
+      "worktree-cleanup-aa.lock.sqlite-journal",
+      "worktree-cleanup-aa.lock.sqlite-wal",
+      "worktree-cleanup-aa.lock.sqlite-shm",
+      "worktree-cleanup-bb.lock.sqlite",
+    ];
+    const fresh = [
+      "session-worktrees-cc.jsonl",
+      "session-worktrees-dd.jsonl.claimed",
+      "worktree-cleanup-ee.lock.sqlite",
+    ];
+    const retained = [
+      "worktree-cleanup-cc.lock.sqlite",
+      "worktree-cleanup-dd.lock.sqlite-shm",
+      "worktree-cleanup-ff.lock.sqlite",
+      "worktree-ledgers.lock.sqlite",
+      "worktree-ledgers.lock.sqlite-wal",
+      "unrelated.txt",
+    ];
+    const failedUnlink = "session-worktrees-ff.jsonl";
+    const old = new Date(Date.now() - 8 * 24 * 60 * 60 * 1000);
+    await mkdir(join(tmp, failedUnlink), { recursive: true });
+    await utimes(join(tmp, failedUnlink), old, old);
+    await Promise.all(fresh.map((name) => writeFile(join(tmp, name), "")));
+    await Promise.all(
+      [...stale, ...retained].map(async (name) => {
+        const path = join(tmp, name);
+        await writeFile(path, "");
+        await utimes(path, old, old);
+      }),
+    );
+
+    const { sweepStaleWorktreeTmp } = await import("../src/hooks/session-worktrees.ts");
+    await sweepStaleWorktreeTmp(tmp, 7);
+
+    expect((await readdir(tmp)).sort()).toEqual([...fresh, ...retained, failedUnlink].sort());
   });
 });

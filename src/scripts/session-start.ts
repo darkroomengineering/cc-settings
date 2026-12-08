@@ -19,6 +19,7 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { basename, join } from "node:path";
+import { sweepStaleWorktreeTmp } from "../hooks/session-worktrees.ts";
 import { pruneArtifacts, pruneStaleFiles } from "../lib/artifact-store.ts";
 import { type EngineDescriptor, resolveEngine } from "../lib/code-intel-engine.ts";
 import { runGit } from "../lib/git.ts";
@@ -365,6 +366,7 @@ await Promise.all([
   // Older skills also wrote this marker without a session suffix.
   unlink(join(tmpDir, "heavy-skill-active")).catch(() => {}),
   ...staleSessionFiles.map((f) => unlink(f).catch(() => {})),
+  sweepStaleWorktreeTmp(tmpDir, 7).catch(() => {}),
 ]);
 
 // Prune stale entries from the MCP needs-auth cache so OAuth servers whose

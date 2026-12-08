@@ -313,4 +313,5 @@ export const CODEX_RUNTIME_MANIFEST_RECORDS: readonly RuntimeManifestRecord[] = 
     removed: ["hooks/README.md", "hooks/hooks.json", "hooks/verification-check.md"],
   },
   { version: 57, added: ["src/lib/sync-targets.ts", "src/schemas/sync-targets.ts"], removed: [] },
+  { version: 58, added: ["src/hooks/session-worktrees.ts"], removed: [] },
 ];
