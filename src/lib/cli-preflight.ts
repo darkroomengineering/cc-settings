@@ -4,9 +4,19 @@
 // Never blocks install. Also exposed as a standalone script via
 // src/scripts/check-cli-tools.ts.
 
-import { palette, warn } from "./colors.ts";
+import { info, palette, progressOk, warn } from "./colors.ts";
+import type { Profile } from "./light-profile.ts";
+import {
+  installCommands,
+  LINK_STEP,
+  missingPieces,
+  type OnePasswordPlatform,
+  type OnePasswordProbe,
+  probeOnePassword,
+} from "./onepassword.ts";
 import { detectSystemPM, type SystemPM } from "./packages.ts";
 import { type OS, os } from "./platform.ts";
+import { isInteractive, promptYn } from "./prompts.ts";
 
 export type CliTool = {
   name: string;
@@ -145,5 +155,96 @@ export function printPreflightReport(result: ReturnType<typeof checkCliTools>): 
     const hint = installHint(tool);
     warn(`${tool.name}  ${palette.dim}${tool.purpose}${palette.reset}`);
     console.log(`  ${palette.dim}→ ${hint}${palette.reset}`);
+  }
+}
+
+// --- 1Password ---------------------------------------------------------------
+//
+// Checked apart from RECOMMENDED_TOOLS: the desktop app is not a PATH binary,
+// and only macOS (brew) and Windows (winget) have an install to offer. The
+// question is asked with the other setup questions, before the install; the
+// nightly auto-update has no TTY, so it only ever warns.
+
+export interface OnePasswordSetup {
+  probe: () => Promise<OnePasswordProbe | null>;
+  interactive: () => boolean;
+  ask: (question: string) => Promise<boolean>;
+  /** brew (macOS) or winget (Windows) is on PATH. */
+  installer: (platform: OnePasswordPlatform) => boolean;
+  /** Runs an install with the terminal attached, so brew or winget can ask for a password. */
+  run: (argv: string[]) => Promise<number>;
+}
+
+const onePasswordSetup: OnePasswordSetup = {
+  probe: probeOnePassword,
+  interactive: isInteractive,
+  ask: (question) => promptYn(question, false),
+  installer: (platform) => Bun.which(platform === "macos" ? "brew" : "winget") !== null,
+  run: async (argv) => {
+    try {
+      return await Bun.spawn(argv, { stdin: "inherit", stdout: "inherit", stderr: "inherit" })
+        .exited;
+    } catch {
+      return -1;
+    }
+  },
+};
+
+function onePasswordApplies(profile: Profile): boolean {
+  return profile === "full" && process.env.CC_SKIP_DEPS !== "1";
+}
+
+/** Asks whether to install the missing 1Password pieces. Undefined when no
+ *  question applies: nothing missing, no TTY, or no brew/winget. */
+export async function askOnePasswordUpfront(
+  profile: Profile,
+  setup: OnePasswordSetup = onePasswordSetup,
+): Promise<boolean | undefined> {
+  if (!onePasswordApplies(profile) || !setup.interactive()) return undefined;
+  try {
+    const probe = await setup.probe();
+    const missing = probe && missingPieces(probe);
+    if (!probe || !missing || !setup.installer(probe.platform)) return undefined;
+    return await setup.ask(
+      `Install ${missing.what} so agents can load secrets without seeing them (${missing.install})?`,
+    );
+  } catch {
+    return undefined;
+  }
+}
+
+/** Dependencies-phase half: installs on a yes, otherwise warns with the
+ *  command. Never throws and never fails the install. */
+export async function onePasswordPreflight(
+  profile: Profile,
+  answer: boolean | undefined,
+  setup: OnePasswordSetup = onePasswordSetup,
+): Promise<void> {
+  if (!onePasswordApplies(profile)) return;
+  try {
+    const probe = await setup.probe();
+    if (!probe) return;
+    const missing = missingPieces(probe);
+    if (missing && answer === true) {
+      for (const argv of installCommands(probe)) {
+        const line = argv.join(" ");
+        const code = await setup.run(argv);
+        if (code === 0) progressOk(line);
+        else warn(`1Password install failed (exit ${code}); run \`${line}\` to retry`);
+      }
+      info(`1Password: link the CLI with ${LINK_STEP}.`);
+      return;
+    }
+    if (missing) {
+      console.log("");
+      warn(
+        `1Password: ${missing.what} ${missing.verb} not installed. Agents use it to load secrets without seeing them.`,
+      );
+      console.log(`  ${palette.dim}→ ${missing.install}${palette.reset}`);
+      return;
+    }
+    if (!probe.linked) info(`1Password: link the CLI with ${LINK_STEP}.`);
+  } catch {
+    // A failed probe must not cost the install.
   }
 }

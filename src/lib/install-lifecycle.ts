@@ -28,7 +28,7 @@ import {
 } from "./claude-install-ownership.ts";
 import { installDependencies, installPinnedTools } from "./claude-install-settings.ts";
 import { currentClaudeManagedSourceFiles } from "./claude-managed-file-manifests.ts";
-import { checkCliTools, printPreflightReport } from "./cli-preflight.ts";
+import { checkCliTools, onePasswordPreflight, printPreflightReport } from "./cli-preflight.ts";
 import type { EngineDescriptor } from "./code-intel-engine.ts";
 import {
   codexInstallPaths,
@@ -717,6 +717,7 @@ export async function runSelectedUninstall(
  *  undefined means the question was not asked. */
 export interface OptionalToolAnswers {
   rsrc?: boolean;
+  onePassword?: boolean;
 }
 
 /**
@@ -752,6 +753,7 @@ export async function runFullInstall(
   await installPinnedTools(args.profile);
   await installRsrc(args.profile, optionalTools.rsrc, args.fresh);
   printPreflightReport(checkCliTools());
+  await onePasswordPreflight(args.profile, optionalTools.onePassword);
 
   await assertClaudeLifecycleOwnershipUnchanged(ownershipSnapshot);
   if (backup) {

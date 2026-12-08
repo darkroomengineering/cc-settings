@@ -817,6 +817,7 @@ describe("install E2E — uninstall ownership", () => {
             "src/lib/jev.ts",
             "src/lib/knowledge-hint.ts",
             "src/lib/needs-me.ts",
+            "src/lib/onepassword.ts",
             "src/lib/personal-overrides.ts",
             "src/lib/process-tree.ts",
             "src/lib/prose-question.ts",
