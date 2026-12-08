@@ -36,7 +36,7 @@ async function runHook(
       new Response(child.stdout).text(),
       new Response(child.stderr).text(),
     ]);
-    return { code, result: raw.trim() === "" ? null : JSON.parse(raw), stderr };
+    return { code, result: raw.trim() === "" ? undefined : JSON.parse(raw), stderr };
   } finally {
     await rm(home, { recursive: true, force: true });
   }
@@ -63,7 +63,7 @@ test("translates a shared hook exit 2 block into an Antigravity denial", async (
 test("leaves ordinary tool permission decisions to Antigravity", async () => {
   const result = await runHook("safety-net", commandPayload("git status"));
   expect(result.code).toBe(0);
-  expect(result.result).toBeNull();
+  expect(result.result).toBeUndefined();
 });
 
 test.each(["", join(REPO, "package.json", "unavailable")])(
@@ -81,7 +81,7 @@ test.each(["", join(REPO, "package.json", "unavailable")])(
       "visual-proof",
       commandPayload("gh pr create --body-file ./body.md", cwd),
     );
-    expect(bodyFile.result).toBeNull();
+    expect(bodyFile.result).toBeUndefined();
     const stdinBody = await runHook(
       "visual-proof",
       commandPayload("gh pr create --body-file -", cwd),
@@ -125,13 +125,13 @@ test("ports shell configuration asks and GitHub submission blocks", async () => 
 test("fails open on malformed JSON and an unexpected guard exit", async () => {
   const malformed = await runHook("safety-net", "not json");
   expect(malformed.code).toBe(0);
-  expect(malformed.result).toBeNull();
+  expect(malformed.result).toBeUndefined();
   expect(malformed.stderr).toContain("stdin must contain one JSON object");
   const crashed = await runHook("safety-net", commandPayload("git commit -m test"), {
     CC_SAFETY_TEST_CRASH: "1",
   });
   expect(crashed.code).toBe(0);
-  expect(crashed.result).toBeNull();
+  expect(crashed.result).toBeUndefined();
   expect(crashed.stderr).toContain("induced crash");
 });
 
@@ -165,13 +165,13 @@ test("asks about relative shell writes from the command's protected working dire
     }
     for (const command of ["echo '{}' > hooks.json", "(cd .agents); echo '{}' > hooks.json"]) {
       const ordinary = await runHook("config-guard", commandPayload(command, workspace));
-      expect(ordinary.result, command).toBeNull();
+      expect(ordinary.result, command).toBeUndefined();
     }
     const leftProtectedDirectory = await runHook(
       "config-guard",
       commandPayload("cd .. && echo '{}' > hooks.json", workspace, ".agents"),
     );
-    expect(leftProtectedDirectory.result).toBeNull();
+    expect(leftProtectedDirectory.result).toBeUndefined();
   } finally {
     await rm(workspace, { recursive: true, force: true });
   }
@@ -225,7 +225,7 @@ test("Test Guard asks about adding a skip marker by appending to a test that alr
       ...payload,
       toolCall: { ...payload.toolCall, args: { ...payload.toolCall.args, Append: false } },
     });
-    expect(overwritten.result).toBeNull();
+    expect(overwritten.result).toBeUndefined();
   } finally {
     await rm(workspace, { recursive: true, force: true });
   }
@@ -254,12 +254,12 @@ test("counts every requested subagent and asks when a batch crosses a threshold"
         },
         { HOME: home, USERPROFILE: home },
       );
-    expect((await invoke(29)).result).toBeNull();
+    expect((await invoke(29)).result).toBeUndefined();
     expect((await invoke(2)).result).toMatchObject({
       decision: "ask",
       reason: expect.stringContaining("[Spawn Cap]"),
     });
-    expect((await invoke(13)).result).toBeNull();
+    expect((await invoke(13)).result).toBeUndefined();
     expect((await invoke(1)).result).toMatchObject({ decision: "ask" });
   } finally {
     await rm(home, { recursive: true, force: true });
@@ -296,7 +296,7 @@ test("injects persistent guidance once per conversation and allows changed guida
     const invoke = (input: typeof payload) =>
       runHook("delegation-detector", input, { HOME: home, USERPROFILE: home });
     expect((await invoke(payload)).result).toHaveProperty("injectSteps");
-    expect((await invoke(payload)).result).toBeNull();
+    expect((await invoke(payload)).result).toBeUndefined();
     expect(
       (await invoke({ ...payload, lastUserInput: "Fan out across the repo." })).result,
     ).toHaveProperty("injectSteps");
