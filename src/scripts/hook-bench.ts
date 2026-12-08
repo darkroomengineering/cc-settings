@@ -13,8 +13,7 @@
 //
 // What it measures: process spawn through `sh -c`, Bun start, module load
 // and the hook's work, on the payload below. It does not measure Claude
-// Code's own dispatch overhead, or the Jev HTTP call in delegation-detector
-// (no TYPESAFE_API_KEY is visible to the child).
+// Code's own dispatch overhead.
 
 import { existsSync } from "node:fs";
 import { copyFile, mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";

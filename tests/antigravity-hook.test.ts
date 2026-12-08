@@ -95,13 +95,6 @@ test.each(["", join(REPO, "package.json", "unavailable")])(
       decision: "deny",
       reason: expect.stringContaining("[Safety Net]"),
     });
-    const delegation = await runHook("delegation-detector", {
-      conversationId: "workspace-free-guidance",
-      hookEventName: "PreInvocation",
-      lastUserInput: "Make this multi-file change.",
-      cwd,
-    });
-    expect(delegation.result).toHaveProperty("injectSteps");
   },
 );
 
@@ -266,48 +259,6 @@ test("counts every requested subagent and asks when a batch crosses a threshold"
   }
 });
 
-test("injects the delegation advisory at PreInvocation", async () => {
-  const result = await runHook("delegation-detector", {
-    hookEventName: "PreInvocation",
-    lastUserInput:
-      "Make this multi-file change in src/foo.ts, src/bar.ts, src/baz.ts and src/qux.ts.",
-    conversationId: "test-conversation",
-    cwd: REPO,
-  });
-  expect(result.code).toBe(0);
-  expect(result.result).toEqual({
-    injectSteps: [
-      {
-        systemMessage: { systemMessage: expect.stringContaining("Apply the delegation heuristic") },
-      },
-    ],
-  });
-});
-
-test("injects persistent guidance once per conversation and allows changed guidance", async () => {
-  const home = await mkdtemp(join(tmpdir(), "cc-antigravity-advisory-"));
-  try {
-    const payload = {
-      hookEventName: "PreInvocation",
-      lastUserInput: "Make this multi-file change.",
-      conversationId: "repeat-guidance",
-      cwd: REPO,
-    };
-    const invoke = (input: typeof payload) =>
-      runHook("delegation-detector", input, { HOME: home, USERPROFILE: home });
-    expect((await invoke(payload)).result).toHaveProperty("injectSteps");
-    expect((await invoke(payload)).result).toBeUndefined();
-    expect(
-      (await invoke({ ...payload, lastUserInput: "Fan out across the repo." })).result,
-    ).toHaveProperty("injectSteps");
-    expect(
-      (await invoke({ ...payload, conversationId: "other-conversation" })).result,
-    ).toHaveProperty("injectSteps");
-  } finally {
-    await rm(home, { recursive: true, force: true });
-  }
-});
-
 test("hook commands use the absolute install root, since Antigravity runs them from the project", () => {
   const root = join(tmpdir(), "cc-settings-runtime");
   const definition = antigravityHookDefinition(root);
@@ -317,7 +268,7 @@ test("hook commands use the absolute install root, since Antigravity runs them f
   expect(command).toContain(`--config=${join(root, "src", "bunfig.toml")}`);
   expect(() => antigravityHookDefinition(".")).toThrow(/absolute/);
   for (const entry of definition.PreToolUse) expect(entry.hooks).toHaveLength(1);
-  expect(definition.PreInvocation).toHaveLength(1);
+  expect(definition).not.toHaveProperty("PreInvocation");
 });
 
 test("dispatches run-command and edit-file batches in one process with deny beating ask", async () => {

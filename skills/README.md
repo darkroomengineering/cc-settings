@@ -29,6 +29,8 @@ dynamic workflows require Claude Code.
 
 Never invoke the Claude-to-Codex bridge from Codex. Never spawn `codex-verifier`
 or call `codex-run.ts` from inside Codex.
+For a cross-model opinion, use the [shared route](../AGENTS.md#code-review-rules)
+and choose by the family that authored the work.
 
 Create each fresh agent with `spawn_agent`, deliver context to a running agent with
 `send_message`, and trigger another turn on an idle agent with `followup_task`.

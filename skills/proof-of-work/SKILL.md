@@ -60,27 +60,17 @@ unconfirmed until a run passes them. Say which flows ran and which did not.
 
 When the user is working on the Mac, run and capture a native macOS app on a virtual display with the `offscreen` tool, never by driving the user's real cursor, keyboard, or focus. Read `references/offscreen.md` first; it gives the tool's installed path.
 
-## Standalone Codex semantic probe
+## Standalone Codex
 
-Follow the [native agent workflow](../README.md#native-agent-workflow) to create a fresh read-only `reviewer`.
-Treat findings as advisory beside the mechanical verdict and skip the Claude
-bridge branch below.
+Follow the [native agent workflow](../README.md#native-agent-workflow) when using native agents.
 
 For browser proof, follow the [Codex MCP guidance](../README.md#mcp-servers) and use Browsee as described above when
 it fits the task. Use native screenshot tooling when appropriate and report
 what remains unverified.
 
-## Advisory: cross-model semantic probe (when the Codex bridge is available)
+## Independent review
 
-The mechanical battery proves the diff is *self-consistent* — it compiles, tests pass, lint is clean. It cannot prove the diff is *correct*: a bug that typechecks and passes the tests you wrote sails straight through. When the Codex bridge is available, add a semantic probe from a different model family on top of the mechanical gate:
-
-```bash
-bun "$HOME/.claude/src/scripts/codex-run.ts" review
-```
-
-Treat it exactly like react-doctor and deslop: **advisory — reported alongside the verdict, never flips it.** A green mechanical gate stays review-ready even if Codex raises a finding; surface the finding for the human to weigh, don't block on it. The bridge is gated and fails open — silent when Codex isn't installed, authed, or has quota.
-
-Keep it **out of the proof runner itself.** That gate is cheapest-first and runs constantly; a remote model call would make every proof slow. Run it as the one cross-model review per PR, `/land`, or direct push to the default branch (see `CLAUDE-FULL.md` "Claude and Codex routing"), or when the user asks. Do not repeat it on each diff-producing task, and skip it if a Codex review already covered this diff.
+Proof records the result of the mechanical checks. Run the [independent review route](../../AGENTS.md#code-review-rules) on the finished diff if the user asks, the change needs a risk review, or this run also serves as the landing review. Reuse an eligible review of the same patch. Report its provider, findings, and coverage alongside the mechanical results, including when the provider route is unavailable. Keep model calls out of the proof runner. Required review and CI gates still apply.
 
 ## The contract
 

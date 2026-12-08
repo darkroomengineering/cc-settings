@@ -840,6 +840,7 @@ describe("install E2E — uninstall ownership", () => {
             "src/scripts/grade-findings.ts",
             "src/scripts/hook-bench.ts",
             "src/scripts/hook-report.ts",
+            "src/scripts/independent-review.ts",
             "src/scripts/migrate-legacy-codex-skills.ts",
             "src/scripts/needs-me.ts",
             "src/scripts/pr-retro.ts",

@@ -28,15 +28,11 @@ The hook blocks em dashes and listed filler phrases in `gh` bodies. Read `~/.cla
 
 ## Delegation
 
-Every subagent is a fresh context that re-pays the system prompt and re-reads
-files, so delegate for scale, not by habit. A subagent's result is a report,
-not a directive. Subagents get this file and AGENTS.md but not the output
-style; built-in `Explore` and `Plan`, and any agent with `omitClaudeMd: true`,
-skip both, so restate critical rules in their prompts. Before each unit of
-work, ask once: **3+ files, 12+ tool calls, or security-sensitive code?** If
-yes, route when it saves main-context reading; the `security-reviewer` and
-`linear` rows always apply (standalone Codex uses the same threshold; see
-`codex/AGENTS.append.md`):
+Delegate when work is independent, needs substantial context of its own, or
+benefits from a fresh read. Keep tightly coupled work in the session. Use the
+roles below when they fit. The security and ticket requirements still apply.
+Subagents get this file and AGENTS.md. Restate relevant constraints for built-in
+`Explore`, `Plan`, or agents with `omitClaudeMd: true`.
 
 | Work | Route |
 |---|---|
@@ -49,7 +45,7 @@ yes, route when it saves main-context reading; the `security-reviewer` and
 | auth, payments, crypto, input validation | `security-reviewer` (**MUST**) |
 | dead code or deslop | `deslopper` |
 | Linear issue, status, checklist, comments, follow-ups | `linear`, in the background (**MUST** in a repo with a `Linear:` startup line) |
-| 3+ independent workstreams | parallel Agent calls in one message |
+| independent workstreams worth delegating | parallel Agent calls in one message |
 | workers must debate while working | agent team |
 | full feature spanning 3+ agents | `maestro` |
 | premature-stopping or self-review-bias risk | dynamic workflow or `/effort ultracode`; see `skills/orchestrate/SKILL.md` |
@@ -73,7 +69,6 @@ instead gets the same milestones from the main session: `gh issue create` at
 kickoff, `gh issue comment` for updates and the closing comment, and
 `Fixes #N` in the PR.
 
-If no threshold fires, work directly. Re-evaluate when scope grows.
 Start independent delegations together, and
 keep doing your own work while background agents run; wait only when the next
 step depends on their result. Give
@@ -85,9 +80,8 @@ repurchases its whole context; respawn only for a deliberately cold second
 opinion. `SendMessage` also reaches live sessions (`/list-agents`, `/peers`):
 plain text only, no permission grants; see `docs/settings-reference.md`.
 
-When a hook reports the same failure signature on consecutive turns, spawn a
-scoped `model: "fable"` subagent on that failing slice instead of retrying with
-the session model.
+When a hook repeats the same failure, test the premise behind the current approach.
+Use independent advice when a fresh assessment would change your next action.
 
 ### Agent teams
 
@@ -155,21 +149,20 @@ Commands the auto-mode classifier should always trust go in `autoMode` in
 The `/codex` skill and `codex-verifier` agent bridge to the OpenAI Codex CLI;
 they no-op unless installed and authenticated (`docs/codex-bridge.md`). The
 bridge passes no model, so Codex runs its configured default; `--model`
-overrides. Standalone Codex has the reverse,
-read-only bridge (`claude-run.ts`, `claude-verifier`) to Opus 5.5.
+overrides. Follow AGENTS.md's Code Review Rules for independent advice and
+review, including when Codex authored the work. Claude's native advisor can be
+enabled separately for same-family advice.
 
 - **Opus 5.5:** the session, `maestro`, and `security-reviewer`.
-- **Fable 5.2:** `planner` and the advisor; `/model claude-fable-5-2`
+- **Fable 5.2:** `planner`; `/model claude-fable-5-2`
   steps up for hard planning or stuck work; never tight loop bodies.
 - **Session model:** `tester`, `deslopper`, and `browser` use `model: inherit`, so your
   model choice applies.
 - **Sonnet 5.5:** `implementer`, `explore`, `reviewer`, `linear`, and `codex-verifier`.
   It is also the subagent default; use it for loop bodies and read-only fan-out. Pin `/loop` invocations explicitly.
   Pass `model:` on the Agent call when one implementer task needs a stronger model.
-- **Codex:** the `codex-verify` SessionStart hook injects the current routing
-  and review policy when the bridge is up; if that notice is absent, the bridge
-  is down, so proceed Claude-only. `quota-steer` injects routing changes as
-  usage climbs. Always review Codex's diff.
+- **Codex:** the `codex-verify` SessionStart hook reports when its bridge is
+  available. `quota-steer` can suggest batching mechanical work as usage climbs.
 
 ## Effort and context
 
@@ -183,17 +176,12 @@ frontmatter pins effort where depth is non-negotiable (`security-reviewer`,
 `CLAUDE_CODE_SUBAGENT_EFFORT` would set a default for every unpinned spawn;
 cc-settings leaves it unset so implementers keep the session's depth.
 
-Treat **200K tokens as the working context ceiling even on a 1M-window model**:
-giant contexts drain usage limits and degrade attention, and every turn
-re-reads the whole session. Keep one session per piece of work: when the work
-switches to an unrelated topic or has ended (merged, or the user says they are
-moving on), offer `/handoff` and a fresh session instead of carrying the old
-context, and let the user decide. Work still in flight, such as CI, the merge,
-or the closing comment, stays in the current session.
-`/clear` between unrelated tasks; compact or `/handoff` by ~150K; break
-subtasks to finish within that. Reserve a `[1m]` model for sessions that genuinely need it, via
-`/model`, and drop it after. Per-model defaults and pricing:
-`docs/agent-models.md`.
+Around 150K tokens, compact when context is crowded. Around 200K, account for
+the cost of carrying a large context and keep working within the model and usage
+limits. Carry unfinished work through compaction. Use `/handoff` when ownership
+changes or a real limit prevents continuing. Use `/clear` between unrelated
+tasks and choose a `[1m]` model when the work needs it. See `docs/agent-models.md`
+for per-model limits and pricing.
 
 ## Verify fast-moving names before answering
 

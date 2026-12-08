@@ -120,6 +120,10 @@ function usage(): void {
 // Codex -> Claude -> Codex would loop quota and context. The Claude-to-Codex
 // bridge only runs from a Claude session (or a plain shell), never from inside a
 // Codex thread; standalone Codex uses native agents and the claude-run.ts bridge.
+if (process.env.CC_SETTINGS_INDEPENDENT_REVIEW) {
+  console.error("Independent review cannot call another model bridge.");
+  process.exit(2);
+}
 if (process.env.CODEX_THREAD_ID || process.env.CODEX_SANDBOX) {
   console.error(
     "codex-run.ts: refusing to run inside a Codex session. Use native Codex agents, or `claude-run.ts` for a Claude opinion.",

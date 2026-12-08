@@ -50,7 +50,7 @@ not need repeated approval.
 
 | Skill and what to say | Value and output | Effects and approval | Run style and host notes |
 |---|---|---|---|
-| [`build`](../skills/build/SKILL.md): "build this feature" | Takes a feature through research, plan, implementation, tests, and review. Returns changed files and proof. | Repository write. Stops at the GO/NO-GO gate or a material scope change. | Background. Both hosts; Codex uses native research when Context7 is absent. |
+| [`build`](../skills/build/SKILL.md): "build this feature" | Defines the outcome, plans to match the work, implements, and verifies. Returns changed files and evidence. | Repository write. Asks when an answer changes the outcome or approval is required. | Background. Both hosts; Codex uses native research when Context7 is absent. |
 | [`fix`](../skills/fix/SKILL.md): "fix this bug" | Names the cause, reproduces the failure, lands the smallest fix, and verifies it. | Repository write. Bug scope stays narrow; unresolved contract changes stop. | Background. Both hosts with native agents. |
 | [`component`](../skills/component/SKILL.md): "create a Button component" | Produces a stack-aware React component in the repository's existing structure. | Repository write. Asks only when the stack or location cannot be inferred safely. | Inline. Both hosts. |
 | [`dr-init`](../skills/dr-init/SKILL.md): "start a Darkroom project" | Creates a project from the satus or novus starter and explains the chosen stack. | Creates a new directory and downloads a starter. Confirms the starter when unspecified. | Inline. Both hosts; needs network access and Git. |

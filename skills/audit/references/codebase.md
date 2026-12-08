@@ -113,16 +113,9 @@ Walk the largest files first, then the modules with the most outbound dependenci
 7. **Documentation** — README/docstrings/comments that are wrong, stale, or contradict the code; undocumented public behavior/params/errors/side effects; examples that wouldn't run.
 8. **Developer experience and feedback loop** — can a newcomer or agent build, run, test, and debug from the docs alone? Flag slow or flaky test loops, non-hermetic builds, missing CI gates, confusing errors, silent misconfig, and setup footguns.
 
-#### Phase 2b — Claude-only cross-model structural pass (when the Codex bridge is available)
+#### Phase 2b — Independent structural pass
 
-Standalone Codex skips this phase. In Claude, run the shared cross-model
-procedure (`./audit-contract.md` §1) with this mode's audit prompt:
-
-```bash
-bun "$HOME/.claude/src/scripts/codex-run.ts" ask "Audit this repository for structural problems: files over ~1000 lines, thin wrappers that don't earn their keep, logic leaked across boundaries, and duplicated abstractions. Walk the largest files and the modules with the most outbound dependencies first. Report the highest-leverage 'code judo' restructurings — ones that delete whole branches rather than rearrange them — ordered by conviction."
-```
-
-Fold Codex's findings into Phase 3 per the contract: convergence = high-conviction, divergence noted not dropped, gated and fails open.
+Use the shared procedure (`./audit-contract.md` §1) to challenge the largest structural findings and identify simpler alternatives. Include evidence about oversized files, thin wrappers, misplaced logic, or duplicated abstractions where it bears on the question. In Full mode, use the combined pass on the merged findings.
 
 #### Phase 2c — team-knowledge reconciliation (when the corpus is reachable)
 

@@ -67,7 +67,6 @@ export interface Handler extends HandlerMeta {
 // with no metadata, fails the typecheck.
 const LOADERS: Record<HandlerName, Handler["load"]> = {
   "cache-cold": () => import("./cache-cold.ts"),
-  "delegation-detector": () => import("./delegation-detector.ts"),
   "quota-steer": () => import("./quota-steer.ts"),
   "escalate-model": () => import("./escalate-model.ts"),
   "safety-net": async (allow) => {

@@ -10,6 +10,10 @@ export function measurementEnv(
   return { ...base, PROGRAMA_CLAUDE_HOOKS_DISABLED: "1" };
 }
 
+export function independentReviewEnv(): Record<string, string | undefined> {
+  return { ...measurementEnv(), CC_SETTINGS_INDEPENDENT_REVIEW: "1" };
+}
+
 // After the timeout kill, how long a caller waits for the process to exit and its
 // pipes to drain. A process the CLI started can outlive the kill and hold the pipes
 // open, so the reads are cancelled when this runs out.

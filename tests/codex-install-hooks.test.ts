@@ -55,7 +55,7 @@ describe("Codex installer lifecycle", () => {
         const expected = handlersOf(template);
         const actual = handlersOf(written);
 
-        expect(actual.length).toBe(4);
+        expect(actual.length).toBe(3);
         expect(actual.map(([event]) => event)).toEqual(expected.map(([event]) => event));
         // The installer swaps only $PLUGIN_ROOT, so the template's forward-slash tail stays (mixed separators on Windows).
         const script = `${join(codexHome, "darkroom", "source")}/src/scripts/codex-hook.ts`;
@@ -175,6 +175,11 @@ describe("Codex installer lifecycle", () => {
         const foreign = bare("echo mine");
         const seed = {
           hooks: {
+            UserPromptSubmit: [
+              bare(
+                `bun --no-env-file --config="${source}/src/bunfig.toml" "${runner}" "src/hooks/delegation-detector.ts"`,
+              ),
+            ],
             PreToolUse: [
               foreign,
               bare(`bun --no-env-file "${runner}" "src/hooks/safety-net.ts"`),
@@ -206,6 +211,7 @@ describe("Codex installer lifecycle", () => {
           .filter((hook) => hook.command.includes("codex-hook.ts"))
           .filter((hook) => !hook.command.startsWith(`"${process.execPath}" --no-env-file`));
         expect(staleLeft).toEqual([]);
+        expect(merged.hooks.UserPromptSubmit ?? []).toEqual([]);
         expect(merged.hooks.PreToolUse?.[0]).toEqual(foreign);
         const template = JSON.parse(
           await readFile(join(REPO, "codex", "hooks.json"), "utf8"),

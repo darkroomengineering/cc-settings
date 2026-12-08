@@ -610,7 +610,7 @@ describe("dispatch.ts as a process", () => {
     expect(out.hookSpecificOutput.additionalContext).toStartWith("[review] Widget.tsx edited");
   });
 
-  test("UserPromptSubmit runs its handlers and speaks through one envelope", async () => {
+  test("UserPromptSubmit does not inject delegation guidance for a broad prompt", async () => {
     const r = await run(
       "UserPromptSubmit",
       JSON.stringify({
@@ -620,9 +620,7 @@ describe("dispatch.ts as a process", () => {
       { TYPESAFE_API_KEY: undefined },
     );
     expect(r.exit).toBe(0);
-    const out = JSON.parse(r.stdout);
-    expect(out.hookSpecificOutput.hookEventName).toBe("UserPromptSubmit");
-    expect(out.hookSpecificOutput.additionalContext).toContain("Breadth signals in this prompt");
+    expect(r.stdout).toBe("");
   });
 
   test("garbage input and an unknown event", async () => {

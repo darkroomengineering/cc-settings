@@ -175,14 +175,10 @@ more agents are not useful when the work cannot be reviewed coherently.
 
 Commit for a reversible mid-task snapshot (Claude Code's built-in `/rewind` also rolls back
 conversation and file edits). Use `handoff` to transfer decisions, files,
-failures, and next actions to another session. The canonical lifecycle is:
-
-| Context use | Action |
-|---|---|
-| Below ~120K tokens | Work normally |
-| ~120-150K | Commit finished work; compact or prepare a handoff |
-| ~150-200K | Stop expanding scope and run `handoff` |
-| 200K+ | Run `handoff` immediately — past 200K input every request bills at the long-context premium |
+failures, and next actions when another session needs to take over. In Claude Code,
+~150K tokens is a prompt to compact a crowded context. At ~200K, check model-specific
+pricing and usage limits. Continue unfinished work through compaction when the model
+and remaining budget permit.
 
 ### Restrict edit scope
 

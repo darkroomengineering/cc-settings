@@ -10,6 +10,7 @@
 import { whichCommand } from "./platform.ts";
 import {
   collectText,
+  independentReviewEnv,
   KILL_DRAIN_GRACE_MS,
   killProcessTree,
   settlesWithin,
@@ -44,15 +45,16 @@ export type ClaudeBridgeVerdict =
 export function preflightClaudeBridge(
   env: Record<string, string | undefined> = process.env,
   claudeOnPath: () => boolean = () => whichCommand("claude") !== null,
+  independentRoute = false,
 ): ClaudeBridgeVerdict {
-  if (env.CLAUDECODE) {
+  if (!independentRoute && env.CLAUDECODE) {
     return {
       state: "inside-claude",
       detail:
         "claude-run.ts: refusing to run inside a Claude Code session. Use the Agent tool with a model override, or the Claude-to-Codex bridge (codex-run.ts).",
     };
   }
-  if (env.CODEX_SANDBOX_NETWORK_DISABLED === "1") {
+  if (!independentRoute && env.CODEX_SANDBOX_NETWORK_DISABLED === "1") {
     return {
       state: "network-disabled",
       detail:
@@ -89,7 +91,7 @@ export function resolveClaudeModel(
 
 /** The argv for a headless, read-only Claude call. The prompt goes over stdin
  *  so a prompt beginning with `-` can never be read as a flag. */
-export function buildClaudeArgs(model: string): string[] {
+export function buildClaudeArgs(model: string, independentRoute = false): string[] {
   return [
     "claude",
     "-p",
@@ -97,10 +99,22 @@ export function buildClaudeArgs(model: string): string[] {
     model,
     "--permission-mode",
     "dontAsk",
-    "--tools",
-    CLAUDE_BRIDGE_TOOLS.join(","),
-    "--allowedTools",
-    CLAUDE_BRIDGE_ALLOWED_TOOLS.join(","),
+    ...(independentRoute
+      ? [
+          "--safe-mode",
+          "--tools",
+          "",
+          "--strict-mcp-config",
+          "--mcp-config",
+          '{"mcpServers":{}}',
+          "--disable-slash-commands",
+        ]
+      : [
+          "--tools",
+          CLAUDE_BRIDGE_TOOLS.join(","),
+          "--allowedTools",
+          CLAUDE_BRIDGE_ALLOWED_TOOLS.join(","),
+        ]),
     "--no-session-persistence",
     "--output-format",
     "text",
@@ -112,6 +126,8 @@ export interface ClaudeRunOptions {
   model: string;
   cwd?: string;
   timeoutMs?: number;
+  // The router has checked authorship and marked model children before spawning.
+  independentRoute?: boolean;
 }
 
 export type ClaudeRunResult =
@@ -135,15 +151,16 @@ const MAX_TIMEOUT_MS = 30 * 60 * 1000;
  *  survivor still holds the pipes. Bun's own `timeout` spawn option is not used:
  *  it kills only the spawned process and leaves the pipe reads unbounded. */
 export async function runClaudePrint(opts: ClaudeRunOptions): Promise<ClaudeRunResult> {
-  const verdict = preflightClaudeBridge();
+  const verdict = preflightClaudeBridge(undefined, undefined, opts.independentRoute);
   if (verdict.state !== "available") {
     return { kind: "refused", ...verdict };
   }
   const requested = opts.timeoutMs && opts.timeoutMs > 0 ? opts.timeoutMs : DEFAULT_TIMEOUT_MS;
   const timeout = Math.min(requested, MAX_TIMEOUT_MS);
   try {
-    const proc = Bun.spawn(buildClaudeArgs(opts.model), {
+    const proc = Bun.spawn(buildClaudeArgs(opts.model, opts.independentRoute), {
       cwd: opts.cwd,
+      env: opts.independentRoute ? independentReviewEnv() : undefined,
       stdin: new Blob([opts.prompt]),
       stdout: "pipe",
       stderr: "pipe",

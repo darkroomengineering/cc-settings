@@ -89,6 +89,7 @@ export function isPlainObject(v: unknown): v is Record<string, unknown> {
 // "./plans" until it was removed: it wrote plan files into every repo, client
 // repos included.
 export const RETIRED_SCALAR_DEFAULTS: Readonly<Record<string, unknown>> = {
+  advisorModel: "claude-fable-5-2",
   plansDirectory: "./plans",
 };
 

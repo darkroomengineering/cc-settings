@@ -1,8 +1,10 @@
 # Functional DAG
 
-Every plan opens with one. It is the recipe-table form popularized by *Cooking for
-Engineers*: inputs down the left, operations merging rightward, exactly one dish at the
-end.
+Use a Functional DAG when a plan needs to show real dependencies, rollout order, or
+parallel ownership. A straightforward sequence can use prose or an ordered list
+with a completion check. The diagram follows the recipe-table form popularized by
+*Cooking for Engineers*, with inputs on the left, operations merging rightward,
+and one verification node at the end.
 
 A bullet list hides the two things a plan exists to answer — **what must be finished
 before this step can start**, and **what can run at the same time**. A DAG shows both in

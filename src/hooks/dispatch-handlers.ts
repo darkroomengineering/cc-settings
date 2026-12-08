@@ -19,10 +19,7 @@ export interface HandlerMeta {
 /** Handlers per event in the order the config ran them. */
 export const HANDLER_META = {
   UserPromptSubmit: [
-    // First: a bounded transcript read, so a slow Jev call in
-    // delegation-detector cannot spend the entry budget and skip its warning.
     { name: "cache-cold", timeoutS: 3 },
-    { name: "delegation-detector", timeoutS: 3 },
     { name: "quota-steer", timeoutS: 3 },
     { name: "escalate-model", timeoutS: 3 },
   ],
