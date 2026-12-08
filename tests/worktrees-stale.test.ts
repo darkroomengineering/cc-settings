@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, realpath, rm, truncate, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, realpath, rm, truncate, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -17,8 +17,13 @@ async function git(cwd: string, args: string[], date?: string) {
   return result.text().trim();
 }
 
-async function run(args: string[], cwd = repo, input?: Record<string, unknown>) {
-  const proc = Bun.spawn([process.execPath, SCRIPT, ...args], {
+async function run(
+  args: string[],
+  cwd = repo,
+  input?: Record<string, unknown>,
+  bunArgs: string[] = [],
+) {
+  const proc = Bun.spawn([process.execPath, ...bunArgs, SCRIPT, ...args], {
     cwd,
     env: { ...process.env, HOME: home, USERPROFILE: home, CC_SETTINGS_HOME: join(home, ".claude") },
     stdin: input ? new Blob([JSON.stringify(input)]) : "ignore",
@@ -95,6 +100,37 @@ describe.skipIf(process.platform === "win32")("stale worktrees (lsof)", () => {
     ).toBeGreaterThanOrEqual(4096);
     expect(await report(["--root", root], root)).toEqual(await report());
     expect((await run([])).stdout).toContain("Total reclaimable (apparent size)");
+  }, 30_000);
+
+  test("reports detached worktrees only when a persistent ref contains their HEAD", async () => {
+    const unreachable = await add("unreachable", "--detach");
+    await git(
+      unreachable,
+      ["commit", "--allow-empty", "-m", "only on detached HEAD"],
+      "2000-01-01T00:00:00Z",
+    );
+    const reachable = await add("reachable", "--detach");
+
+    expect((await report()).worktrees).toEqual([
+      expect.objectContaining({ path: reachable, reason: "detached" }),
+    ]);
+  }, 30_000);
+
+  test("keeps ignored dotenv files and removes worktrees with only disposable ignored paths", async () => {
+    await writeFile(join(repo, ".git", "info", "exclude"), ".env\n");
+    const protectedPath = await add("dotenv", "-b", "dotenv");
+    const dotenv = join(protectedPath, ".env");
+    await writeFile(dotenv, "LOCAL_SETTING=keep\n");
+    const disposable = await add("dependencies", "-b", "dependencies");
+    await mkdir(join(disposable, "node_modules"));
+    await writeFile(join(disposable, "node_modules", "artifact"), "cache\n");
+
+    expect((await report()).worktrees).toEqual([expect.objectContaining({ path: disposable })]);
+    expect((await report(["--remove"])).worktrees).toEqual([
+      expect.objectContaining({ path: disposable, removed: true }),
+    ]);
+    expect(existsSync(dotenv)).toBe(true);
+    expect(existsSync(disposable)).toBe(false);
   }, 30_000);
 
   test("removes clean stale worktrees and only deletes branches merged into the default ref", async () => {
@@ -176,7 +212,47 @@ describe.skipIf(process.platform === "win32")("stale worktrees (lsof)", () => {
       hint = (await run(["--session-start"], root, { cwd: repo })).stdout;
     }
     expect(hint.trim().split("\n")).toHaveLength(1);
-    expect(JSON.parse(hint).systemMessage).toContain("bun run worktrees:stale");
+    const { systemMessage } = JSON.parse(hint);
+    expect(systemMessage).toContain(
+      'bun --no-env-file --config="$HOME/.claude/src/bunfig.toml" "$HOME/.claude/src/scripts/worktrees-stale.ts"',
+    );
+    expect(systemMessage).not.toContain("bun run worktrees:stale");
     expect(existsSync(stale)).toBe(true);
   }, 25_000);
+
+  test.each(["abort", "error"])(
+    "SessionStart leaves no negative cache after a scan %s",
+    async (failure) => {
+      await add("stale", "-b", "stale");
+      const preload = join(root, "fail-scan.ts");
+      await writeFile(
+        preload,
+        `
+      const failure = ${JSON.stringify(failure)};
+      const controller = new AbortController();
+      AbortSignal.timeout = () => controller.signal;
+      const spawn = Bun.spawn;
+      Bun.spawn = (args, options) => {
+        if (!args.includes("worktree") || !args.includes("list")) return spawn(args, options);
+        console.log("interrupting worktree scan");
+        if (failure === "error") return spawn([process.execPath, "-e", "process.exit(1)"], options);
+        const proc = spawn(args, options);
+        controller.abort();
+        return proc;
+      };
+        `,
+      );
+
+      expect(
+        await run(["--refresh-session-cache"], repo, undefined, ["--preload", preload]),
+      ).toEqual({
+        exit: 0,
+        stdout: "interrupting worktree scan\n",
+        stderr: "",
+      });
+      const cache = join(home, ".claude", "tmp", "worktrees-stale");
+      expect((await readdir(cache)).filter((name) => name.endsWith(".json"))).toEqual([]);
+    },
+    30_000,
+  );
 });

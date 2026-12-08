@@ -16,6 +16,15 @@ const HINT_BYTES = 5 * GIB;
 const CACHE_TTL = 15 * 60 * 1000;
 const ROOT_DEPTH = 4;
 const BUILD_DIRS = new Set(["node_modules", ".next", "dist", "build", "target", ".turbo"]);
+const DISPOSABLE_IGNORED_DIRS = new Set([
+  ...BUILD_DIRS,
+  "coverage",
+  ".cache",
+  "out",
+  ".vercel",
+  ".svelte-kit",
+  "DerivedData",
+]);
 const LOCAL_BRANCH = "refs/heads/";
 
 interface Worktree {
@@ -107,18 +116,22 @@ async function statIfPresent(path: string) {
   }
 }
 
-async function* findRepos(dir: string, depth = 0): AsyncGenerator<string> {
-  if (await statIfPresent(join(dir, ".git"))) yield dir;
-  if (depth === ROOT_DEPTH) return;
-  for await (const entry of await opendir(dir)) {
-    if (
-      entry.isDirectory() &&
-      entry.name !== ".git" &&
-      entry.name !== ".git-cow" &&
-      !BUILD_DIRS.has(entry.name)
-    ) {
-      yield* findRepos(join(dir, entry.name), depth + 1);
+async function* findRepos(dir: string, errors: string[], depth = 0): AsyncGenerator<string> {
+  try {
+    if (await statIfPresent(join(dir, ".git"))) yield dir;
+    if (depth === ROOT_DEPTH) return;
+    for await (const entry of await opendir(dir)) {
+      if (
+        entry.isDirectory() &&
+        entry.name !== ".git" &&
+        entry.name !== ".git-cow" &&
+        !BUILD_DIRS.has(entry.name)
+      ) {
+        yield* findRepos(join(dir, entry.name), errors, depth + 1);
+      }
     }
+  } catch (error) {
+    errors.push(`${JSON.stringify(dir)}: ${errorMessage(error)}`);
   }
 }
 
@@ -229,6 +242,15 @@ async function processCwds(signal?: AbortSignal): Promise<string[]> {
   return paths;
 }
 
+async function headReachable(repo: string, head: string, signal?: AbortSignal): Promise<boolean> {
+  const refs = await git(
+    repo,
+    ["for-each-ref", "--contains", head, "--count=1", "refs/heads", "refs/tags", "refs/remotes"],
+    signal,
+  );
+  return checked(refs, "git for-each-ref --contains").trim().length > 0;
+}
+
 async function staleReason(
   repo: string,
   entry: Worktree,
@@ -237,6 +259,7 @@ async function staleReason(
   cutoff: number,
   signal?: AbortSignal,
 ): Promise<Reason | undefined> {
+  if (entry.detached && !(await headReachable(repo, entry.head, signal))) return;
   if (entry.prunable) return "prunable";
   if (entry.detached) return "detached";
   if (entry.branch && merged.has(entry.branch)) return "merged";
@@ -264,10 +287,23 @@ async function cleanPath(entry: Worktree, common: string, cwds: string[], signal
   if ((await realpath(top.stdout.slice(path.length + 1, -1))) !== common) return;
   const status = await git(
     path,
-    ["status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none"],
+    [
+      "status",
+      "--porcelain",
+      "-z",
+      "--ignored=matching",
+      "--untracked-files=normal",
+      "--ignore-submodules=none",
+    ],
     signal,
   );
-  if (!checked(status, "git status")) return path;
+  for (const record of checked(status, "git status").split("\0")) {
+    if (!record) continue;
+    if (!record.startsWith("!! ")) return;
+    const directories = record.slice(3).split("/").slice(0, -1);
+    if (!directories.some((directory) => DISPOSABLE_IGNORED_DIRS.has(directory))) return;
+  }
+  return path;
 }
 
 async function measure(path: string, signal?: AbortSignal) {
@@ -374,7 +410,8 @@ async function remove(row: StaleWorktree, entry: Worktree, base: string | undefi
     latest.branch !== entry.branch ||
     latest.detached !== entry.detached ||
     latest.prunable !== entry.prunable ||
-    !(await cleanPath(latest, await commonDir(row.repo), await processCwds()))
+    !(await cleanPath(latest, await commonDir(row.repo), await processCwds())) ||
+    (latest.detached && !(await headReachable(row.repo, latest.head)))
   )
     throw new Error("worktree changed or became busy during the scan");
 
@@ -455,15 +492,19 @@ async function refreshSessionCache() {
   try {
     if ((await cachedHint(cache)) !== undefined) return;
     let bytes = 0;
+    const errors: string[] = [];
     try {
-      for await (const { row } of scan([cwd], cwd, DEFAULT_DAYS, [], signal)) {
+      for await (const { row } of scan([cwd], cwd, DEFAULT_DAYS, errors, signal)) {
         bytes += row.apparentBytes;
         if (bytes > HINT_BYTES) break;
       }
     } catch (error) {
       if (!signal.aborted) throw error;
     }
-    await writeState(cache, { checkedAt: Date.now(), hint: bytes > HINT_BYTES });
+    const hint = bytes > HINT_BYTES;
+    if (hint || (!signal.aborted && !errors.length)) {
+      await writeState(cache, { checkedAt: Date.now(), hint });
+    }
   } finally {
     await release();
   }
@@ -478,7 +519,7 @@ async function sessionStart() {
     console.log(
       JSON.stringify({
         systemMessage:
-          'Stale worktrees in this repo exceed 5 GiB apparent size. Run bun run worktrees:stale from cc-settings, or run bun --no-env-file --config="$HOME/.claude/src/bunfig.toml" "$HOME/.claude/src/scripts/worktrees-stale.ts" here.',
+          'Stale worktrees in this repo exceed 5 GiB apparent size. Run bun --no-env-file --config="$HOME/.claude/src/bunfig.toml" "$HOME/.claude/src/scripts/worktrees-stale.ts" here.',
       }),
     );
   } else if (hint === undefined) {
@@ -515,7 +556,7 @@ async function main() {
   const candidates = [];
   try {
     for await (const { row, entry, base } of scan(
-      root === undefined ? [cwd] : findRepos(resolve(root)),
+      root === undefined ? [cwd] : findRepos(resolve(root), errors),
       cwd,
       days,
       errors,
