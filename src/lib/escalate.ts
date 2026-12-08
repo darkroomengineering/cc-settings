@@ -1,11 +1,13 @@
 // Pure decision logic + state IO for escalate-model.ts (UserPromptSubmit).
 // Mirrors quota.ts's split: pure functions here, the hook does IO + wiring.
 
+import { SQLiteError } from "bun:sqlite";
 import { isPlainObject, readState, withStateLock, writeState } from "./hook-runtime.ts";
 import type { SignatureEntry, SignatureMap } from "./problem-signature.ts";
 import type { QuotaBand } from "./quota.ts";
 
 export const ESCALATE_STATE_FILE = "escalate-model-state.json";
+const BOOKKEEPING_LOCK_WAIT_MS = 500;
 
 /** Cannot speak twice within this window even for a different signature —
  *  one advisory nudge per debounce window, not one per repeated-failure type.
@@ -220,10 +222,18 @@ function reduceEscalation(
 
 export function reserveEscalation(request: EscalationRequest): Promise<TopSignature | null> {
   if (Object.keys(request.signatures).length === 0) return Promise.resolve(null);
-  return withStateLock(ESCALATE_STATE_FILE, async () => {
-    const result = reduceEscalation(await readEscalateState(), request, Date.now());
-    if (result.kind === "silent") return null;
-    await writeState(ESCALATE_STATE_FILE, result.state);
-    return result.top;
+  return withStateLock(
+    ESCALATE_STATE_FILE,
+    async () => {
+      const result = reduceEscalation(await readEscalateState(), request, Date.now());
+      if (result.kind === "silent") return null;
+      await writeState(ESCALATE_STATE_FILE, result.state);
+      return result.top;
+    },
+    undefined,
+    BOOKKEEPING_LOCK_WAIT_MS,
+  ).catch((error: unknown) => {
+    if (error instanceof SQLiteError && error.code === "SQLITE_BUSY") return null;
+    throw error;
   });
 }

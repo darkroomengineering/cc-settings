@@ -248,4 +248,14 @@ async function main(): Promise<number> {
   return 0;
 }
 
-process.exit(await withStateLock(basename(BACKOFF_PATH), main, dirname(BACKOFF_PATH)));
+const result = await withStateLock(
+  basename(BACKOFF_PATH),
+  () => main().catch((error: unknown) => ({ error })),
+  dirname(BACKOFF_PATH),
+).catch((error: unknown) => {
+  const detail = String(error).split(/\r?\n/, 1)[0];
+  process.stderr.write(`[prune-mcp-auth-cache] could not lock backoff state: ${detail}\n`);
+  return 0;
+});
+if (typeof result !== "number") throw result.error;
+process.exit(result);

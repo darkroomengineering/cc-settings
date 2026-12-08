@@ -244,6 +244,14 @@ async function publishVerdict(observation: VerdictObservation): Promise<CodexVer
   });
 }
 
+async function tryPublishInconclusiveVerdict(checkedAt: string): Promise<void> {
+  try {
+    await publishVerdict({ kind: "inconclusive-execution", checkedAt });
+  } catch (error) {
+    process.stderr.write(`[codex] could not publish verdict: ${firstLine(String(error))}\n`);
+  }
+}
+
 /** Run the cheap check, reconcile with the cache, persist, and return the verdict.
  *  Shared by the SessionStart hook (for the badge) and the preflight gate.
  *  When the cached verdict is "available" and still within AVAILABLE_TTL_MS, the
@@ -444,7 +452,7 @@ export async function runCodexExec(opts: CodexRunOptions): Promise<CodexRunResul
       );
     }
     // Any other launch failure is a one-off: don't sticky-disable the bridge.
-    await publishVerdict({ kind: "inconclusive-execution", checkedAt: now2 });
+    await tryPublishInconclusiveVerdict(now2);
     return {
       kind: "failed",
       output: "",
@@ -466,7 +474,7 @@ export async function runCodexExec(opts: CodexRunOptions): Promise<CodexRunResul
   // the kill) is surfaced so the caller has context. Timeouts are not sticky-cached
   // — the bridge stays open.
   if (timedOut || signalCode !== null || (exit !== 0 && elapsed >= timeout)) {
-    await publishVerdict({ kind: "inconclusive-execution", checkedAt: now });
+    await tryPublishInconclusiveVerdict(now);
     const minutes = Math.round(timeout / 60_000);
     return {
       kind: "timed-out",

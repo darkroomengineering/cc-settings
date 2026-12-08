@@ -217,6 +217,41 @@ describe("runCodexExec outcomes", () => {
       detail: "failed to complete",
     });
   });
+
+  test.each(["launch failure", "timeout"] as const)(
+    "keeps the %s result if the verdict lock fails",
+    async (outcome) => {
+      const result = await verdictScenario(
+        `
+        await writeState("codex-verdict.json", {
+          state: "available", checkedAt: new Date().toISOString(),
+        });
+        const { mkdir } = await import("node:fs/promises");
+        const { join } = await import("node:path");
+        await mkdir(join(process.env.HOME, ".claude", "tmp", "codex-verdict.json.lock.sqlite"));
+        ${
+          outcome === "launch failure"
+            ? `const { spyOn } = await import("bun:test");
+               spyOn(Bun, "spawn").mockImplementation(() => { throw new Error("injected spawn failure"); });`
+            : ""
+        }
+        console.log(JSON.stringify(await runCodexExec({ prompt: "test", timeoutMs: 2000 })));
+      `,
+        (dir) => `echo partial\n${waitForRelease(dir)}`,
+      );
+      expect(result).toEqual(
+        outcome === "launch failure"
+          ? {
+              kind: "failed",
+              output: "",
+              state: "unknown",
+              detail: "Codex failed to launch: injected spawn failure",
+            }
+          : { kind: "timed-out", partial: "partial", detail: expect.stringContaining("timed out") },
+      );
+    },
+    SPAWNING_TEST_TIMEOUT_MS,
+  );
 });
 
 describe("runCodexExec timeout", () => {

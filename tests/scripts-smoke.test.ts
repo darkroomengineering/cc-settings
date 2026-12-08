@@ -177,6 +177,28 @@ describe("prune-mcp-auth-cache.ts", () => {
     }
   });
 
+  test("lock failure skips pruning and logs one line with exit 0", async () => {
+    const { mkdir, mkdtemp, rm } = await import("node:fs/promises");
+    const dir = await mkdtemp(resolve(tmpdir(), "cc-mcp-prune-"));
+    const cache = resolve(dir, "cache.json");
+    const backoff = resolve(dir, "backoff.json");
+    const contents = JSON.stringify({ srv: { timestamp: 1 } });
+    try {
+      await Bun.write(cache, contents);
+      await mkdir(`${backoff}.lock.sqlite`);
+      const result = await run("prune-mcp-auth-cache.ts", {
+        env: { MCP_NEEDS_AUTH_CACHE: cache, MCP_NEEDS_AUTH_BACKOFF: backoff },
+      });
+      expect(result.exit).toBe(0);
+      expect(result.stderr.trim().split(/\r?\n/)).toEqual([
+        expect.stringContaining("[prune-mcp-auth-cache] could not lock backoff state:"),
+      ]);
+      expect(await Bun.file(cache).text()).toBe(contents);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
   test("counts a retry after interruption between cache removal and prune confirmation", async () => {
     const now = Date.now();
     await seedBackoff({

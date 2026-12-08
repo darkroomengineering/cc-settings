@@ -3,12 +3,14 @@
 // announcement logic (escalate.ts) they depend on. Sandboxed-HOME pattern
 // matches tool-cadence.test.ts.
 
+import { Database } from "bun:sqlite";
 import { describe, expect, test } from "bun:test";
 import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import {
   buildEscalateMessage,
+  ESCALATE_STATE_FILE,
   type EscalateState,
   shouldEscalate,
   topUnannouncedSignature,
@@ -187,6 +189,51 @@ describe("escalate-model — e2e", () => {
       const second = await runHook(home);
       expect(second.stdout).toBe("");
       expect(second.exit).toBe(0);
+    } finally {
+      await rm(home, { recursive: true, force: true });
+    }
+  });
+
+  test("lock contention skips the reservation within the prompt budget", async () => {
+    const home = await mkdtemp(join(tmpdir(), "cc-escalate-"));
+    const dir = join(home, ".claude", "tmp");
+    try {
+      await mkdir(dir, { recursive: true });
+      const lock = new Database(join(dir, `${ESCALATE_STATE_FILE}.lock.sqlite`));
+      try {
+        lock.run("BEGIN IMMEDIATE");
+        const modulePath = resolve(import.meta.dir, "../src/lib/escalate.ts");
+        const child = Bun.spawn(
+          [
+            process.execPath,
+            "--eval",
+            `
+            import { reserveEscalation } from ${JSON.stringify(modulePath)};
+            const result = await reserveEscalation({
+              signatures: { abc123: { count: 3, tool: "Bash", sample: "command not found: foo" } },
+              sessionId: ${JSON.stringify(SESSION_ID)}, threshold: 3, band: "unknown",
+            });
+            console.log(JSON.stringify(result));
+          `,
+          ],
+          {
+            env: { ...process.env, HOME: home, USERPROFILE: home },
+            stdout: "pipe",
+            stderr: "pipe",
+            timeout: 2600,
+          },
+        );
+        const [stdout, stderr, exit] = await Promise.all([
+          new Response(child.stdout).text(),
+          new Response(child.stderr).text(),
+          child.exited,
+        ]);
+        expect(exit, stderr || "reservation exceeded the prompt budget").toBe(0);
+        expect(stdout.trim()).toBe("null");
+        expect(await Bun.file(join(dir, ESCALATE_STATE_FILE)).exists()).toBe(false);
+      } finally {
+        lock.close();
+      }
     } finally {
       await rm(home, { recursive: true, force: true });
     }
