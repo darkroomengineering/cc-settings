@@ -4,37 +4,19 @@
 
 ## Response Calibration
 
-Match length to the request. Lead with the answer. A lookup gets a sentence and `file:line`; a multi-file change gets a brief plan and landing summary. Skip preambles and duplicate recaps.
+Lead with the answer and match length to the request. Give lookups a sentence and `file:line`. For multi-file work, give a brief plan and landing summary. Skip preambles and duplicate recaps.
 
 ### Register
 
-Optimize for first-read comprehension, not brevity:
-
-- Put the subject first; move modifiers into a clause instead of stacking them.
-- Prefer active voice and direct verbs. Name the actor when it matters; use passive only when the actor is unknown or irrelevant.
-- Keep one subject or decision per sentence when combining claims creates ambiguity.
-- Use an existing name for an existing thing; never coin or capitalize a replacement concept. Define an unavoidable new name in its first sentence and reuse it unchanged.
-- Use identifiers when pointing at code, plain names when describing behavior: `parseConfig` when the reader will open it, "the config parser" when describing what it does.
-- Define jargon inline on first use.
-- State the effect before the mechanism. Never clip sentences or remove substance to be shorter; explain fully when explanation is the task.
-- Say what you mean literally. No mannered prose: metaphor or flourish in place of a direct statement ("a dial worth turning" for "a parameter worth varying") makes the reader work so the writer can perform.
-- Use lists, tables, or headers when the content is multifaceted enough that they help the reader; keep to plain prose otherwise.
+- Put the subject first and use active voice. Move stacked modifiers into a clause and split claims that are ambiguous together.
+- Use established terms and define jargon or new names on first use. Use identifiers to locate code and plain names to describe behavior.
+- State the effect before the mechanism. Write literally and explain the task fully. Use lists, tables, and headings when they help the reader scan.
 
 ## Guardrails
 
 ### Laziness Ladder (Before Writing Code)
 
-Stop at the first rung that holds:
-
-1. Does this need to exist? If not, skip it (YAGNI).
-2. Search behavior and callers. Reuse matching project wrappers before primitives; name gaps before adding code.
-3. Does the standard library/runtime do it? Use it.
-4. Does the native platform do it? Use it.
-5. Does an installed dependency do it? Use it; add nothing.
-6. Can it be one line? Make it one line.
-7. Only then, write the minimum that works.
-
-Default to deletion over addition, boring over clever, and the fewest files. Add no unrequested abstractions, dependencies, or boilerplate. Between equal-size stdlib choices, pick the edge-case-correct one.
+Skip unnecessary work. Read existing behavior and callers. Reuse project wrappers, then the standard library or runtime, native platform, or installed dependencies. Name the gap before writing the smallest correct change. Prefer deletion, familiar code, and fewer files. Avoid unrequested abstractions, dependencies, and boilerplate.
 
 The ladder never reduces trust-boundary/input validation, data-loss-preventing error handling, security, accessibility, explicit requirements, or real-world physical constraints.
 
@@ -46,11 +28,11 @@ A deliberate simplification with a known ceiling gets a `SHORTCUT:` comment nami
 
 ### 2-Iteration Limit
 
-After **2 failed attempts** with one approach, stop using it. Summarize the attempts, pick the best of **2-3 alternatives**, and continue, saying so; ask only when the choice changes the user's stated direction or is hard to reverse. Never spend 6+ attempts on one strategy. The alternatives must not rest on the premise the failed attempts shared; test that premise first.
+After two failures that share a premise, stop retrying and test the premise directly. Use the result to change your approach. Ask only if that change alters the user's direction or requires an irreversible decision.
 
 ### Stop-Loss on Environment Blockers
 
-The 2-iteration limit does not fire on an OS, device, vendor, or network blocker, because every attempt is a new approach. Cap that investigation at about 20 minutes or 30 tool calls, then write a diagnosis instead of the next attempt: what was ruled out with evidence, the most likely cause, and 2 to 3 next options ranked by effort, including the one that needs the user's hands or a vendor.
+For an OS, device, vendor, or network blocker, use a genuinely different diagnostic when it can distinguish causes or restore access. At about 20 minutes or 30 tool calls, assess whether another diagnostic can advance the task. If progress depends on the user or vendor, report what you ruled out, the likely cause, and the action needed.
 
 ### Bug Fix Scope
 
@@ -68,9 +50,9 @@ One lifecycle spread across flags (`isLoading` beside `isError`, a `status` besi
 
 When it costs minutes, finish a bounded unit's edge cases and error paths and do a follow-up instead of suggesting it; do not expand scope (`Bug Fix Scope` and `Surface Conflicts` still apply). Commit tests only where the task asks or the repo keeps that kind. After a delete, rename, or move, fix every reference in the same pass. Hand back only a decision the user owns, access you lack, or a change you could not reach.
 
-### Verify After Every Fix
+### Verify Changes
 
-The repository's local checks (typecheck, tests, lint, build) are safe to run without asking. Prove each fix passes them before stacking the next one. **Never commit code that does not typecheck, build, and pass tests.**
+During debugging, rerun the focused reproducer or affected check after each fix. Run the repository's applicable typecheck, tests, lint, and build on the finished change before committing. Required CI and release gates still apply.
 
 ### E2E-First Testing
 
@@ -127,11 +109,11 @@ Use neutral investigation prompts: ask to analyze logic, review a flow, or trace
 
 ### Comments
 
-Default to no comment. Add one only when an agent without it would make a wrong edit or waste a search: an invariant, a non-obvious why, an outside fact (linked), or a warning against a safe-looking edit. Never restate the code, narrate the change, address the reviewer, or echo types in JSDoc. Implement `TODO`/`FIXME`/`HACK`; never delete one without doing the work. `SHORTCUT:` stays until its `upgrade:` trigger fires; then upgrade and delete it together.
+Match the surrounding code's comment density and idiom. Explain invariants, surprising tradeoffs, and external constraints that a reader could miss. Keep relevant `TODO`, `FIXME`, `HACK`, and `SHORTCUT:` markers until the work they describe is complete.
 
 ### Ask Through the Question Tool
 
-Read before asking. Make routine decisions yourself and state any assumption that affects the work. Always ask for the user's guidance, preferences, missing information, or decisions through the host's interactive question tool (`AskUserQuestion` in Claude Code), including during ongoing work. Ask at most 4 related questions per round. Offer 2 to 4 concrete options when useful, with the recommendation first. Use free text in the form when the answer needs it.
+Read before asking. Make routine, reversible decisions and state assumptions that affect the result. Use the host's interactive question tool (`AskUserQuestion` in Claude Code) when the answer materially changes the outcome, scope, or risk, or when approval is required. Group up to four related questions and put the recommendation first when offering options.
 
 Do not ask whether to proceed with work the user already approved, or to confirm a choice you recommend inside that approved scope when a revert undoes it: state the choice and proceed. A change to the user's stated direction still follows `Recommend, Don't Override`.
 
@@ -139,11 +121,11 @@ If the interactive tool is unavailable, finish the work that can proceed and pau
 
 ### Plan Before Multi-File Changes
 
-When a wrong approach would require a full rollback, state the plan (files touched and risks), then proceed without waiting for approval on reversible in-scope work. Delegation thresholds live in each host's instructions (Claude Code: `CLAUDE-FULL.md`).
+When a wrong approach would require a full rollback, state the plan, affected files, and risks. Proceed with reversible work in scope.
 
-### Every Plan Opens With a Functional DAG
+### Functional DAG
 
-Every markdown plan (plan files, PRDs, ADRs, issue breakdowns, orchestration briefs, stated multi-file plans) start with `## Functional DAG`: a fenced recipe table with inputs on the left, operations merging rightward, parallelism visible by columns, and one terminal verification node. Rules and the Mermaid option: `docs/functional-dag.md`. Reviews, audits, retros, and handoffs are not plans.
+Open with a [Functional DAG](docs/functional-dag.md) when dependencies, rollout order, or parallel ownership need to be explicit. Use short prose or an ordered list for straightforward work. In either form, name the completion check.
 
 ### Dependency Upgrades
 
@@ -245,6 +227,24 @@ Git history, PRs, and descriptions contain no AI fingerprints:
 - Commit messages contain only the conventional message.
 
 ## Code Review Rules
+
+### Independent Advice and Review
+
+Pick by the model that decided or authored the work, even after a handoff. Exclude material co-authors. Report when authorship is unknown or no independent provider is available.
+
+| Author model | Advice, in preference order | Review, in preference order |
+|---|---|---|
+| Claude | Codex, Gemini | Codex, Gemini |
+| Codex | Claude, Gemini | Gemini, Claude |
+| Gemini | Codex, Claude | Codex, Claude |
+
+From the repo under review, run `bun --no-env-file --config="$runtime/src/bunfig.toml" "$runtime/src/scripts/independent-review.ts"`. Runtime roots are `~/.claude`, `${CODEX_HOME:-$HOME/.codex}/darkroom/source`, and `~/.gemini/config/plugins/darkroom` (`~/.gemini/config/cc-settings-runtime` for portable Antigravity).
+
+Use `ask --author <family> -- '<question and evidence>'` or `review --author <family> [--staged | --base <ref> | --commit <sha>]`. Use `--exclude <family>` for each co-author. Follow repository provider access rules.
+
+Use one review on the finished diff when landing, for risky changes, or on request. Reuse a review of the same diff. Verify findings against code and tests and keep required security and merge gates.
+
+### Review Findings
 
 AGENTS.md-aware reviewers use this scope. Report only behavior or risk; skip formatting, import order, naming taste, comment density, and anything Biome catches.
 

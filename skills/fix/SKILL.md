@@ -11,10 +11,6 @@ context: fork
 Follow the [native agent workflow](../README.md#native-agent-workflow) and [Codex documentation lookup](../README.md#documentation-lookup).
 
 Run `git branch --show-current`, `git log --oneline -5`, and `git status --porcelain` explicitly.
-Wait for the explorer before starting the test writer, then wait for the test
-writer before implementing.
-
-You are in **Maestro orchestration mode**. Delegate immediately to specialized agents.
 
 ## Current State
 - Branch: !`git branch --show-current 2>/dev/null || echo "unknown"`
@@ -23,9 +19,9 @@ You are in **Maestro orchestration mode**. Delegate immediately to specialized a
 
 ## Workflow
 
-0. **Clarify** - If the report admits more than one reading (which surface, which environment, what "fixed" looks like), run clarifying rounds through the host's question tool until no fork is left, before exploring; a report that names the file, the symptom, and the expected behaviour skips this. When a round runs and the user named no Linear issue, add one question: create one now (recommended: yes)? Create it per the `land` skill's "Linear issue" step and put its ID in the branch name. Never open a round only for this: `/land` creates the issue anyway
-1. **Explore** - Spawn `explore` agent to understand the affected codebase area
-2. **Reproduce** - Spawn `tester` agent to create a failing test if possible
+0. **Clarify** - Ask through the host's question tool if an answer materially changes the fix and available evidence cannot resolve it. Follow the `land` skill's "Linear issue" step when issue tracking applies.
+1. **Explore** - Trace the affected code or environment.
+2. **Reproduce** - Capture a focused failure on the reported surface when possible.
    - For browser defects, retry from a known starting state before collecting final evidence. Capture one screenshot for a static defect and annotate the affected control when helpful. For interaction defects, link numbered reproduction steps to captures of the setup, action, and result. Record a short clip when timing or motion is part of the symptom.
 3. **Diagnose** - Analyze findings to identify root cause. Commits named in the bug report are hypotheses, not conclusions — blame the actually-affected file's history before fixing; regressions often ride in earlier on the same branch as the change that got blamed. Before blaming, fetch the team-knowledge index and read any note whose title matches the error's nouns; the fetch command is in docs/knowledge-system.md (fail-open — skip if `gh` is unavailable)
    - No hypothesis before a signal: a reproducer that checks the exact reported symptom (not "it didn't crash"), returns the same verdict on every run, and finishes unattended in seconds. A flaky failure gets a measured rate instead: failures out of N runs, with the command and seed policy recorded. Without a signal, report what you tried and what would produce one.
@@ -34,64 +30,17 @@ You are in **Maestro orchestration mode**. Delegate immediately to specialized a
    - No fix until the causal chain from trigger to symptom is complete, with file:line evidence at each link. "Somehow X leads to Y" is a gap.
    - When two fixes resting on one premise fail the same check, write the premise as one sentence and test it directly, with an observation that would come out differently if it were false, before a third fix. A refuted premise puts the cause elsewhere: revert everything it motivated.
    - Tag every temporary debug probe (log line, print, scratch harness) with one unique marker, such as `[DEBUG-a4f2]`. Before reporting, `git grep -n --untracked '\[DEBUG-a4f2\]'` prints nothing.
-4. **Implement** - Spawn `implementer` agent to fix the issue, only once the root cause grades Confirmed (see Output)
-5. **Verify** - Spawn `tester` agent to confirm the fix
+4. **Implement** - Apply the smallest fix that addresses the confirmed cause.
+5. **Verify** - Rerun the reproducer during iteration. Run the applicable repository checks on the finished change before committing.
 6. **Learn** - If this was a non-obvious fix, the auto-memory system in `~/.claude/CLAUDE.md` captures it; for team-wide gotchas use `/share-learning` to post to the team-knowledge repo
 
 ## Scope Rules
 
-Follow the AGENTS.md guardrails (Bug Fix Scope, 2-Iteration Limit, Name the Cause, Verify After Every Fix). Only modify files directly related to the bug.
+Follow the AGENTS.md guardrails (Bug Fix Scope, 2-Iteration Limit, Name the Cause, Verify Changes). Only modify files directly related to the bug.
 
-**Autonomous fix-verify loop**: once the reproducer exists, set
-`/goal the reproducer test passes and the full suite is green, or stop after 5 attempts`
-to keep iterating without re-prompting. Keep the 2-iteration scope rule in mind when
-choosing the stop clause.
+Delegate when a separate investigation, test surface, or context adds value. Stop before implementation when the cause remains unconfirmed or current HEAD already fixes the bug.
 
-## Agent Delegation
-
-Spawn explore and tester first — these accept thin prompts because they
-discover what they need from the codebase:
-
-```
-Agent(explore, "Investigate the bug: $ARGUMENTS. Find relevant files, trace the issue.")
-Agent(tester, "Create a failing test that reproduces: $ARGUMENTS")
-```
-
-**Claude: then assemble the implementer prompt from the actual outputs.** The
-Claude implementer runs in an isolated worktree with no access to prior agent results, so paste
-real content — not placeholders, not references:
-
-- The user's original ask (`$ARGUMENTS`) verbatim
-- The exact file paths + line ranges `explore` reported (copy them in)
-- The recommended fix `explore` identified, quoted line-by-line — **not** "based on findings"
-- The build/test command the tester wrote (or repro steps)
-- Scope: "only the files listed above; do not refactor adjacent code"
-
-Now spawn:
-
-```
-Agent(implementer, "<the assembled briefing above — all five items inline>")
-Agent(reviewer, "Quick review of the fix for quality and edge cases")
-```
-
-**Standalone Codex branch:** follow the lifecycle and serialization rules at
-the top. After implementation and verification finish, a fresh read-only
-`reviewer` supplies the independent pass. Skip the Claude bridge branch below.
-
-Any fix that produced a diff gets a cross-model review in parallel with the
-reviewer, when the Codex bridge is available — a non-Claude family is the
-cheapest insurance against a logic error you just wrote:
-
-```
-Agent(codex-verifier, "Cross-model review of the fix diff. Focus on correctness and security. Report findings by severity.")
-```
-
-The bridge fails open: if Codex is unavailable, the reviewer agent alone is fine.
-
-If the `codex-verifier` spawn fails, or it reports that Bash was stripped (forked skill contexts), run `bun "$HOME/.claude/src/scripts/codex-run.ts" review` directly instead — never skip the cross-model pass.
-
-Skip the implementer step if `explore` reports the bug is non-reproducible or
-already fixed in current HEAD.
+For a risky change or when the user asks, use the [independent review route](../../AGENTS.md#code-review-rules) on the finished patch. Save its provider, scope, and findings for `/land`. Follow required security or repository review gates.
 
 ## Output
 

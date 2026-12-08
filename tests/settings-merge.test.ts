@@ -1486,7 +1486,7 @@ describe("mergeSettings — native terminal selection defaults", () => {
   );
 });
 
-describe("mergeSettings — retired plansDirectory default", () => {
+describe("mergeSettings — retired scalar defaults", () => {
   async function mergeWith(
     user: Record<string, unknown>,
     baselineSettings?: Record<string, unknown>,
@@ -1532,6 +1532,17 @@ describe("mergeSettings — retired plansDirectory default", () => {
   test("./plans typed by hand after a baseline without the key stays", async () => {
     const { merged } = await mergeWith({ plansDirectory: "./plans" }, { model: "x" });
     expect(merged.plansDirectory).toBe("./plans");
+  });
+
+  test("retires the shipped same-family advisor and preserves a user-selected advisor", async () => {
+    const baseline = { advisorModel: "claude-fable-5-2" };
+    const retired = await mergeWith(baseline, baseline);
+    expect(retired.team).not.toHaveProperty("advisorModel");
+    expect(retired.merged).not.toHaveProperty("advisorModel");
+
+    const user = { advisorModel: "opus" };
+    const kept = await mergeWith(user, baseline);
+    expect(kept.merged.advisorModel).toBe("opus");
   });
 });
 

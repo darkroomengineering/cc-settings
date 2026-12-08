@@ -13,3 +13,9 @@ cat > package.json <<'EOF'
   }
 }
 EOF
+
+cat > app/page.tsx <<'EOF'
+export default function Home() {
+  return <main><h1>Coming soon</h1></main>
+}
+EOF

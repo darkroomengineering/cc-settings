@@ -1,6 +1,6 @@
 # Codex Bridge
 
-Pair Claude Code (Opus) with the OpenAI Codex CLI. Opus plans and synthesizes; Codex executes bulk work and provides independent cross-model verification — a second opinion from a different model family that Claude self-review can't replicate.
+Use the OpenAI Codex CLI for batched implementation from Claude Code. For read-only advice and review, cc-settings routes to an available model family that did not author the work.
 
 This doc covers the runtime pairing. To install the Darkroom standards and skills into Codex itself, see [codex.md](./codex.md).
 
@@ -11,15 +11,17 @@ This doc covers the runtime pairing. To install the Darkroom standards and skill
 ```
 src/lib/codex.ts              Core bridge logic (detection, execution, caching, model routing)
   └─ src/scripts/codex-run.ts CLI entry point — subcommands: exec / review / ask
-                               Invoked as: bun "$HOME/.claude/src/scripts/codex-run.ts" <subcommand> "..."
                                Also exposed as the /codex skill
-  └─ src/hooks/codex-verify.ts SessionStart hook — probes availability, feeds statusline badge,
-                               injects the batched routing policy when the bridge is available
-  └─ agents/codex-verifier.md  Agent that fans out a parallel cross-model verification pass
+  └─ src/hooks/codex-verify.ts SessionStart hook that probes Codex availability
+                               and feeds the statusline badge
+  └─ agents/codex-verifier.md  Explicit Codex review from Claude
 
 src/lib/claude-bridge.ts        The reverse direction: standalone Codex calling headless Claude
   └─ src/scripts/claude-run.ts  CLI entry point — subcommands: review / ask (no exec)
   └─ codex/agents/claude-verifier.md  Codex-only agent that relays a Claude review
+
+src/scripts/independent-review.ts  Shared advice and review routing across Codex, Claude,
+                                    and Gemini through Antigravity
 ```
 
 ---
@@ -73,7 +75,7 @@ This is the core reason to use the bridge. Claude and Codex meter differently:
 
 - **Opus** — planning, synthesis, gates only. The single scarce pool does the thinking.
 - **Sonnet** — `/loop` bodies and read-only fan-out subagents. The default subagent model, with near-Opus quality on coding/agentic work. `implementer` runs on Sonnet; `tester` and `deslopper` use `model: inherit` and follow the session model.
-- **Codex** — bulk execution and verification, batched into as few large calls as possible.
+- **Codex** — bulk execution, batched into as few large calls as possible.
 
 Two roomy pools (Sonnet + Codex) carry volume. The one scarce pool (Opus) directs traffic.
 
@@ -83,7 +85,7 @@ Two roomy pools (Sonnet + Codex) carry volume. The one scarce pool (Opus) direct
 
 The routing convention above is enforced automatically, not just documented:
 
-- **Two hooks, one cache.** `src/hooks/codex-verify.ts` (a `SessionStart` hook) injects a batched routing policy whenever the bridge is available: bulk/mechanical work routes to `codex exec` by default, and cross-model review runs once per PR, `/land`, or direct push to the default branch (or on a risky commit) rather than on every diff-producing turn, which keeps the verifier-agent cost per change instead of per turn. The statusline writes `~/.claude/tmp/rate-limits.json` on every refresh, tagged with `updated_at`; `src/hooks/quota-steer.ts` (a `UserPromptSubmit` hook) reads that cache and ignores it once it's older than 10 minutes.
+- **Availability and quota.** The `codex-verify.ts` session hook reports the bridge when it is available. The statusline writes `~/.claude/tmp/rate-limits.json` on every refresh with an `updated_at` timestamp. The `quota-steer.ts` prompt hook ignores that cache once it is older than 10 minutes.
 - **Bands.** `quota-steer.ts` computes normal / elevated / critical / exhausted from the cache — 60%/85%/95% for the five-hour window, 65%/85%/95% for the weekly window — reads the cached Codex verdict, and injects `additionalContext` escalating urgency toward Codex when it's available.
 - **Critical** (≥85%) re-reminds every 30 minutes rather than every turn.
 - **Exhausted** (≥95% of either window — the hard limit is imminent) re-injects on every prompt: bridge up → route ALL executable work to `codex exec`, keep Claude turns orchestration-only, tell the user work is being funneled to Codex until the window resets; bridge down → tell the user to pause until reset or drop to `/model claude-sonnet-5-5`.
@@ -93,6 +95,30 @@ The routing convention above is enforced automatically, not just documented:
 ---
 
 ## Usage
+
+### Independent advice and review
+
+Pick the author family according to the [Code Review Rules](../AGENTS.md#code-review-rules). Add `--exclude <family>` for each other model family that materially contributed. The shared route tries the eligible providers in order and reports the actual provider. An explicit `--provider` names the only provider to try.
+
+```bash
+# Claude-authored patch. Codex is preferred.
+DR_REVIEW_RUNTIME="$HOME/.claude/src"
+bun --no-env-file --config="$DR_REVIEW_RUNTIME/bunfig.toml" \
+  "$DR_REVIEW_RUNTIME/scripts/independent-review.ts" review --author claude --staged
+
+# Codex-authored branch. Gemini is preferred.
+DR_REVIEW_RUNTIME="${CODEX_HOME:-$HOME/.codex}/darkroom/source/src"
+bun --no-env-file --config="$DR_REVIEW_RUNTIME/bunfig.toml" \
+  "$DR_REVIEW_RUNTIME/scripts/independent-review.ts" review --author codex --base main
+
+# Codex decision. Claude is preferred.
+bun --no-env-file --config="$DR_REVIEW_RUNTIME/bunfig.toml" \
+  "$DR_REVIEW_RUNTIME/scripts/independent-review.ts" ask --author codex -- 'Which failure modes does this retry policy miss?'
+```
+
+Use headless providers you have installed and authenticated. The Gemini route pins a Gemini model in `agy` and supplies the selected tracked diff or question to a tool-free agent. `AGY_REVIEW_MODEL` selects another Gemini model slug. Follow the repository's provider access rules.
+
+Run one independent pass on the complete patch being landed. For a direct push, review the commits going out against the destination ref when risk, a user request, or repository rules warrant it. Reuse a review that covers the same patch and refresh it after material changes. If no eligible provider succeeds, report the gap and continue with the applicable repository gates.
 
 ### `/codex` skill subcommands
 
@@ -123,8 +149,8 @@ The bridge passes no model to `codex` by default, so each call runs on the model
 | `ask` | `CODEX_ASK_MODEL` | `--model <id>` |
 
 ```bash
-bun "$HOME/.claude/src/scripts/codex-run.ts" exec --model <id> "..."
-bun "$HOME/.claude/src/scripts/codex-run.ts" review --model <id> --base main
+bun --no-env-file --config="$HOME/.claude/src/bunfig.toml" "$HOME/.claude/src/scripts/codex-run.ts" exec --model <id> "..."
+bun --no-env-file --config="$HOME/.claude/src/bunfig.toml" "$HOME/.claude/src/scripts/codex-run.ts" review --model <id> --base main
 ```
 
 `/codex` is a Claude Code skill, not a shell command, so it cannot take an inline env-var prefix; export the variable before launching Claude Code, or pass `--model` in the skill arguments.
@@ -143,15 +169,14 @@ The contract exists because current Codex models, GPT-6 Astra among them, are th
 
 ### `codex-verifier` agent
 
-For parallel cross-model verification after a risky implementer pass:
+For an explicitly requested Codex review of a diff authored by a different family:
 
 ```
 > have codex verify the changes
 > cross-check with codex
-> second model on this diff
 ```
 
-Opus delegates to the `codex-verifier` agent, which runs `codex review` and returns findings grouped by severity (Critical / High / Medium / Low / Info).
+The `codex-verifier` agent runs the Codex bridge and returns findings grouped by severity. Use the shared route when provider choice is open.
 
 ---
 
@@ -160,8 +185,11 @@ Opus delegates to the `codex-verifier` agent, which runs `codex review` and retu
 Standalone Codex (GPT-6 Astra) can get an independent opinion from a Claude model, Opus 5.5 by default, through `src/scripts/claude-run.ts`. It is review and ask only; there is no `exec`, so Claude never edits from a Codex session.
 
 ```bash
-bun "$CODEX_HOME/darkroom/source/src/scripts/claude-run.ts" review [--staged | --base <branch> | --commit <sha>] [--model <id>]
-bun "$CODEX_HOME/darkroom/source/src/scripts/claude-run.ts" ask "question" [--model <id>]
+DR_REVIEW_RUNTIME="${CODEX_HOME:-$HOME/.codex}/darkroom/source/src"
+bun --no-env-file --config="$DR_REVIEW_RUNTIME/bunfig.toml" \
+  "$DR_REVIEW_RUNTIME/scripts/claude-run.ts" review --base main
+bun --no-env-file --config="$DR_REVIEW_RUNTIME/bunfig.toml" \
+  "$DR_REVIEW_RUNTIME/scripts/claude-run.ts" ask "question"
 ```
 
 The script runs `claude -p` with `--permission-mode dontAsk`, a tool set of Read, Grep, Glob, and Bash, and an allowlist of `git diff`, `git show`, `git status`, and `git log`; anything else is denied silently. The prompt goes over stdin, so it can never be read as a flag. Model resolution is `--model`, then `CLAUDE_BRIDGE_MODEL`, then `claude-opus-5-5`.

@@ -91,6 +91,9 @@ describe("Codex installer lifecycle", () => {
           expect(developerInstructions).toContain(
             "Do not invoke codex-verifier or codex-run.ts from inside Codex",
           );
+          expect(developerInstructions).toContain(
+            "Use the independent-review.ts route in the shared AGENTS.md Code Review Rules",
+          );
           expect(developerInstructions).not.toContain("CLAUDE.md");
           expect(typeof parsed.sandbox_mode).toBe("string");
           expect(["read-only", "workspace-write"]).toContain(parsed.sandbox_mode as string);
@@ -99,7 +102,8 @@ describe("Codex installer lifecycle", () => {
           expect(raw).not.toMatch(/^model\s*=/m);
           if (name === "claude-verifier") {
             expect(parsed.sandbox_mode).toBe("read-only");
-            expect(raw).toContain("claude-run.ts");
+            expect(raw).toContain("independent-review.ts");
+            expect(raw).toContain("--provider claude");
           }
           if (parsed.model_reasoning_effort !== undefined) {
             expect(typeof parsed.model_reasoning_effort).toBe("string");

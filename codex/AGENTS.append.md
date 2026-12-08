@@ -10,7 +10,7 @@ This section supersedes Claude-only mechanics in the portable `AGENTS.md` when t
   `wait_agent`, and stop its current turn with `interrupt_agent` only when
   necessary.
 - Use `apply_patch` for file edits and `exec_command` for shell commands. Do not translate these back to Claude tool names.
-- Every agent is a fresh context that re-pays the instructions and re-reads files, so delegate for scale, not by habit. Before each unit of work, ask once: **3+ files, 12+ tool calls, or security-sensitive code?** If yes, route when it saves main-context reading; the `security-reviewer` row always applies. If no threshold fires, work directly. Re-evaluate when scope grows. This is the same threshold and routing Claude Code uses, so the two hosts should feel alike.
+- Delegate when work is independent, needs substantial context of its own, or benefits from a fresh read. Keep tightly coupled work in the session. Use the roles below when they fit and keep the required security review.
 
   | Work | Route |
   |---|---|
@@ -20,12 +20,12 @@ This section supersedes Claude-only mechanics in the portable `AGENTS.md` when t
   | new test files | `tester` |
   | auth, payments, crypto, input validation | `security-reviewer` (**MUST**) |
   | dead code or deslop | `deslopper` |
-  | 3+ independent workstreams | parallel `spawn_agent` calls in one turn |
+  | independent workstreams worth delegating | parallel `spawn_agent` calls in one turn |
   | full feature spanning 3+ agents | `maestro` |
 
 - Start independent delegations together and keep working while they run; wait only when the next step depends on their result. Resume an existing agent with `send_message` or `followup_task` instead of spawning a replacement; a respawn repurchases its whole context. Respawn only for a deliberately cold second opinion.
 - Follow the `implementer` agent's Briefing Gate when briefing one. Include the user's ask verbatim, exact paths and line ranges, the concrete change, verification commands with expected output, off-limits scope, stop conditions, the source contract for a port, and any approaches already tried and rejected. Thin prompts must be refused.
-- Never spawn `codex-verifier` and never call the Claude-to-Codex bridge from standalone Codex. For an independent review from another model family, spawn `claude-verifier` (read-only, calls Claude Opus 5.5 through `claude-run.ts`; needs network, so when the sandbox has network disabled, report the blocker and the `network_access` fix the script names). For a same-family second opinion, spawn a fresh `reviewer`; for adversarial verification, use separate issue-finder, disprover, and judge agents.
+- Follow AGENTS.md's Code Review Rules for independent advice and review. A Codex-authored change goes to Gemini via Antigravity when available, with Claude as fallback. A Codex decision goes to Claude first for advice. Use the actual author when reviewing work handed off from another model.
 - Native agents carry no `model` and run on the session's model. Delegate long execution to execution roles (`implementer`, `tester`) and keep decisions in the session.
 - Writers share the working tree unless the live host explicitly offers
   isolation. Assign non-overlapping file ownership and serialize implementer

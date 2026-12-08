@@ -198,18 +198,21 @@ one runs on the session's model (Codex subagents inherit the parent's model unle
 sets one). To give a role its own model, add a `model` line to its `agents/*.toml`; the next
 reinstall restores the generated file.
 
-For an opinion from a different model family, spawn `claude-verifier` or run the bridge directly:
+For independent review of a Codex-authored change, the shared route tries Gemini through
+Antigravity, then Claude. For advice on a Codex decision it tries Claude, then Gemini.
+Use `--author` for the model that did the work:
 
 ```bash
-bun "$CODEX_HOME/darkroom/source/src/scripts/claude-run.ts" review --base main
-bun "$CODEX_HOME/darkroom/source/src/scripts/claude-run.ts" ask "is this retry safe?"
+DR_REVIEW_RUNTIME="${CODEX_HOME:-$HOME/.codex}/darkroom/source/src"
+bun --no-env-file --config="$DR_REVIEW_RUNTIME/bunfig.toml" \
+  "$DR_REVIEW_RUNTIME/scripts/independent-review.ts" review --author codex --base main
+bun --no-env-file --config="$DR_REVIEW_RUNTIME/bunfig.toml" \
+  "$DR_REVIEW_RUNTIME/scripts/independent-review.ts" ask --author codex -- 'Is this retry safe?'
 ```
 
-Both are read-only and default to Opus 5.5 (`--model` or `CLAUDE_BRIDGE_MODEL` changes that). The
-call needs network, which Codex sandboxes disable by default: approve the escalation when Codex
-prompts, or set `[sandbox_workspace_write] network_access = true` in `config.toml`. It spends your
-Claude plan's quota. Details and the no-chaining guard are in the
-[bridge doc](./codex-bridge.md#the-reverse-bridge-codex-calling-claude).
+Both operations are read-only and require network access to the selected model provider.
+For an explicit Claude pass, add `--provider claude`. See the
+[bridge guide](./codex-bridge.md#independent-advice-and-review) for routes and availability.
 
 ## Writing for GPT-6 Astra
 

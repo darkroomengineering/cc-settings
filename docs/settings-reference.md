@@ -80,7 +80,7 @@ Default model for all sessions.
 
 | Value | Model | Notes |
 |-------|-------|-------|
-| `fable` / `claude-fable-5-2` | Claude Fable 5.2 | The step up for hard planning or stuck work, also the composed `advisorModel` and the `planner` pin. Top tier, above Opus 5.5: long-horizon agentic coding, research, and document work. 1M context native at standard rates (no `[1m]` pin needed); cache reads $0.20. Included on Max: draws the shared weekly pool at about 2x the Opus 5.5 rate and is capped at 50% of the weekly limit, then bills extra-usage credits ($8/$40 per Mtok). Effort default `medium`. The `fable` alias resolves to Fable 5.2 from Claude Code v2.1.321; on gateway sessions pick `claude-fable-5-2` in `/model`. Requires Claude Code v2.1.321+. `claude-fable-5-1` ($10/$50) stays selectable by full ID, but a Fable 5.2 session accepts only a Fable 5.2 or Mythos 5.2 advisor. |
+| `fable` / `claude-fable-5-2` | Claude Fable 5.2 | The step up for hard planning or stuck work and the `planner` pin. Top tier, above Opus 5.5: long-horizon agentic coding, research, and document work. 1M context native at standard rates (no `[1m]` pin needed); cache reads $0.20. Included on Max: draws the shared weekly pool at about 2x the Opus 5.5 rate and is capped at 50% of the weekly limit, then bills extra-usage credits ($8/$40 per Mtok). Effort default `medium`. The `fable` alias resolves to Fable 5.2 from Claude Code v2.1.321; on gateway sessions pick `claude-fable-5-2` in `/model`. Requires Claude Code v2.1.321+. `claude-fable-5-1` ($10/$50) stays selectable by full ID, but a Fable 5.2 session accepts only a Fable 5.2 or Mythos 5.2 advisor. |
 | `opus` / `claude-opus-5-5` | Claude Opus 5.5 | **cc-settings default: `claude-opus-5-5`**. `opus` resolves to Claude Opus 5.5 on Anthropic API / claude.ai Max (still Opus 4.6 on Microsoft Foundry; pin the full ID). One tier below Fable at half its per-token price ($4/$20 per Mtok, cache reads $0.20); the pin for `maestro` and `security-reviewer`. Installs with an unmodified `model` follow the default through the three-way merge. 1M context native, no `[1m]` pin. The API effort default is `medium`; cc-settings sets no effort level, so this default applies until you pick one with `/effort`. Requires Claude Code v2.1.280+. `claude-opus-5` ($5/$25) stays selectable by full ID. |
 | `claude-sonnet-5-5` | Claude Sonnet 5.5 | The execution tier: `CLAUDE_CODE_SUBAGENT_MODEL` and the Sonnet agents pin this full ID. Same price as Sonnet 5 ($2/$10 per MTok), faster, fewer tokens per task. The pick for `/model` when the pool is tight. |
 | `sonnet` | Claude Sonnet 5 | Still Sonnet 5 on Claude Code 2.1.284; pin `claude-sonnet-5-5` for 5.5. 1M context native (no `[1m]` pin needed) |
@@ -453,7 +453,7 @@ Master kill-switch for the entire hooks subsystem. When `true`, no hook of any e
 { "disableAllHooks": true }
 ```
 
-**Caveat:** Disabling hooks wholesale also silences `/goal` (which is implemented as a Stop hook) and the cc-settings `tool-cadence` / `delegation-detector` delegation guardrails. If `verify-hooks` warns you about suspicious hooks, remove the suspicious entries surgically rather than flipping this kill switch — see SECURITY.md "Don't disable hooks wholesale" for the full guidance.
+Disabling hooks also silences `/goal` and the cc-settings review-queue reminders. If `verify-hooks` warns about suspicious hooks, remove those entries individually. See [SECURITY.md](../SECURITY.md#dont-disable-hooks-wholesale).
 
 ### `disableAutoMode`
 
@@ -691,7 +691,7 @@ Class column: **G** = General, **E** = Enterprise/Managed, **A** = Auth/Provider
 |-----|------|-------|-------------|
 | `$schema` | string | G | JSON Schema URL for editor IntelliSense |
 | `additionalMarketplaces` | object | E | Friendlier alias for `extraKnownMarketplaces` (v2.1.232) |
-| `advisorModel` | string | G | Stronger model the session consults mid-turn via the advisor server tool; `/advisor <model>` persists here (v2.1.98). Alias or full ID; advisor ≥ executor capability is validated at runtime. cc-settings sets `claude-fable-5-2`, the one advisor every model it runs accepts. See `docs/agent-models.md` "Advisor" |
+| `advisorModel` | string | G | Optional Claude model the session consults through the native advisor tool. `/advisor <model>` persists the selection here. See [independent advice](agent-models.md#advisor-independent-advice) for the Darkroom cross-model route. |
 | `agent` | string | G | Default agent name for subagent invocations; also honored by `claude agents` dispatched sessions (v2.1.157) |
 | `allowAllClaudeAiMcps` | boolean | E | Load claude.ai cloud MCP connectors alongside managed-mcp.json (v2.1.149) |
 | `allowClaudeInChromeWithManagedMcp` | boolean | E | Let `claude --chrome` run alongside an exclusive `managed-mcp.json` (v2.1.282) |

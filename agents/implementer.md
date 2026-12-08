@@ -65,7 +65,7 @@ Refusing a thin prompt is correct behavior. Guessing produces regressions.
 - Parallel thinking: For independent sub-tasks, suggest background explorations if needed.
 - After completion: Verify against plan, suggest review, and report per-task status in your final summary.
 - Boilerplate (pages, routes, components, hooks): read `package.json` for the stack (Next.js vs React Router), copy the structure, path alias, and conventions of the nearest existing file, and check the target does not already exist before creating it.
-- Advisor checkpoints: when the `advisor` tool is available, each call rereads the whole transcript at the advisor model's rates, so call it where a wrong turn is expensive: before committing to an approach that is hard to reverse, after a second failed attempt, and before reporting done on work you could not fully verify. Skip it for mechanical or well-specified steps and when the next action follows from output you just read. Its advice covers that one decision: it is not user approval, and a caution in it is not a standing rule for later steps. Follow the advice unless your own evidence (a failing step, the file contents) contradicts it; then report the conflict instead of picking silently.
+- Use independent advice under the shared Code Review Rules when it could change a consequential decision. Give the advisor the decision and relevant evidence. Assess its advice against the code and any failing checks.
 
 **Workflow**
 1. Review plan and current codebase state.

@@ -12,8 +12,8 @@ context: main
 Follow the [shared Codex bridge rules](../README.md#standalone-codex) and do the requested task with native tools.
 In standalone Codex, skip every bridge command below and keep work in the current CLI session.
 Do not recursively launch the Codex CLI from inside Codex.
-When the user asks for an independent review, use a fresh native `reviewer` or
-`claude-verifier` (a Claude model through the read-only `claude-run.ts` bridge).
+When the user asks for independent advice or review, use the
+[independent review route](../../AGENTS.md#code-review-rules).
 
 Everything below is the Claude-only bridge workflow.
 
@@ -24,7 +24,7 @@ Invoke the OpenAI Codex CLI from inside a Claude session. Three subcommands map 
 All subcommands are called via:
 
 ```bash
-bun "$HOME/.claude/src/scripts/codex-run.ts" <subcommand> [args]
+bun --no-env-file --config="$HOME/.claude/src/bunfig.toml" "$HOME/.claude/src/scripts/codex-run.ts" <subcommand> [args]
 ```
 
 ---
@@ -34,7 +34,7 @@ bun "$HOME/.claude/src/scripts/codex-run.ts" <subcommand> [args]
 ### exec -- delegate mechanical or bulk work
 
 ```bash
-bun "$HOME/.claude/src/scripts/codex-run.ts" exec "the full task description"
+bun --no-env-file --config="$HOME/.claude/src/bunfig.toml" "$HOME/.claude/src/scripts/codex-run.ts" exec "the full task description"
 ```
 
 Runs Codex in a `workspace-write` sandbox. Use this when a task is:
@@ -68,27 +68,27 @@ bun run proof
 ### review -- independent cross-model diff review
 
 ```bash
-bun "$HOME/.claude/src/scripts/codex-run.ts" review
+bun --no-env-file --config="$HOME/.claude/src/bunfig.toml" "$HOME/.claude/src/scripts/codex-run.ts" review
 ```
 
 Runs in a `read-only` sandbox. The prompt names the diff under review and the review contract (behavior and risk only, findings by HIGH / MEDIUM / LOW with file, line range, and fix). Codex decides how to inspect the repository.
 
-Use this after you have finished a diff and want a second opinion from a different model family. Codex and Claude have different blind spots — cross-model review catches what Opus self-review misses. This is the primary reason to prefer `review` over asking Claude to review its own output.
+Use this for an explicitly requested Codex review when Codex did not author the patch. For automatic provider selection and fallback use the [independent review route](../../AGENTS.md#code-review-rules).
 
 **Scope presets** — mirrors Codex's own `/review` presets (base-branch / uncommitted / commit / custom). Default with no flags is the uncommitted working-tree diff. Flags are mutually exclusive:
 
 ```bash
 # Default: review the current uncommitted diff (git diff + git diff --cached)
-bun "$HOME/.claude/src/scripts/codex-run.ts" review
+bun --no-env-file --config="$HOME/.claude/src/bunfig.toml" "$HOME/.claude/src/scripts/codex-run.ts" review
 
 # Only the staged diff
-bun "$HOME/.claude/src/scripts/codex-run.ts" review --staged
+bun --no-env-file --config="$HOME/.claude/src/bunfig.toml" "$HOME/.claude/src/scripts/codex-run.ts" review --staged
 
 # Diff against a base branch (merge-base...HEAD)
-bun "$HOME/.claude/src/scripts/codex-run.ts" review --base main
+bun --no-env-file --config="$HOME/.claude/src/bunfig.toml" "$HOME/.claude/src/scripts/codex-run.ts" review --base main
 
 # A single commit
-bun "$HOME/.claude/src/scripts/codex-run.ts" review --commit abc1234
+bun --no-env-file --config="$HOME/.claude/src/bunfig.toml" "$HOME/.claude/src/scripts/codex-run.ts" review --commit abc1234
 ```
 
 Codex's fourth preset ("custom instructions") is covered by `ask` above rather than a review flag.
@@ -96,14 +96,14 @@ Codex's fourth preset ("custom instructions") is covered by `ask` above rather t
 **Model routing**: no model is pinned. Every subcommand runs on Codex's own configured default, so a newer Codex CLI brings newer models. Pin one per call with `--model <id>` before the task text, or per session with `CODEX_EXEC_MODEL`, `CODEX_REVIEW_MODEL`, `CODEX_ASK_MODEL`.
 
 ```bash
-bun "$HOME/.claude/src/scripts/codex-run.ts" review --model <id> --base main
-bun "$HOME/.claude/src/scripts/codex-run.ts" exec --model <id> "..."
+bun --no-env-file --config="$HOME/.claude/src/bunfig.toml" "$HOME/.claude/src/scripts/codex-run.ts" review --model <id> --base main
+bun --no-env-file --config="$HOME/.claude/src/bunfig.toml" "$HOME/.claude/src/scripts/codex-run.ts" exec --model <id> "..."
 ```
 
 ### ask -- read-only second opinion
 
 ```bash
-bun "$HOME/.claude/src/scripts/codex-run.ts" ask "your question here"
+bun --no-env-file --config="$HOME/.claude/src/bunfig.toml" "$HOME/.claude/src/scripts/codex-run.ts" ask "your question here"
 ```
 
 Runs in a `read-only` sandbox. Use for quick factual questions, architecture opinions, or anything where you want a fast external perspective without making any changes.
@@ -112,9 +112,9 @@ Runs in a `read-only` sandbox. Use for quick factual questions, architecture opi
 
 ## Quota and cost guidance
 
-- `review` and `ask` are read-only and cheap — use them freely as a cross-check; `exec` follows the quota routing above.
-- If the bridge is unavailable (the script is missing, Codex is not installed or not logged in, or it is rate-limited), do the delegated task yourself, Claude-only, without asking which fallback to use. Say once that Codex was unavailable. Do not block the session.
-- Routing policy comes from the `quota-steer` and `codex-verify` hooks (see "Claude and Codex routing" in `~/.claude/CLAUDE.md`); when either injects a reminder, prefer `exec`/`review` here over spawning Claude subagents.
+- Use `ask` for a decision that benefits from an outside opinion and `review` on a finished diff. The quota guidance above applies to `exec`.
+- If Codex is unavailable for an explicit review or advice request, report it. When provider choice was delegated to you, use the shared route's fallback. For unavailable `exec`, continue the implementation on the current host.
+- The `quota-steer` and `codex-verify` hooks provide availability and quota signals for bulk work. Choose a provider for advice and review by the model family that produced the decision or change.
 
 ---
 

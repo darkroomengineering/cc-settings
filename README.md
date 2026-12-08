@@ -110,7 +110,7 @@ Most days are some path through these steps:
 |---|---|---|---|
 | Understand | "how does checkout work here?" | the `explore` agent | A read-only map with file and line citations |
 | Fix | "the login redirect loops on Safari" | `/fix` | The named cause, a reproduction, the smallest fix, and the tests that prove it |
-| Build | "add a stats dashboard to the admin page" | `/build` | A GO/NO-GO check, a plan, the implementation, tests, and a review |
+| Build | "add a stats dashboard to the admin page" | `/build` | A plan proportionate to the change, the implementation, and verification |
 | Check | "review my changes" | `/dr-review` | Findings on the current diff by severity, with no edits |
 | Prove | "is this review-ready?" | `/proof-of-work` | The project's real typecheck, tests, lint, and visual proof for browser and native app UI work |
 | Land | "ship it" | `/land` | A pushed branch, a PR in the house format, and CI watched until it settles |
@@ -162,8 +162,8 @@ Small habits make the biggest difference in how well sessions go:
 5. **Ask for a second opinion when it matters.** "Poke holes in this" (`/poke-holes`) sends independent
    agents to find and disprove problems. Asking "what could go wrong?" before you commit to a plan
    gets a risk review.
-6. **Read the statusline.** It shows context size and usage limits. When context passes about
-   150K tokens, hand off or compact instead of pushing on.
+6. **Read the statusline.** It shows context size and usage limits. Around 150K tokens, compact
+   if context is crowded. Check model-specific costs and remaining usage as the session grows.
 7. **When something feels off, look before you guess.** `whats-on.ts` shows what is installed and
    active; [troubleshooting](./docs/troubleshooting.md) covers hook warnings and install health.
 
@@ -270,8 +270,8 @@ on every machine. The same request behaves differently once it is installed:
   code map for call graphs and blast radius, and Figma. The `tester` agent starts Chrome DevTools
   for screenshots and Lighthouse while it runs. Codex gets the Figma server only and reports a
   missing capability instead of faking the rest.
-- **Verbatim compaction.** With a TypeSafe key, long sessions compact near the 200K working
-  ceiling by removing stale tool output that Jev scores as no longer needed, while every user and
+- **Verbatim compaction.** With a TypeSafe key, long sessions can compact near 150K tokens
+  by removing stale tool output that Jev scores as no longer needed, while every user and
   assistant message stays word for word. Without a key, native summary compaction applies. See
   [verbatim compaction with Jev](./docs/hooks-reference.md#verbatim-compaction-with-jev).
 - **Team knowledge.** A shared repository of decisions, conventions, and gotchas that every
