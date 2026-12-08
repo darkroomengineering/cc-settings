@@ -231,6 +231,14 @@ describe("Staged secrets", () => {
     await allowed("git commit -m 'docs: add example'", cwd);
   });
 
+  test("allows a staged .env.op of 1Password references, but still scans its content", async () => {
+    const cwd = repoWithStagedFile(".env.op", "API_KEY=op://Client/app-production-envs/API_KEY\n");
+    await allowed("git commit -m 'chore: add env references'", cwd);
+    writeFileSync(join(cwd, ".env.op"), `API_KEY=sk-${"0".repeat(20)}\n`);
+    git(cwd, "add", "--", ".env.op");
+    await denied("git commit -m 'chore: add env references'", "sk- API key", cwd);
+  });
+
   test("fails open when Git cannot read an index", () => allowed("git commit -m 'fix: example'"));
 
   test("checks staged dotenv filenames even when the patch exceeds 1 MiB", async () => {

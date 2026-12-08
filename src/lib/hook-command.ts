@@ -154,6 +154,9 @@ export interface ShellSegment {
   pipedIn?: true;
   /** Array literals selected by the caller, kept as data in the parent stage. */
   arrays?: Array<{ name: string; text: string }>;
+  /** The command runs inside a `$(...)` or backtick substitution, so its
+   *  stdout becomes text of the enclosing command instead of output. */
+  captured?: true;
 }
 
 export interface SegmentRange {
@@ -214,6 +217,8 @@ interface Shared {
   maxNesting?: number;
   nestingExceeded?: true;
   nesting: number;
+  /** How many `$(...)` / backtick substitutions enclose the text being read. */
+  capturing: number;
   /** Read a `<<` in an arithmetic-looking place as a shift, not a heredoc,
    *  and a `$((` whose `))` is split by a line continuation as arithmetic. */
   shifts: boolean;
@@ -339,6 +344,7 @@ function read(text: string, shifts: boolean, options: ScanOptions): Shared {
     ambiguousForm: text.includes("\0"),
     resolveCommandLookups: options.resolveCommandLookups ?? true,
     nesting: 0,
+    capturing: 0,
     shifts,
     ambiguous: false,
     text,
@@ -567,11 +573,14 @@ function run(text: string, shared: Shared, startScope: number, heredocBody = fal
   };
 
   // Reads a `$(...)` / `<(...)` whose `(` is at `open`; returns the inner text.
-  function readSubstitution(open: number): string {
+  // `capture` is false for `<(...)`, whose output a command reads as a file.
+  function readSubstitution(open: number, capture = true): string {
     i = open + 1;
     const start = i;
     enterScope();
+    if (capture) shared.capturing++;
     const end = scan(true);
+    if (capture) shared.capturing--;
     leaveScope();
     return textOf(start, end);
   }
@@ -586,7 +595,9 @@ function run(text: string, shared: Shared, startScope: number, heredocBody = fal
     const inner = decodeBacktick(cmd.slice(start, Math.min(j, n)));
     i = Math.min(j + 1, n);
     enterScope();
+    shared.capturing++;
     const joined = run(inner, shared, curScope);
+    shared.capturing--;
     leaveScope();
     return joined;
   }
@@ -778,6 +789,7 @@ function run(text: string, shared: Shared, startScope: number, heredocBody = fal
         const seg: ShellSegment = { clean, subs, heredocs: [], scope: curScope, joiner };
         if (arrays !== undefined) seg.arrays = arrays;
         if (feed) seg.feed = feed;
+        if (shared.capturing > 0) seg.captured = true;
         if (pending) seg.pipedIn = true;
         shared.segments.push(seg);
         for (const h of heredocs) h.owner ??= seg;
@@ -867,7 +879,7 @@ function run(text: string, shared: Shared, startScope: number, heredocBody = fal
         substitute(readSubstitution(next));
       } else if ((ch === "<" || ch === ">") && cmd[next] === "(") {
         cur += `$(PSUB${subs.length})`;
-        subs.push(readSubstitution(next));
+        subs.push(readSubstitution(next, false));
       } else if (ch === "`") {
         substitute(readBacktick());
       } else if (
@@ -1404,6 +1416,28 @@ function commandFlag(
 const OPERAND_WRAPPERS = new Set(["timeout", "gtimeout", "script", "flock"]);
 const ASSIGNMENT_RE = /^([A-Za-z_][A-Za-z0-9_]*)=(.*)$/s;
 
+// 1Password CLI options that take a value and may come before the subcommand.
+const OP_GLOBAL_VALUE_FLAGS = new Set([
+  "--account",
+  "--config",
+  "--encoding",
+  "--format",
+  "--session",
+]);
+
+/** For `op [flags] run [flags] -- CMD...` starting at `words[at]`, the index of
+ *  CMD; -1 when the words are not an `op run` that runs a command. */
+export function opRunCommandStart(words: string[], at: number): number {
+  const dash = words.indexOf("--", at + 1);
+  if (dash === -1) return -1;
+  for (let k = at + 1; k < dash; k++) {
+    const w = words[k] as string;
+    if (OP_GLOBAL_VALUE_FLAGS.has(w)) k++;
+    else if (!w.startsWith("-")) return w.toLowerCase() === "run" ? dash + 1 : -1;
+  }
+  return -1;
+}
+
 /** Reads one pipeline stage: assignments, wrappers and shell keywords in front
  *  of the command are skipped, and redirections can sit anywhere. */
 // The command word without its directory. A `/` inside a `{a,b}` list belongs
@@ -1506,6 +1540,12 @@ export function parseShellCommand(
     }
     lead ??= { words: words.slice(i), env: { ...env }, quoted: quoted[i] ?? false };
     const wrapper = basename(t).toLowerCase();
+    if (wrapper === "op" || wrapper === "op.exe") {
+      const start = opRunCommandStart(words, i);
+      if (start === -1) break;
+      i = start;
+      continue;
+    }
     const valueFlags = WRAPPER_VALUE_FLAGS[wrapper];
     if (!valueFlags) break;
     if (wrapper === "xargs") viaXargs = true;

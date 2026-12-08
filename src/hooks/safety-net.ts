@@ -51,6 +51,7 @@ import {
   joinContinuations,
   OP,
   opensExpansion,
+  opRunCommandStart,
   type ParsedShellCommand,
   PROCESS_SUBSTITUTION_RE,
   parseShellCommand,
@@ -815,7 +816,7 @@ function fileLabel(file: string): string {
 
 function checkDotenvFilename(file: string): void {
   const name = posix.basename(file);
-  if (name.startsWith(".env") && name !== ".env.example") {
+  if (name.startsWith(".env") && name !== ".env.example" && name !== ".env.op") {
     block(`Staged dotenv file ${fileLabel(file)} must be removed from the index`);
   }
 }
@@ -3727,7 +3728,8 @@ function checkRefUpdate(
 const SECRET_HOME_RE =
   /^(?:~|\$HOME|\$\{HOME\}|\/(?:Users|home)\/[^/]+|\/root)\/(?:\.(?:ssh|aws|gnupg)(?:\/|$)|\.(?:netrc|git-credentials|npmrc)$|\.config\/gh\/hosts\.yml$|\.docker\/config\.json$|\.kube\/config$)/i;
 const SECRET_ENV_FILE_RE = /^\.env(?:rc|\.[^/]*|\*)?$/i;
-const ENV_TEMPLATE_RE = /\.(?:example|sample|template)$/i;
+// `.env.op` holds 1Password references (`op://...`), never values.
+const ENV_TEMPLATE_RE = /\.(?:example|sample|template|op)$/i;
 
 // `~user/x` → `~/x`, and `.` / `..` / `//` segments resolved.
 function normalizePath(path: string): string {
@@ -4342,6 +4344,179 @@ function checkSecretReaders(c: ParsedShellCommand, ctx: ShellCtx, cmd: string): 
       if (path && secret(path)) deny(path);
       return;
     }
+  }
+}
+
+// --- Rule: 1Password and environment printers -------------------------------
+//
+// `op read`, `op item get` with values, `op inject` to stdout, `op run
+// --no-masking` and `printenv` of a secret print secret values, which then sit
+// in the transcript. Not blocked when stdout goes elsewhere: into a `$(...)` or
+// backtick substitution, the next stage of a pipeline, or a file (`>`, `-o`,
+// `--out-file`). A dump of the whole environment (bare `env`, `printenv`,
+// `export`, `export -p`, `set`) is blocked through a pipe too, unless a later
+// stage cuts every line down to the name. `op run [flags] -- CMD` is checked
+// as CMD by the parser. Accepted residual: a capture printed anyway (`echo
+// "$(op read ...)"`, `op read ... | cat`), `echo $TOKEN`, `declare -x`, and the
+// second and later lines of a multi-line value, which carry no `=` to cut at.
+
+// Flags that take a value, so the word after one is not the subcommand or verb.
+const OP_VALUE_FLAGS = new Set([
+  "--account",
+  "--config",
+  "--encoding",
+  "--format",
+  "--session",
+  "--vault",
+]);
+const SECRET_NAME_RE = /TOKEN|SECRET|KEY|PASS|CREDENTIAL/i;
+
+// Whether the stage sends fd 1 to a file: `>`, `1>`, `>>`, `>|`, `&>`. A
+// duplication (`>&2`) and the terminal devices still reach the transcript.
+function stdoutToFile(stage: string): boolean {
+  const bare = stage.replace(/\\[\s\S]|"(?:\\[\s\S]|[^"\\])*"|'[^']*'/g, "_");
+  for (const m of bare.matchAll(/(^|[^\w&<>])(\d*)(&?)>>?\|?[ \t]*(&?)([^\s<>|;&()]*)/g)) {
+    const [, , fd = "", both = "", dup = "", target = ""] = m;
+    if (dup || !target || (!both && fd !== "" && fd !== "1")) continue;
+    if (/^\/dev\/(?:stdout|stderr|tty|fd\/[12])$/.test(target)) continue;
+    return true;
+  }
+  return false;
+}
+
+// `-o FILE`, `-oFILE`, `-fo FILE`, `--out-file FILE`, `--out-file=FILE`. Only
+// the boolean `-f` and `-n` can share a cluster with `-o`.
+function writesOutFile(args: string[]): boolean {
+  return args.some((a) => /^--out-file(?:=|$)/.test(a) || /^-[fn]*o/.test(a));
+}
+
+const commandName = (w: string): string =>
+  basename(w)
+    .toLowerCase()
+    .replace(/\.exe$/, "");
+
+// The value of an option written `-X V`, `-XV`, `--long V` or `--long=V`.
+function optionValue(args: string[], short: string, long: string): string | undefined {
+  let value: string | undefined;
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i] as string;
+    const m = a.match(new RegExp(`^(?:${short}(.*)|${long}(?:=(.*))?)$`, "s"));
+    if (m) value = m[1] || m[2] || args[++i];
+  }
+  return value;
+}
+
+// `^[A-Z_]*`, `^[A-Za-z_][A-Za-z0-9_]*`, `^[^=]+`: a name at the start of a line.
+const NAME_PATTERN_RE = /^\^(?:\[(?:\^=|[A-Za-z0-9_-]+)\][*+]?)+$/;
+const GREP_VALUE_FLAGS = new Set(["-m", "-A", "-B", "-C", "-d", "-D", "--max-count", "--context"]);
+
+// Whether a pipeline stage prints only the part of each `NAME=value` line
+// before the `=`.
+function stripsValues(s: ParsedShellCommand): boolean {
+  const w = commandName(s.word);
+  const a = s.args;
+  if (w === "cut") {
+    return optionValue(a, "-d", "--delimiter") === "=" && optionValue(a, "-f", "--fields") === "1";
+  }
+  if (w === "sed" || w === "gsed") return a.some((x) => /^s(.)=\.\*\$?\1\1[gp]*$/s.test(x));
+  if (w === "awk" || w === "gawk" || w === "mawk" || w === "nawk") {
+    return (
+      optionValue(a, "-F", "--field-separator") === "=" &&
+      a.some((x) => /^\{\s*print\s+\$1\s*;?\s*\}$/.test(x))
+    );
+  }
+  if (w !== "grep" && w !== "egrep" && w !== "ggrep") return false;
+  if (!a.some((x) => x === "--only-matching" || /^-[A-Za-z]*o[A-Za-z]*$/.test(x))) return false;
+  const patterns: string[] = [];
+  let positional: string | undefined;
+  for (let i = 0; i < a.length; i++) {
+    const x = a[i] as string;
+    const e = x.match(/^(?:-e|--regexp=?)(.*)$/s);
+    if (e) patterns.push((e[1] || a[++i]) ?? "");
+    else if (GREP_VALUE_FLAGS.has(x)) i++;
+    else if (!x.startsWith("-")) positional ??= x;
+  }
+  if (patterns.length === 0 && positional !== undefined) patterns.push(positional);
+  return patterns.length > 0 && patterns.every((p) => NAME_PATTERN_RE.test(p));
+}
+
+// The command name when the command prints every variable with its value.
+function environmentDump(c: ParsedShellCommand, word: string): string | null {
+  const operands = c.args.filter((a) => !a.startsWith("-"));
+  if (word === "" && c.lead.words.some((w) => commandName(w) === "env")) return "env";
+  if (word === "printenv" && operands.length === 0) return "printenv";
+  if (word === "export" && c.args.every((a) => a === "-p")) return "export";
+  if (word === "set" && c.args.length === 0) return "set";
+  return null;
+}
+
+interface StdoutRoute {
+  /** Into a substitution or a file. */
+  stored: boolean;
+  /** The pipeline stages that read it, in order. */
+  readers: ParsedShellCommand[];
+  /** Whether a later segment reads it through `|`. */
+  piped: boolean;
+}
+
+function checkSecretPrinters(c: ParsedShellCommand, out: StdoutRoute, cmd: string): void {
+  if (out.stored) return;
+  const word = commandName(c.word);
+  const say = (leak: string, instead: string): never =>
+    block(`${leak} would print secrets into the transcript; ${instead}`, cmd);
+
+  const dump = environmentDump(c, word);
+  if (dump && !out.readers.some(stripsValues)) {
+    say(
+      `${dump} lists every variable with its value and`,
+      "list the names only, as in env | cut -d= -f1 | grep ANTHROPIC",
+    );
+  }
+  if (out.piped) return;
+
+  const opAt = c.lead.words.findIndex((w) => commandName(w) === "op");
+  const wrapped = opAt === -1 ? -1 : opRunCommandStart(c.lead.words, opAt);
+  if (wrapped !== -1 && c.lead.words.slice(opAt, wrapped).includes("--no-masking")) {
+    say("op run --no-masking", "drop --no-masking so op run keeps masking the values");
+  }
+  if (word === "printenv" && c.args.some((n) => !n.startsWith("-") && SECRET_NAME_RE.test(n))) {
+    say("printenv", 'test the variable with [ -n "$VAR" ] instead of printing it');
+  }
+  if (word !== "op") return;
+
+  const dash = c.args.indexOf("--");
+  const flags = dash === -1 ? c.args : c.args.slice(0, dash);
+  let format = c.env.OP_FORMAT ?? "";
+  const positionals: string[] = [];
+  for (let i = 0; i < flags.length; i++) {
+    const a = flags[i] as string;
+    const [flag = "", attached] = a.split(/=(.*)/s);
+    if (OP_VALUE_FLAGS.has(flag)) {
+      const value = attached ?? flags[++i] ?? "";
+      if (flag === "--format") format = value;
+    } else if (!a.startsWith("-")) {
+      positionals.push(a.toLowerCase());
+    }
+  }
+  const [sub, verb] = positionals;
+  if (flags.includes("--help") || flags.includes("-h")) return;
+
+  if (sub === "read" && !writesOutFile(flags)) {
+    say("op read", 'capture it with VAR="$(op read ...)", pipe it into the command, or use op run');
+  }
+  if (sub === "inject" && !writesOutFile(flags)) {
+    say("op inject without -o", "write the file with op inject -i <template> -o <file>");
+  }
+  if (
+    sub === "item" &&
+    verb === "get" &&
+    (format.toLowerCase() === "json" ||
+      flags.some((f) => /^--(?:reveal|otp|fields)(?:=|$)/.test(f)))
+  ) {
+    say(
+      "op item get with --reveal, --fields, --otp or --format json",
+      "pipe it into the command that needs it, capture it in a variable, or use op run",
+    );
   }
 }
 
@@ -5475,6 +5650,11 @@ function analyzeSegment(
       globalWords?.[i] ??
       (alias.size || functions.size || suffix.size || command.size ? stageWords(stage) : []);
     const pipelineContinues = i < stages.length - 1 || seg.joiner === "|";
+    const stdoutRoute: StdoutRoute = {
+      stored: seg.captured === true || stdoutToFile(stage),
+      readers: stages.slice(i + 1),
+      piped: pipelineContinues,
+    };
     const writesLookups = !pipelineContinues && seg.joiner !== "&" && !/^coproc\s/.test(stage);
     const functionCalled =
       words.length > 0 &&
@@ -5522,6 +5702,7 @@ function analyzeSegment(
       if (c.word === "git") checkGitWords(c, ctx, text, seg.clean);
       checkPackageManager(c, text);
       checkDownloadedScripts(c, stages.slice(0, i), seg, fed);
+      checkSecretPrinters(c, stdoutRoute, text);
       for (const at of dirs) {
         checkSecretReaders(c, at, text);
         checkGhWrites(c, at, text);
@@ -6211,7 +6392,9 @@ function groupTexts(group: string[], last: boolean): string[] | null {
 // markers appear. The markers let a reader (`cat`, `<`, `curl @file`, ...) reach
 // the secret-reader rule without listing every reader here.
 const FAST_PATH_VERBS_RE =
-  /\b(rm|git|gh|push|find|xargs|kill|pkill|killall|fuser|bash|sh|zsh|python|python3|node|ruby|perl|curl|wget|npm|pnpm|yarn|npx|alias|hash|[gs]?aliases|functions|commands)\b/i;
+  /\b(rm|git|gh|push|find|xargs|kill|pkill|killall|fuser|bash|sh|zsh|python|python3|node|ruby|perl|curl|wget|npm|pnpm|yarn|npx|alias|hash|[gs]?aliases|functions|commands|op|env|printenv)\b/i;
+// `export` and `set` alone, which list the environment.
+const ENV_DUMP_RE = /\b(?:export(?:[ \t]+-p)*|set)[ \t]*(?:$|[|;&)>\n])/;
 const SECRET_MARKER_RE =
   /\.(?:ssh|aws|gnupg|netrc|git-credentials|npmrc|kube)\b|\.docker\/config|hosts\.yml|\.env(?:rc|\b)|dotenvx/i;
 
@@ -6233,7 +6416,7 @@ export async function main(io: HookIO = processIO, allow?: string): Promise<void
     const plain = COMMAND.replace(/\\\n/g, "").replace(/["'\\]/g, "");
     plainRmInvocation = /^[ \t]*rm(?:[ \t]|$)/.test(COMMAND) && !/[;&|\r\n$`()<>]/.test(COMMAND);
     const interesting = (text: string): boolean =>
-      FAST_PATH_VERBS_RE.test(text) || SECRET_MARKER_RE.test(text);
+      FAST_PATH_VERBS_RE.test(text) || SECRET_MARKER_RE.test(text) || ENV_DUMP_RE.test(text);
     // A `$` or a backtick can build any of those words at run time (`$A$B`
     // for git), and so can a glob, a zsh glob group or a brace list (`r?`,
     // `r(m)`, `r{m,}`), so a command holding one is analyzed as well.
