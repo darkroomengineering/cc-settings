@@ -27,11 +27,16 @@
 //
 // Do not reorder without re-checking tests/redact.test.ts and
 // tests/codex.test.ts's sanitizeOutput cases.
+export const SLACK_TOKEN = /\bxox[baprs]-[A-Za-z0-9-]{10,}/;
+export const PRIVATE_KEY_HEADER = /-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----/;
+const SLACK_TOKENS = new RegExp(SLACK_TOKEN, "g");
+
 export function redactSecrets(text: string): string {
   return text
     .replace(/sk-[A-Za-z0-9_-]{10,}/g, "sk-[redacted]")
     .replace(/gh[posur]_[A-Za-z0-9]{10,}/g, "[redacted]") // classic GitHub PAT prefixes
     .replace(/github_pat_[A-Za-z0-9_]{20,}/g, "[redacted]") // fine-grained GitHub PAT
+    .replace(SLACK_TOKENS, "[redacted]")
     .replace(/AKIA[A-Z0-9]{12,}/g, "[redacted]") // AWS access key ID
     .replace(/Bearer[\s:]+\S+/gi, "Bearer [redacted]")
     .replace(/(Authorization:\s*)\S+/gi, "$1[redacted]")

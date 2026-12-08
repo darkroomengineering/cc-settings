@@ -68,7 +68,7 @@ import {
 } from "../lib/hook-command.ts";
 import { type HookIO, processIO } from "../lib/hook-runtime.ts";
 import { claudePath, isoNow } from "../lib/platform.ts";
-import { redactSecrets } from "../lib/redact.ts";
+import { PRIVATE_KEY_HEADER, redactSecrets, SLACK_TOKEN } from "../lib/redact.ts";
 
 const HOOK_VERSION = "1.0.0";
 const LOG_FILE = claudePath("safety-net.log");
@@ -751,8 +751,8 @@ function checkCommitSubject(
 const STAGED_SECRET_PATTERNS: ReadonlyArray<readonly [string, RegExp]> = [
   ["AWS access key ID", /\bAKIA[0-9A-Z]{16}\b/],
   ["GitHub token", /\bgh[pousr]_[A-Za-z0-9]{36,}\b/],
-  ["Slack token", /\bxox[baprs]-[A-Za-z0-9-]{10,}/],
-  ["private key header", /-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----/],
+  ["Slack token", SLACK_TOKEN],
+  ["private key header", PRIVATE_KEY_HEADER],
   ["sk- API key", /\bsk-(?:ant-[A-Za-z0-9_-]{16,}|[A-Za-z0-9_-]{20,})/],
 ];
 
