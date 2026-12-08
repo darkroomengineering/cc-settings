@@ -149,6 +149,17 @@ export function killProcessTree(proc: { pid: number; kill(signal: NodeJS.Signals
   } catch {
     // The kill of the root below still runs.
   }
+  if (windows) {
+    try {
+      Bun.spawnSync(["taskkill", "/T", "/F", "/PID", String(proc.pid)], {
+        stdout: "ignore",
+        stderr: "ignore",
+        timeout: TREE_KILL_TIMEOUT_MS,
+      });
+    } catch {
+      // The verified descendant kill below still runs.
+    }
+  }
   try {
     proc.kill("SIGKILL");
   } catch {
