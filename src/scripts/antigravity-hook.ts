@@ -222,9 +222,10 @@ async function main() {
   return decision ?? {};
 }
 
+// Antigravity reads `{}` as a deny with an empty reason, so "no decision" prints nothing.
 try {
-  console.log(JSON.stringify(await main()));
+  const result = await main();
+  if (Object.keys(result).length > 0) console.log(JSON.stringify(result));
 } catch (cause) {
   console.error(`[antigravity-hook] ${cause instanceof Error ? cause.message : String(cause)}`);
-  console.log("{}");
 }
