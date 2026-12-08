@@ -33,6 +33,8 @@ test("matching the home directory is case-insensitive and respects path boundari
 test("a % or ! outside the home directory is rejected", () => {
   const env = { USERPROFILE: "C:\\Users\\me" };
   expect(() => windowsShellCommand(["D:\\50%\\bun.exe"], env)).toThrow(/cmd\.exe/);
+  expect(() => windowsShellCommand(["C:\\Users\\me\\%USERPROFILE%\\x"], env)).toThrow(/cmd\.exe/);
+  expect(windowsShellCommand(["C:\\Users\\me\\x"], env)).toBe('""C:\\Users\\me\\x""');
   expect(() => windowsShellCommand(["D:\\hi!\\bun.exe"], env)).toThrow(/cmd\.exe/);
   expect(windowsShellCommand(["D:\\plain\\bun.exe"], env)).toBe('""D:\\plain\\bun.exe""');
 });
