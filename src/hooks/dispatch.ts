@@ -71,6 +71,7 @@ const LOADERS: Record<HandlerName, Handler["load"]> = {
   "visual-proof": () => import("./visual-proof.ts"),
   "config-guard": () => import("./config-guard.ts"),
   "linear-gate": () => import("./linear-gate.ts"),
+  "sync-reminder": () => import("./sync-reminder.ts"),
   "pre-edit-validate": () => import("./pre-edit-validate.ts"),
   "knowledge-hint": () => import("./knowledge-hint.ts"),
   "session-worktrees": () => import("./session-worktrees.ts"),

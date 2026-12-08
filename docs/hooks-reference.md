@@ -103,7 +103,7 @@ The dispatcher reads stdin once and groups synchronous hooks into one process pe
 | Event | Handlers, in order |
 |---|---|
 | `UserPromptSubmit` | `cache-cold`, `delegation-detector`, `quota-steer`, `escalate-model` |
-| `PreToolUse` | `safety-net`, `freeze-guard`, `test-protect`, `spawn-cap`, `visual-proof`, `config-guard`, `linear-gate`, `pre-edit-validate`, `knowledge-hint` |
+| `PreToolUse` | `safety-net`, `freeze-guard`, `test-protect`, `spawn-cap`, `visual-proof`, `config-guard`, `linear-gate`, `sync-reminder`, `pre-edit-validate`, `knowledge-hint` |
 | `PostToolUse` | `session-worktrees`, `post-edit`, `tool-cadence`, `promote-memory`, `escalate-acted` |
 
 <!-- END AUTOGEN:hooks dispatcher -->
@@ -170,6 +170,7 @@ The Bash hook recognizes `next build`, `vite build`, `bun run build`, `bun test`
 | `PreToolUse` | `Bash` | `src/hooks/visual-proof.ts` | Requires visual proof in PR bodies when the branch changes design files. |
 | `PreToolUse` | `Bash` | `src/hooks/config-guard.ts` | Asks before shell writes to MCP and plugin configuration. |
 | `PreToolUse` | `Bash` | `src/hooks/linear-gate.ts` | Requires a Linear issue ID for PRs in mapped repositories. |
+| `PreToolUse` | `Bash` | `src/hooks/sync-reminder.ts` | Reminds the agent about mapped targets missing from a commit. |
 | `PreToolUse` | `Edit` | `src/hooks/pre-edit-validate.ts` | Checks that a file was read and the edit is appropriately sized. |
 | `PreToolUse` | `Bash\|Edit\|Write` | `src/hooks/knowledge-hint.ts` | Shows cached team-knowledge notes relevant to the tool call. |
 
@@ -182,6 +183,7 @@ Setup bakes approved personal safety-net overrides into the Bash dispatcher comm
 - `config-guard` and `test-protect` ask for approval because legitimate setup and code removal can trigger them. Computed paths and indirect writes limit command inspection, and removing individual assertions may evade the test guard.
 - `visual-proof` uses the local branch diff. Editing a PR by explicit number, URL, or branch gives it no reliable diff. It checks readable inline or file-based bodies. A screenshot hosted on the PR branch at `raw.githubusercontent.com` may return 404 until merge.
 - `linear-gate` accepts an ID from another known team for cross-team work. If Linear is unreachable, use `CC_SKIP_LINEAR=1` on the affected command.
+- `sync-reminder` checks staged paths before a Bash `git commit`. It also checks paths named after `--` and tracked working-tree changes with `--all`. [Sync targets reference](./settings-reference.md#sync-targets)
 - `spawn-cap` counts Agent tool calls individually, including parallel calls. Workflow script spawns bypass the tool. The hook asks because large workflows legitimately spawn many agents.
 
 ### Browser agent hooks

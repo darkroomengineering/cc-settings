@@ -36,6 +36,7 @@ export const HANDLER_META = {
     { name: "visual-proof", matcher: "Bash", timeoutS: 5 },
     { name: "config-guard", matcher: "Bash", timeoutS: 5 },
     { name: "linear-gate", matcher: "Bash", timeoutS: 5 },
+    { name: "sync-reminder", matcher: "Bash", timeoutS: 5 },
     { name: "pre-edit-validate", matcher: "Edit", timeoutS: 5 },
     { name: "knowledge-hint", matcher: "Bash|Edit|Write", timeoutS: 5 },
   ],

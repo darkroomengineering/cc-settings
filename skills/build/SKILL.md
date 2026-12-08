@@ -68,6 +68,8 @@ Screen the approach against this table before listing files. The next contributo
 
 Follow standard Maestro workflow: scaffold → implement → test → review.
 
+If `.claude/sync-targets.json` exists at the repo root, check the implementation diff against it. When the diff touches a source but misses its target, use `when` and `how` to update the target in the same PR or explain in the PR body why the update does not apply. If the repo has no mapping and has an obvious settings screen or index, propose a mapping.
+
 Use the right primitives for the stack:
 
 | Concern | satus (Next.js) | novus (React Router) |

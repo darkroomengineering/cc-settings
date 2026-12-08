@@ -104,6 +104,9 @@ Quick sanity check before review:
 If issues found: fix them before proceeding to review.
 
 ### Step 6: Review Changes
+
+If `.claude/sync-targets.json` exists at the repo root, check the PR diff against it. When the diff touches a source but misses its target, use `when` and `how` to update the target in this PR or explain in the PR body why the update does not apply.
+
 Spawn `reviewer` agent:
 ```
 Agent(reviewer, "Review all staged changes for quality, TypeScript strictness, a11y, and performance issues.")

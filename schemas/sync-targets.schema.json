@@ -1,0 +1,56 @@
+{
+  "$id": "https://raw.githubusercontent.com/darkroomengineering/cc-settings/main/schemas/sync-targets.schema.json",
+  "title": "cc-settings sync targets",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "targets": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "pattern": "^[^\\r\\n]+$"
+          },
+          "sources": {
+            "minItems": 1,
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^(?![/\\\\]|[A-Za-z]:)(?!.*(?:^|\\/)\\.\\.(?:\\/|$))[^\\r\\n]+$"
+            }
+          },
+          "target": {
+            "minItems": 1,
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^(?![/\\\\]|[A-Za-z]:)(?!.*(?:^|\\/)\\.\\.(?:\\/|$))[^\\r\\n]+$"
+            }
+          },
+          "when": {
+            "type": "string",
+            "pattern": "^[^\\r\\n]+$"
+          },
+          "how": {
+            "type": "string",
+            "pattern": "^[^\\r\\n]+$"
+          }
+        },
+        "required": [
+          "name",
+          "sources",
+          "target",
+          "when",
+          "how"
+        ],
+        "additionalProperties": false
+      }
+    }
+  },
+  "required": [
+    "targets"
+  ],
+  "additionalProperties": false
+}

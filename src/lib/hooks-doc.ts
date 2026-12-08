@@ -286,6 +286,7 @@ export const HOOK_DESCRIPTIONS: Record<string, string> = {
     "Requires visual proof in PR bodies when the branch changes design files.",
   "PreToolUse config-guard": "Asks before shell writes to MCP and plugin configuration.",
   "PreToolUse linear-gate": "Requires a Linear issue ID for PRs in mapped repositories.",
+  "PreToolUse sync-reminder": "Reminds the agent about mapped targets missing from a commit.",
   "PreToolUse check-docs-before-install":
     "Reminds the agent to fetch docs before installing packages.",
   "PreToolUse pre-edit-validate":
