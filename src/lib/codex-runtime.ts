@@ -182,7 +182,7 @@ export async function preflightCodexSource(sourceDir: string): Promise<NativeAge
       "plugin.json",
       ".mcp.json",
       "mcp.json",
-      "hooks/hooks.json",
+      "codex/hooks.json",
     ].map((artifact) => assertRuntimeSourceFile(sourceDir, artifact)),
     ...RUNTIME_SOURCE_FILES.map((artifact) => assertRuntimeSourceFile(sourceDir, artifact)),
   ]);

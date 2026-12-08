@@ -14,7 +14,7 @@ export const REQUIRED_SOURCE_ARTIFACTS = [
   "plugin.json",
   ".mcp.json",
   "mcp.json",
-  "hooks/hooks.json",
+  "codex/hooks.json",
   "agents",
   "skills",
   "src",

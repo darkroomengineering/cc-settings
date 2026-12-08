@@ -12,7 +12,7 @@
     "config.toml [desktop] external-agent-import-sync-enabled (read-only, migrate:codex-skills)",
     "plugin: plugin.json (Agent Plugins root manifest: $schema, name, version, description, author, homepage, repository, license, keywords, extensions.com.openai.interface)",
     "plugin: mcp.json (Figma HTTPS server only)",
-    "plugin: hooks/hooks.json (template shared with the Claude plugin; Codex ignores hooks in a root-manifest plugin)",
+    "codex/hooks.json (hook template read by the Codex installer)",
     "$CODEX_HOME/hooks.json (user-level hooks written by the installer)",
     "plugin: .mcp.json (Claude plugin's Figma server)"
   ],

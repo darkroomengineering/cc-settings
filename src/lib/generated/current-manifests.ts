@@ -182,6 +182,14 @@ export const CLAUDE_MANIFEST_RECORDS: readonly ClaudeManifestRecord[] = [
     },
     light: { added: [], removed: [] },
   },
+  {
+    version: 71,
+    full: {
+      added: ["docs/hooks-guide.md", "skills/orchestrate/references/verification-check.md"],
+      removed: ["hooks/README.md", "hooks/hooks.json", "hooks/verification-check.md"],
+    },
+    light: { added: [], removed: [] },
+  },
 ];
 
 export const CODEX_RUNTIME_MANIFEST_RECORDS: readonly RuntimeManifestRecord[] = [
@@ -269,5 +277,10 @@ export const CODEX_RUNTIME_MANIFEST_RECORDS: readonly RuntimeManifestRecord[] = 
       "skills/case-study/references/faux-ui.md",
     ],
     removed: [],
+  },
+  {
+    version: 55,
+    added: ["codex/hooks.json", "skills/orchestrate/references/verification-check.md"],
+    removed: ["hooks/README.md", "hooks/hooks.json", "hooks/verification-check.md"],
   },
 ];
