@@ -133,6 +133,7 @@ jobs:
         run: >-
           bun test tests/install-e2e-bootstrap.test.ts tests/install-e2e-ownership.test.ts
           tests/install-e2e-upgrades.test.ts tests/golden-migrations.test.ts tests/plugin-install-guard.test.ts
+          tests/antigravity-hook-command.test.ts
 
   install-bash-bootstrap:
     # Smoke test setup.sh's bootstrap path (the bash wrapper that ensures
