@@ -94,6 +94,59 @@ async function readLastRun(fakeHome: string): Promise<{
 }
 
 describe("runAutoUpdate (via src/scripts/auto-update.ts)", () => {
+  test("zero-exit setup with an unreadable sentinel records an unverified update", async () => {
+    const home = await mkdtemp(join(tmpdir(), "cc-auto-unverified-"));
+    try {
+      const repo = join(home, "repo");
+      await mkdir(join(repo, ".git"), { recursive: true });
+      await writeFile(join(repo, ".git", "config"), "");
+      await writeSentinel(home, repo);
+
+      const gitFixture = join(home, "git.ts");
+      await writeFile(
+        gitFixture,
+        `import { mkdir } from "node:fs/promises";
+import { join } from "node:path";
+const args = process.argv.slice(2);
+if (args.includes("config")) {
+  console.log("https://github.com/darkroomengineering/cc-settings.git");
+} else if (args.includes("clone")) {
+  const plugin = join(args.at(-1), ".claude-plugin");
+  await mkdir(plugin);
+  await Bun.write(join(plugin, "plugin.json"), '{"version":"2.0.0"}');
+} else if (args.includes("rev-parse")) {
+  console.log("2".repeat(40));
+} else {
+  process.exit(2);
+}
+`,
+      );
+      const setup = join(home, "setup.ts");
+      await writeFile(
+        setup,
+        `import { join } from "node:path";
+await Bun.write(join(process.env.HOME, ".claude", ".cc-settings-version"), "invalid JSON");
+`,
+      );
+
+      const result = await runAutoUpdateScript(home, {
+        CC_SETTINGS_TEST_GIT_COMMAND_JSON: JSON.stringify([process.execPath, gitFixture]),
+        CC_SETTINGS_TEST_SETUP_COMMAND_JSON: JSON.stringify([process.execPath, setup]),
+      });
+      expect(result.exit, result.stderr).toBe(0);
+      expect(await readLastRun(home)).toMatchObject({
+        status: "unverified-update",
+        fromVersion: "1.0.0",
+        toVersion: null,
+      });
+      expect(await readFile(join(home, ".claude", "logs", "auto-update.log"), "utf8")).toContain(
+        "setup.sh succeeded — installed version could not be verified",
+      );
+    } finally {
+      await rm(home, { recursive: true, force: true });
+    }
+  });
+
   test.each(["clean", "modified", "staged", "untracked", "branch"] as const)(
     "a %s enrolled checkout still installs official main and is left untouched",
     async (mode) => {

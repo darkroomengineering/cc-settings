@@ -554,7 +554,10 @@ export async function restoreAutoUpdateState(
 }
 
 async function strictAutoUpdateJobLoaded(homeDir: string = homedir()): Promise<boolean> {
-  if (shouldSkipLaunchctl()) return existsSync(plistPath(homeDir));
+  return shouldSkipLaunchctl() ? existsSync(plistPath(homeDir)) : queryAutoUpdateJobLoaded();
+}
+
+async function queryAutoUpdateJobLoaded(): Promise<boolean> {
   const uid = process.getuid?.() ?? 0;
   const result = await runProcessFull("launchctl", ["print", `gui/${uid}/${AUTO_UPDATE_LABEL}`]);
   if (result.exit === 0) return true;
@@ -602,10 +605,7 @@ export function isAbsentBootoutResult(
  */
 export async function autoUpdateJobLoaded(homeDir: string = homedir()): Promise<boolean> {
   try {
-    if (shouldSkipLaunchctl()) return existsSync(plistPath(homeDir));
-    const uid = process.getuid?.() ?? 0;
-    const result = await runProcessFull("launchctl", ["print", `gui/${uid}/${AUTO_UPDATE_LABEL}`]);
-    return result.exit === 0;
+    return await strictAutoUpdateJobLoaded(homeDir);
   } catch {
     return false;
   }
@@ -736,9 +736,21 @@ export async function unregisterAutoUpdate(
   }
 }
 
-/** Side-effect-free status check for `--status` — no launchctl call. */
+export interface AutoUpdateScheduleStatus {
+  /** Plist presence under the supplied home directory. */
+  plistPresent: boolean;
+  /** Load state of the canonical service in the current user's launchd domain. */
+  jobState: "loaded" | "unloaded" | "unobserved";
+}
+
 export async function autoUpdateStatus(
   homeDir: string = homedir(),
-): Promise<{ plistPresent: boolean }> {
-  return { plistPresent: existsSync(plistPath(homeDir)) };
+): Promise<AutoUpdateScheduleStatus> {
+  const plistPresent = existsSync(plistPath(homeDir));
+  const loaded =
+    os === "macos" && !shouldSkipLaunchctl()
+      ? await queryAutoUpdateJobLoaded().catch(() => null)
+      : null;
+  const jobState = loaded === null ? "unobserved" : loaded ? "loaded" : "unloaded";
+  return { plistPresent, jobState };
 }

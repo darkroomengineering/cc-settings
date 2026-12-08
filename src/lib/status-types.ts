@@ -3,6 +3,8 @@
 // Having a typed intermediate lets us unit-test the data-gathering logic
 // without capturing console output.
 
+import type { AutoUpdateScheduleStatus } from "./schedule.ts";
+
 export interface VersionSentinelData {
   /** Installed version string, e.g. "11.2.1". Null when sentinel is absent or malformed. */
   version: string | null;
@@ -58,12 +60,10 @@ export interface StatusWarning {
   message: string;
 }
 
-export interface AutoUpdateData {
+export interface AutoUpdateData extends AutoUpdateScheduleStatus {
   /** Enrollment decision from the sentinel's auto_update field.
    *  undefined = never decided (absent from the sentinel — NOT "declined"). */
   enrolled: boolean | undefined;
-  /** Whether the launchd plist file exists on disk. */
-  plistPresent: boolean;
   /** Breadcrumb from the last nightly run (~/.claude/tmp/auto-update-last-run.json). */
   lastRun: { at: string; status: string } | null;
 }

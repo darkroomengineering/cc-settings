@@ -52,7 +52,8 @@ async function gatherGitDrift(sourceDir: string, claudeDir: string): Promise<Git
 }
 
 /**
- * Gather all status data from the filesystem. No console output.
+ * Gather status from the filesystem and query the current user's launchd service
+ * when available. The launchd query is read-only. No console output.
  *
  * @param sourceDir  Path to the cc-settings source repo checkout.
  * @param paths  Every install-adjacent path this reads (see InstallPaths). One
@@ -174,16 +175,18 @@ export async function gatherStatus(
     warnings.push({ message: `${missingEnvKeys.length} env var(s) unset` });
   }
 
-  // --- Auto-update (macOS only; side-effect-free — no launchctl call) ---
+  // --- Auto-update (macOS only) ---
   let autoUpdate: AutoUpdateData | undefined;
   if (os === "macos") {
-    const { plistPresent } = await autoUpdateStatus(paths.homeDir);
-    const lastRun = await readState<{ at: string; status: string } | null>(
-      "auto-update-last-run.json",
-      null,
-      join(claudeDir, "tmp"),
-    );
-    autoUpdate = { enrolled: sentinelAutoUpdate, plistPresent, lastRun };
+    const [schedule, lastRun] = await Promise.all([
+      autoUpdateStatus(paths.homeDir),
+      readState<{ at: string; status: string } | null>(
+        "auto-update-last-run.json",
+        null,
+        join(claudeDir, "tmp"),
+      ),
+    ]);
+    autoUpdate = { ...schedule, enrolled: sentinelAutoUpdate, lastRun };
   }
 
   return {
