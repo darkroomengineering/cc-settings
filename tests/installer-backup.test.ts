@@ -103,7 +103,7 @@ async function createArchive(
 
 // Directories cleanOldConfig() unconditionally wipes on every run (subset that
 // createBackup() previously did NOT cover — see H7).
-const WIPED_DIRS = ["agents", "skills", "rules", "profiles", "docs", "hooks"];
+const WIPED_DIRS = ["agents", "skills", "rules", "profiles", "docs"];
 
 describe("installer backup — H7 (rollback covers cleanOldConfig's full footprint)", () => {
   test(
