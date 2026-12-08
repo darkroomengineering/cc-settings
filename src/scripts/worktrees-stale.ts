@@ -1,7 +1,7 @@
 #!/usr/bin/env bun
 
 import { createHash } from "node:crypto";
-import { lstat, opendir, realpath } from "node:fs/promises";
+import { lstat, opendir, readdir, readlink, realpath } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { parseArgs } from "node:util";
@@ -221,6 +221,14 @@ async function sparePath(repo: string, signal?: AbortSignal) {
 }
 
 async function processCwds(signal?: AbortSignal): Promise<string[]> {
+  if (process.platform === "linux") {
+    const pids = (await readdir("/proc")).filter((name) => /^\d+$/.test(name));
+    // Other users' processes and ones that exit mid-scan refuse readlink; skip them.
+    const cwds = await Promise.all(pids.map((pid) => readlink(`/proc/${pid}/cwd`).catch(() => "")));
+    const paths = cwds.flatMap((path) => (path ? [path, path.replace(/ \(deleted\)$/, "")] : []));
+    if (!paths.length) throw new Error("/proc returned no process working directories");
+    return paths;
+  }
   const result = await run(["lsof", "-nP", "-a", "-d", "cwd", "-F0n"], signal);
   const paths = checked(result, "lsof cwd")
     .split("\0")
