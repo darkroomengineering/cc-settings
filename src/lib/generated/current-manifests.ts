@@ -219,6 +219,14 @@ export const CLAUDE_MANIFEST_RECORDS: readonly ClaudeManifestRecord[] = [
     full: { added: ["src/lib/onepassword.ts"], removed: [] },
     light: { added: ["src/lib/onepassword.ts"], removed: [] },
   },
+  {
+    version: 75,
+    full: {
+      added: ["skills/1password/SKILL.md", "skills/1password/scripts/vercel-sync.ts"],
+      removed: [],
+    },
+    light: { added: [], removed: [] },
+  },
 ];
 
 export const CODEX_RUNTIME_MANIFEST_RECORDS: readonly RuntimeManifestRecord[] = [
@@ -320,4 +328,9 @@ export const CODEX_RUNTIME_MANIFEST_RECORDS: readonly RuntimeManifestRecord[] = 
   { version: 57, added: ["src/lib/sync-targets.ts", "src/schemas/sync-targets.ts"], removed: [] },
   { version: 58, added: ["src/hooks/session-worktrees.ts"], removed: [] },
   { version: 59, added: ["src/lib/onepassword.ts"], removed: [] },
+  {
+    version: 60,
+    added: ["skills/1password/SKILL.md", "skills/1password/scripts/vercel-sync.ts"],
+    removed: [],
+  },
 ];

@@ -252,7 +252,7 @@ on every machine. The same request behaves differently once it is installed:
   cover, and nine stack profiles (Next.js, React Router, React Native, Tauri, WebGL,
   native apps, [Swift](./profiles/swift.md), [Android](./profiles/android.md), and durable agents)
   add the specifics of each stack.
-- **24 skills.** Named workflows selected from ordinary language or pinned with `/name` in Claude
+- **25 skills.** Named workflows selected from ordinary language or pinned with `/name` in Claude
   and `$name` in Codex: fix, build, review, land, audit, poke-holes, handoff, and the
   rest. The [skill guide](./docs/skills.md) lists what each one changes and when it asks.
 - **11 role agents.** Planner, explorer, implementer, tester, reviewer, security reviewer,
