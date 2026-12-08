@@ -16,12 +16,16 @@ import { basename } from "node:path";
 const GIT_TIMEOUT_MS = 15_000;
 
 /**
- * Run `git <args>` and return trimmed stdout. Failures yield "" rather than
- * throwing. Pass `{ cwd }` to run against another working tree (`git -C <cwd>`).
+ * Run `git <args>` and return stdout. Pass `{ trim: false }` to preserve raw
+ * output, `{ throwOnFailure: true }` to check the exit status, or `{ cwd }`
+ * to run against another working tree (`git -C <cwd>`).
  * Bounded by GIT_TIMEOUT_MS (hard SIGKILL on expiry) so a hung git process
  * can't stall the caller.
  */
-export async function runGit(args: string[], options?: { cwd?: string }): Promise<string> {
+export async function runGit(
+  args: string[],
+  options?: { cwd?: string; trim?: boolean; throwOnFailure?: boolean },
+): Promise<string> {
   const prefix = options?.cwd ? ["-C", options.cwd] : [];
   const proc = Bun.spawn(["git", ...prefix, ...args], {
     stdout: "pipe",
@@ -30,9 +34,10 @@ export async function runGit(args: string[], options?: { cwd?: string }): Promis
     timeout: GIT_TIMEOUT_MS,
     killSignal: "SIGKILL",
   });
-  const out = (await new Response(proc.stdout).text()).trim();
-  await proc.exited;
-  return out;
+  const out = await new Response(proc.stdout).text();
+  const exit = await proc.exited;
+  if (options?.throwOnFailure && exit !== 0) throw new Error(`git ${args[0]} exited ${exit}`);
+  return options?.trim === false ? out : out.trim();
 }
 
 /**

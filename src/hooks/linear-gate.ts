@@ -81,8 +81,8 @@ export function prCommands(command: string): PrCommand[] {
 
 const GIT_OPTS_WITH_VALUE = new Set(["-c", "-C", "--git-dir", "--work-tree", "--namespace"]);
 
-/** True when a Bash command runs `git commit`, past git's global options. */
-export function hasGitCommit(command: string): boolean {
+/** The arguments to each `git commit` in a Bash command, past git's global options. */
+export function* gitCommitArgs(command: string): Generator<string[]> {
   for (const seg of scanShell(command).segments) {
     for (const stage of splitPipes(seg.clean)) {
       const { word, args } = parseShellCommand(stage);
@@ -91,10 +91,14 @@ export function hasGitCommit(command: string): boolean {
       while (i < args.length && (args[i] as string).startsWith("-")) {
         i += GIT_OPTS_WITH_VALUE.has(args[i] as string) ? 2 : 1;
       }
-      if (args[i] === "commit") return true;
+      if (args[i] === "commit") yield args.slice(i + 1);
     }
   }
-  return false;
+}
+
+/** True when a Bash command runs `git commit`, past git's global options. */
+export function hasGitCommit(command: string): boolean {
+  return !gitCommitArgs(command).next().done;
 }
 
 /** The mapping for `slug`: an entry, null for "no Linear here", undefined when unlisted. */
