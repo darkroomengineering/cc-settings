@@ -139,29 +139,36 @@ it in the target's own conventions, carrying the contract's fields into the file
 procedure as steps, failure modes as a DON'T / red-flags section, quality bar as
 explicit checks.
 
-### Repeated corrections
+### Push judgment into determinism
 
-When the harvested behavior is a mistake agents keep making (the user corrected
-the same class twice, or reverts and review comments show it), prose is the
-weakest artifact: nothing fails when an agent skips it. If the mistake is a tool
-call an agent issues (a shell command, an edit target) rather than code, the
-ladder below cannot see it: use the Hook row above, not a lint, test, or
-conftest-style check. Assume the next agent
-sees only the files it opened and copies the nearest example. Fix the class at
-the highest level that works, and say in the contract why each higher level
-did not:
+Prose is the weakest artifact: nothing fails when an agent skips it, and every
+always-on rule taxes every turn. Before landing a rule, skill, or `AGENTS.md`
+line — and especially when a mistake repeats (corrected twice, or visible in
+reverts and review comments) — push the invariant as high up this ladder as it
+will hold, and say in the contract why each higher level did not work. (If the
+mistake is a tool call such as a shell command or edit target rather than code,
+the ladder below cannot see it: use the Hook row above.) Assume the next agent
+sees only the files it opened and copies the nearest example:
 
-1. **Architecture.** One owner per piece of state, one supported way per task,
-   one source of truth instead of hand-synced lists. Delete the old way an agent
-   would copy.
-2. **Types**, so the bad state cannot be written.
-3. **A lint or CI check** whose error names the file, type, or function to use
-   instead. Read the actual error output: a stock message ("do not use X")
-   does not count, so set the rule's custom message or pick a check that has
-   one. If the pattern is already common, fail only when a change adds more.
-4. **A test** of the behavior (screen it against the
-   [test audit checklist](../audit/references/test-audit.md)).
-5. **A rule or AGENTS.md line**, only for judgment calls nothing can check.
+1. **Codebase shape.** One owner per piece of state, deep modules with clear
+   boundaries, one supported way per task, one source of truth instead of
+   hand-synced lists. Delete dead code and old APIs so agents cannot copy them;
+   use AST codemods for repo-wide migrations.
+2. **Types and contracts**, so illegal states cannot be written (tagged unions,
+   refinement types, boundary parsers).
+3. **Static analysis and CI gates** — custom lint rules, import-boundary and
+   dependency-direction checks, unused-export detection — whose error names the
+   file, type, or function to use instead. Read the actual error output: a stock
+   message ("do not use X") does not count, so set a custom message or pick a
+   check that has one. If the pattern is already common, fail only on new ones.
+4. **Tests and runtime invariants** — E2E/integration, property-based,
+   differential, contract, or mutation tests (screened against the
+   [test audit checklist](../audit/references/test-audit.md)), plus runtime
+   assertions or deterministic simulation for stateful/concurrent systems.
+5. **Agent judgment (rule, skill, or `AGENTS.md` line)** — only for the tiny
+   sliver no deterministic tool above can decide. Every artifact that lands here
+   must be verified with trap prompts (Phase 5) and seeded for `/autoresearch`
+   evals (Phase 6) so you know it improves outcomes.
 
 Prove each new check fails on a real past instance of the mistake, and run the
 same command locally and in CI. That proof is this route's trap in Phase 5.

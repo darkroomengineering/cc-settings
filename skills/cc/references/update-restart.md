@@ -51,5 +51,6 @@ jq -n --arg cwd "<session's primary working directory>" --arg version "$LATEST" 
 ```
 
 Tell the user which files need the restart, then the one action: run `/restart`
-and type "continue". A combined update needs both restarts and both sentinel
-checks.
+and type "continue". A combined update (`both`, `claude-antigravity`, or `all`)
+needs every included product's sentinel check and restart (Codex restart +
+`/hooks` if plugin files changed; Antigravity restart or `/skills reload` in CLI).

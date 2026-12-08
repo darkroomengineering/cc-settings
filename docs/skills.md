@@ -1,12 +1,11 @@
 # Skill guide
 
-> **Audience:** anyone using cc-settings in Claude Code or standalone Codex
+> **Audience:** anyone using cc-settings in Claude Code, standalone Codex, or Antigravity
 > **Purpose:** explain the value, effects, approvals, output, run style, prerequisites, and host behavior of every active skill
 > **Status:** canonical human skill inventory
 
 You do not need to memorize names. Describe the outcome and let the host match a workflow. Pin a
-skill when you need an exact boundary: `/skill-name` in Claude Code and `$skill-name` in standalone
-Codex. Skills that an MCP server provides (Claude Code beta, v2.1.332) show in the `/` menu as
+skill when you need an exact boundary: `/skill-name` in Claude Code or Antigravity (or `/darkroom:skill-name` in an Antigravity plugin install) and `$skill-name` in standalone Codex. Skills that an MCP server provides (Claude Code beta, v2.1.332) show in the `/` menu as
 `server:skill`; they are not part of this library.
 
 The executable procedure remains in each linked `SKILL.md`. This guide explains the human contract.
@@ -89,7 +88,7 @@ The closest review tools answer different questions:
 | Did this diff violate a standard or introduce a bug? | `dr-review` |
 | Do the real machine gates pass? | `proof-of-work` |
 | Can independent agents disprove this claim? | `poke-holes` |
-| Does the rendered interface work visually and accessibly? | `qa` |
+| Does the rendered interface work visually and accessibly? | `proof-of-work` |
 | What is visibly risky in an unfamiliar repository? | `triage` |
 | What is wrong across an entire repository or journey? | `audit` |
 
@@ -115,7 +114,7 @@ the installed guide for authorized preview access.
 
 | Skill and what to say | Value and output | Effects and approval | Run style and host notes |
 |---|---|---|---|
-| [`cc`](../skills/cc/SKILL.md): "update cc-settings" or "sync Claude upstream" | Refreshes an installed product, or helps maintainers reconcile upstream Claude changes. | Local install or repository write. Update provenance is validated; maintainer sync stops before product decisions. | Inline. Update supports both products; upstream sync is Claude-maintainer work. |
+| [`cc`](../skills/cc/SKILL.md): "update cc-settings" or "sync with claude code" | Refreshes an installed product, or helps maintainers reconcile Claude Code, Codex, and Antigravity upstreams. | Local install or repository write. Update provenance is validated; maintainer sync stops before product decisions. | Inline. Update refreshes Claude Code or Codex; upstream sync covers Claude Code, Codex, and Antigravity. |
 | [`autoresearch`](../skills/autoresearch/SKILL.md): "optimize this skill prompt" | Repeats measured prompt mutations and keeps only improvements. | Repeated repository writes to one skill with automatic reverts on worse scores. | Background. Claude-only until Codex has an equivalent controlled evaluation loop. |
 | [`share-learning`](../skills/share-learning/SKILL.md): "share this gotcha with the team" | Deduplicates and posts one durable team note with a link. | External write to the team-knowledge repository. Shows the proposed note and confirms before posting. | Inline. Requires `gh`, authentication, and repository access. |
 | [`codex`](../skills/codex/SKILL.md): "have Codex review this diff" | Gives a Claude session a second model family for bulk work or independent review. | Read-only for review/ask; repository write for explicitly delegated execution. | Inline. Claude bridge only. Standalone Codex uses native work or a fresh reviewer and never invokes itself recursively. |

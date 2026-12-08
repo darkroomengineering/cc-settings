@@ -5,6 +5,7 @@ description: |
   Independent cross-model verification of the current diff via the OpenAI Codex CLI, to catch what Claude self-review misses. Delegate after a risky change when you want a non-Claude opinion.
   RETURNS: Codex's findings by severity, or a clear note that the Codex bridge is unavailable.
 tools: [Bash, Read]
+omitClaudeMd: true
 maxTurns: 6
 effort: low
 color: cyan

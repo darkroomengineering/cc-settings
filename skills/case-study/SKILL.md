@@ -1,6 +1,6 @@
 ---
 name: case-study
-description: Turn any web project (WebGL, three.js, React Three Fiber, Theatre.js, GSAP or Lenis scroll sites, plain DOM sites, and browser games or app-like flows) into case-study material for the studio website. Produces frame-perfect 16:9 clips of every chapter and transition (games are played through by a script with real input), layer-by-layer decompositions of every scene, Blender turntables and clay/wire/bake renders, every sound exported separately with mixes rebuilt from the animation data, every image asset (glyphs, logos, frames, textures, sprite sheets) exported separately, and a shareable exploration board with playable pieces rebuilt from the project's own assets. Triggers "case study", "showcase", "portfolio piece", "making-of", "breakdown", "how it's made", "decompose the scene", "take apart the landscape", "record the site", "capture footage", "turntable", "export the sounds", "extract the icons/assets". Use when a finished project needs to be shown, even if nobody says "case study".
+description: Turn a finished web project (WebGL, R3F, Theatre.js, scroll site, DOM, or browser game) into studio case-study material — 16:9 clips, scene decompositions, Blender turntables, stems, assets, and an exploration board. Triggers "case study", "showcase", "making-of", "breakdown", "record the site", "turntable", "export assets".
 requires:
   - command: ffmpeg
     install: "brew install ffmpeg (encoding, contact sheets, sound export)"

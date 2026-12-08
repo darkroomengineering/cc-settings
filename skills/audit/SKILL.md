@@ -1,7 +1,7 @@
 ---
 name: audit
 argument-hint: "[full|codebase|docs|process|performance|tests|state|debt|threat-model|motion|seo|platform]"
-description: Repo audits, one mode or all (codebase, docs, process, perf, tests, state, threat-model, motion, SEO, platform guidelines, debt). Triggers "audit the codebase", "full audit", "perf audit", "audit the tests", "find the implicit state machines", "threat model", "motion audit", "seo audit", "platform audit", "does this follow the HIG", "debt ledger".
+description: Repo audits across codebase, docs, process, perf, tests, state, threat-model, motion, SEO, platform guidelines, and debt. Triggers "audit the codebase", "full audit", "perf/motion/seo/platform audit", "threat model", "debt ledger", "implicit state machines".
 context: main
 requires:
   - mcp: context7

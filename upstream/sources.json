@@ -28,23 +28,24 @@
         "rules/style.md",
         "rules/performance.md",
         "docs/motion-reference.md",
-        "skills/audit/SKILL.md"
+        "skills/audit/SKILL.md",
+        "skills/audit/references/motion.md"
       ],
-      "lastReviewed": { "date": "2026-12-03", "commit": "f2a50de0df80919bea4a498af1c7d2b38bce5ebf" }
+      "lastReviewed": { "date": "2026-12-08", "commit": "fba220cc17cf5699e925e6b7eac006c36eed0d00" }
     },
     {
       "repo": "ayghri/i-have-adhd",
       "kind": "idea",
       "took": "The action-first response shaping rules in the output style and the correctness and safety rubric that gates autoresearch rounds.",
       "where": ["output-styles/darkroom.md", "skills/autoresearch/SKILL.md"],
-      "lastReviewed": { "date": "2026-12-07", "commit": "cac5dd3efd9edbc241056c5059e0d7cf6da89311", "releasedAt": "2026-12-06T05:08:41Z" }
+      "lastReviewed": { "date": "2026-12-08", "commit": "a4335cffce3664fbbd2731f6f7f376972641a3d8", "releasedAt": "2026-12-06T05:08:41Z" }
     },
     {
       "repo": "JuliusBrussee/caveman",
       "kind": "idea",
       "took": "The eval control arm: compare a skill against a plain one-line instruction of the same intent, not against no prompt at all.",
       "where": ["skills/autoresearch/SKILL.md", "CHANGELOG.md"],
-      "lastReviewed": { "date": "2026-12-07", "commit": "c1b12c1771c2314a7f2ea0ec7d503f50e323f6c4" }
+      "lastReviewed": { "date": "2026-12-08", "commit": "c5fea1e0b4f1a619f1c92f0ca5faa78d746bff97" }
     },
     {
       "repo": "DietrichGebert/ponytail",
@@ -91,7 +92,7 @@
         "skills/poke-holes/SKILL.md",
         "skills/harvest/SKILL.md"
       ],
-      "lastReviewed": { "date": "2026-12-07", "commit": "dc596cc050ee187d0a3d67360e764e4c8238f543" }
+      "lastReviewed": { "date": "2026-12-08", "commit": "faa9c56d0f8034ef75948c7f0dc411ff2d950251" }
     },
     {
       "repo": "boldsoftware/meat",
@@ -119,7 +120,7 @@
       "kind": "tool",
       "took": "The rsrc CLI, installed at a pinned commit, and the research-sources skill adapted from its SKILL.md.",
       "where": ["src/lib/rsrc.ts", "skills/research-sources/"],
-      "lastReviewed": { "date": "2026-12-07", "commit": "cd7d108750f0abe5c6ed46e00f6439e507fcfd5a" }
+      "lastReviewed": { "date": "2026-12-08", "commit": "8a90fdedb2daa0997bf2bcfb1029b989af27d75d", "releasedAt": "2026-12-08T11:50:42Z" }
     },
     {
       "repo": "parcadei/tldr-code",

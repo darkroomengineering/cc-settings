@@ -541,6 +541,7 @@ async function prepareAntigravityRelease(
   return Release.parse({
     id: backupId,
     version,
+    repo_path: resolve(sourceDir),
     files: Object.fromEntries(
       await Promise.all(
         files.map(async (path) => [path, await unitDigest(join(storage, path))] as const),

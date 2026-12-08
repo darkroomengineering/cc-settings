@@ -23,7 +23,9 @@ These hold in every language. A language's own rule file gives the local form.
 - **Parse outside data into typed values at the boundary.** Nothing past it handles raw input.
 - **Keep domain logic pure,** in code that imports no UI framework and takes the clock and locale as arguments. I/O and state stay at the edge.
 - **A value that changes per frame or per scroll is read only by the leaf that shows it,** never held in a parent's state. Guard a fixed re-render bug with a test.
-- **Narrowest visibility by default.** Add no symbol without a caller in the same diff.
+- **Narrowest visibility by default.** Add no symbol without a caller in the same diff. Delete dead code and superseded APIs in the same diff so later edits cannot copy the old pattern.
+- **Use AST codemods for repo-wide mechanical changes** (`ast-grep`, `ts-morph`, or the language's syntax-tree tool) instead of find-and-replace.
+- **Push invariants into deterministic checks.** Prefer refinement types, import-boundary/lint rules, and runtime assertions over prose comments.
 - **Name a repeated literal once:** spacing, radius, duration, threshold.
 - **The project's linter passes with no new violations before done:** Biome, SwiftLint, `cargo clippy`, or what the project configures. Fix a violation; never add it to a baseline or disable the rule.
 - **A test CI does not run protects nothing.** Wire it in or report it.

@@ -1,20 +1,20 @@
 ---
 name: cc
 argument-hint: "[sync|update|migrate]"
-description: Sync cc-settings with Claude Code and Codex upstreams, update a local install, or migrate a project's CLAUDE.md to AGENTS.md. Triggers "sync with claude code", "update cc-settings", "migrate to agents.md".
+description: Sync cc-settings with Claude Code, Codex, and Antigravity upstreams, update a local install, or migrate a project's CLAUDE.md to AGENTS.md. Triggers "sync with claude code", "update cc-settings", "migrate to agents.md".
 ---
 
 # cc — cc-settings management
 
-Three-mode skill: **sync** keeps the repo current with the Claude Code and
-Codex CLI upstreams (maintainer task); **update** refreshes the active Claude
-Code, Codex, or combined local install (everyone); **migrate** moves a
-project's `CLAUDE.md` into `AGENTS.md` so every coding agent reads one file.
+Three-mode skill: **sync** keeps the repo current with the Claude Code, Codex,
+and Antigravity upstreams (maintainer task); **update** refreshes the active
+Claude Code, Codex, Antigravity, or combined local install (everyone); **migrate**
+moves a project's `CLAUDE.md` into `AGENTS.md` so every coding agent reads one file.
 
 ## Mode: sync
 
-Audit cc-settings against the Claude Code, Codex CLI, and Codex app changelogs
-and the outside projects in `upstream/sources.json`; identify features to adopt
+Audit cc-settings against the Claude Code, Codex CLI/app, and Antigravity
+CLI/app/IDE changelogs and `upstream/sources.json`; identify features to adopt
 and native duplication to remove; stops for approval.
 
 Run it by hand each week; no scheduled job runs it. Detection is scripted;
@@ -22,14 +22,7 @@ what to adopt and what counts as duplication are calls made at the Phase 4 gate.
 
 ### Before you start
 
-Always run from the `cc-settings` repo root. If you're not there, ask the user
-where it is — don't guess.
-
-```bash
-pwd  # should end in /cc-settings
-git status  # tree must be clean before starting
-```
-
+Run from the `cc-settings` repo root with a clean working tree (`pwd`, `git status`).
 If it is dirty, ask the user to commit or stash first so the diff is reviewable.
 
 ### Phase 1 — Detect drift
@@ -38,24 +31,23 @@ If it is dirty, ask the user to commit or stash first so the diff is reviewable.
 bun run upstream:scan
 ```
 
-This compares `upstream/claude-code-manifest.json` and `upstream/codex-manifest.json`
-against the live `@anthropic-ai/claude-code` and `@openai/codex` npm versions.
-Drift prints as `manifest=A → live=B`; capture both versions.
+Compares `upstream/claude-code-manifest.json`, `upstream/codex-manifest.json`,
+and `upstream/antigravity-manifest.json` against live `@anthropic-ai/claude-code`
+npm, `@openai/codex` npm, and `google-antigravity/antigravity-cli` GitHub releases
+(`manifest=A → live=B`).
 
-The Codex desktop app and IDE extension ship on their own version line
-(Codex app 26.x) with no npm package. The scan reads their changelog feed
-instead and reports every non-iOS entry dated after `appChangelogLastScan` as
-`codex app changelog: N entries after <date>`.
+It also reads the Codex app/IDE RSS feed (`codex app changelog: N entries after
+<date>` after `appChangelogLastScan`), the Antigravity App and IDE panels on
+`https://antigravity.google/docs/changelog/` (`antigravity changelog: N entries
+after <date>` after `changelogLastScan`), and each outside project in
+`upstream/sources.json` since `lastReviewed`. Unreachable lookups print
+`<unknown — reason>` and end with `incomplete:`; name each unreachable one in the plan.
 
-The scan also lists each outside project in `upstream/sources.json` with
-commits or releases since its `lastReviewed` checkpoint. A lookup that does not
-answer prints `<unknown — reason>` and the scan ends with an `incomplete:` line;
-name each unreachable one in the plan.
-
-If nothing drifts and there is no `incomplete:` line, tell the user "already in
-sync at Claude Code v<X>, Codex v<Y>, Codex app changelog through <date>,
-outside sources" and end. An incomplete scan is never "in sync". If only some
-sources drift, run the remaining phases for those alone and say which.
+If nothing drifts and there is no `incomplete:` line, report "already in sync at
+Claude Code v<X>, Codex v<Y>, Codex app changelog through <date>, Antigravity CLI
+v<Z>, Antigravity changelog through <date>, outside sources" and end. An incomplete
+scan is never "in sync". If only some sources drift, run the remaining phases for
+those alone and say which.
 
 ### Phase 2 — Fetch the upstream changelog
 
@@ -99,6 +91,25 @@ dropped. Triage them like CLI notes; the ones that matter name `AGENTS.md`,
 skills, plugins, hooks, `config.toml`, sandboxing, or a model the bridge pins.
 A ChatGPT-only entry is a SKIP.
 
+#### Antigravity CLI
+
+Antigravity CLI publishes release notes per GitHub release on `google-antigravity/antigravity-cli`:
+
+```bash
+gh release list -R google-antigravity/antigravity-cli --exclude-pre-releases --limit 20
+gh release view <X> -R google-antigravity/antigravity-cli --json body --jq '.body'
+```
+
+#### Antigravity App and IDE
+
+```bash
+bun src/upstream/scan.ts --antigravity-entries
+```
+
+Prints each Antigravity App and Antigravity IDE entry after `changelogLastScan`.
+Triage entries that affect `plugin.json`, `rules/`, `agents/`, `skills/`, `hooks.json`,
+`mcp_config.json`, CLI `permissions.deny`, `agy plugin`, or tool names; UI-only items are SKIP.
+
 #### Outside sources
 
 If Phase 1 lists changed outside sources, `bun src/upstream/scan.ts --sources [owner/name ...]`
@@ -139,6 +150,16 @@ easy to spot.
 | User-facing docs | `docs/codex.md`, `codex/AGENTS.append.md` |
 | App or IDE-only behavior (a surface that loads differently outside the CLI) | `docs/codex.md` (the IDE extension and plugins note) |
 
+For Antigravity changes, cross-reference `upstream/antigravity-manifest.json` `knownConfigSurfaces`:
+
+| Bucket | What to check |
+|---|---|
+| Plugin manifest, rules, agents, MCP | `src/lib/antigravity-package.ts` (`plugin.json`, `AGENTS.md`, `HOST_RULES`, `NATIVE_TOOLS`, `mcp_config.json`, 24 KB rule limit) |
+| Hooks and adapter | `src/lib/antigravity-hooks.ts`, `src/scripts/antigravity-hook.ts` (`PreToolUse`, `PreInvocation`, JSON `decision: "deny"`) |
+| Shared settings and CLI permissions | `src/lib/antigravity-settings.ts` (`hooks.json`, `mcp_config.json`, `antigravity-cli/settings.json` `permissions.deny`) |
+| Installer, `agy plugin`, state | `src/lib/antigravity-install.ts`, `src/lib/antigravity-state.ts` |
+| User-facing docs | `docs/antigravity.md` |
+
 Bucket each change as one of:
 
 - **ADOPT** — new upstream feature worth taking. List the exact files to edit.
@@ -158,42 +179,21 @@ Bucket each change as one of:
 
 ### Phase 4 — Stop. Present the plan.
 
-Write a markdown table to the chat:
+Write a markdown plan headed `## Claude Code v<A> → v<B>, Codex v<C> → v<D>, Antigravity CLI v<E> → v<F> sync plan`
+(including app/IDE changelog date ranges and omitting unchanged sources) with four tables:
+**Adopt** (`Change | Files | Notes`), **Dedupe** (`Native feature | What to remove | Why redundant`),
+**Docs-only** (`Change | File`), and **Skip** (`Change | Reason`).
 
-```
-## Claude Code v<A> → v<B>, Codex v<C> → v<D>, Codex app changelog <date> → <today> sync plan
-
-### Adopt
-| Change | Files | Notes |
-|---|---|---|
-| ... | ... | ... |
-
-### Dedupe
-| Native feature | What to remove | Why redundant |
-|---|---|---|
-
-### Docs-only
-| Change | File |
-|---|---|
-
-### Skip
-| Change | Reason |
-|---|---|
-```
-
-Then ask the user **one** question: which rows do they approve?
-- "Approve all" → continue with everything.
-- "Approve subset" → user names rows.
-- "Reject" → end the skill, no edits.
-
+Ask the user **one** question: Approve all, Approve subset (user names rows), or Reject (no edits).
 Do not edit before approval.
 
 ### Phase 5 — Execute approved changes
 
 For approved adoptions, edit the files directly. Schemas first (they're the
-contract), then config, then docs. Codex adoptions have no schema step: edit
-the installer surface, then `docs/codex.md`. For deduptions, delete the orphaned code
-and any tests that asserted on it.
+contract), then config, then docs. Codex and Antigravity adoptions have no schema
+step: edit the installer/hook/package surface, then `docs/codex.md` or
+`docs/antigravity.md`. For deduptions, delete the orphaned code and any tests that
+asserted on it.
 
 After each schema edit, also update `upstream/claude-code-manifest.json`
 (`knownSettingsKeys`, `knownHookTypes`, `knownEnvVars`) — the scanner uses
@@ -203,20 +203,17 @@ this as the source of truth.
 
 ```
 upstream/claude-code-manifest.json
-  - claudeCodeVersion: "<B>"
-  - lastScan: <today ISO>
-  - notes: append one entry summarizing the window (adopted, docs-only, skipped)
+  - claudeCodeVersion: "<B>", lastScan: <today ISO>, append notes summary
 upstream/codex-manifest.json
-  - codexVersion: "<D>"
-  - lastScan: <today ISO>
-  - appChangelogLastScan: <today YYYY-MM-DD>
-  - notes: append one entry; add any new surface to knownConfigSurfaces
-upstream/sources.json, each source you reviewed
-  - lastReviewed: { date: <today>, commit: <its --sources `head:` line, not today's head>, releasedAt: <its --sources `releasedAt:` line, if any> }
+  - codexVersion: "<D>", lastScan: <today ISO>, appChangelogLastScan: <today YYYY-MM-DD>, append notes, update knownConfigSurfaces
+upstream/antigravity-manifest.json
+  - cliVersion: "<F>", lastScan: <today ISO>, changelogLastScan: <newest reviewed entry date, only when the lookup succeeded>, append notes, update knownConfigSurfaces
+upstream/sources.json (each reviewed source)
+  - lastReviewed: { date: <today>, commit: <its --sources `head:` line>, releasedAt: <its --sources `releasedAt:` line, if any> }
 package.json, .claude-plugin/plugin.json, plugin.json (Codex), src/setup.ts (VERSION)
-  - bump all three together (minor for new features, patch for fixes-only)
+  - bump all four together (minor for new features, patch for fixes-only)
 CHANGELOG.md
-  - Prepend new section: "## [<new-version>] — <today YYYY-MM-DD>"
+  - Prepend "## [<new-version>] — <today YYYY-MM-DD>"
 ```
 
 CHANGELOG entry structure (mirror the latest sync entries):
@@ -258,7 +255,7 @@ With no Linear MCP server connected, follow the `land` skill's "Linear issue"
 step yourself. The `linear-gate` hook blocks a PR without an issue in a mapped
 repo.
 
-`$MSG_FILE` holds `feat(v<new-version>): sync with Claude Code v<B> and Codex v<D>`,
+`$MSG_FILE` holds `feat(v<new-version>): sync with Claude Code v<B>, Codex v<D>, and Antigravity v<F>` (naming only drifted upstreams),
 a one-paragraph summary, and Adopted / Deletions lists. Commit and PR mechanics
 follow `~/.claude/rules/git.md`; read it first if present.
 
@@ -276,58 +273,46 @@ both are in; `darky/review` is not required. Do not push if Phase 7 fails.
 
 ## Mode: update
 
-Pull the latest cc-settings into the active host. Choose the target before
-looking for a checkout:
+Pull the latest cc-settings into the active host. Choose `TARGET` before looking
+for a checkout:
 
-1. An explicit request for both products selects `both`.
-2. A standalone Codex session selects `codex`.
-3. Otherwise select `claude`.
+1. Explicit combined request: `both` (Claude + Codex), `claude-antigravity`
+   (Claude + Antigravity), or `all` (Claude + Codex + Antigravity).
+2. Standalone Antigravity session: `antigravity`; standalone Codex session: `codex`.
+3. Otherwise: `claude`.
 
-Never treat `${CODEX_HOME:-$HOME/.codex}/darkroom/source` as a checkout. It is
-a copied, non-git runtime allowlist and must never be pulled.
+Never treat `${CODEX_HOME:-$HOME/.codex}/darkroom/source`,
+`$HOME/.gemini/config/plugins/darkroom`, or `$HOME/.gemini/config/cc-settings-runtime`
+as a checkout — they are copied non-git runtime/plugin directories.
 
 ### Phase 1 — Locate the real working repo
 
-Read `repo_path` from the selected product sentinel first. For `both`, try the
-Codex sentinel before the Claude sentinel. Then try known checkout paths. Every
-candidate must contain `.git` and have the expected origin.
+Read `repo_path` from each selected product sentinel first, then known checkout
+paths. Every candidate must contain `.git` and match the expected origin.
 
 ```bash
 CODEX_ROOT="${CODEX_HOME:-$HOME/.codex}"
-TARGET="codex" # use claude or both according to the host/explicit request above
+TARGET="claude" # claude | codex | antigravity | both | claude-antigravity | all
 CODEX_SENTINEL="$CODEX_ROOT/.cc-settings-version"
 CLAUDE_SENTINEL="$HOME/.claude/.cc-settings-version"
-CODEX_RUNTIME="$CODEX_ROOT/darkroom/source"
-
-candidate_from_sentinel() {
-  jq -r '.repo_path // empty' "$1" 2>/dev/null
-}
+ANTIGRAVITY_SENTINEL="$HOME/.gemini/cc-settings/installed.json"
+NON_CHECKOUTS=("$CODEX_ROOT/darkroom/source" "$HOME/.gemini/config/plugins/darkroom" "$HOME/.gemini/config/cc-settings-runtime")
 
 CANDIDATES=()
-if [ "$TARGET" = "codex" ] || [ "$TARGET" = "both" ]; then
-  CANDIDATES+=("$(candidate_from_sentinel "$CODEX_SENTINEL")")
-fi
-if [ "$TARGET" = "claude" ] || [ "$TARGET" = "both" ]; then
-  CANDIDATES+=("$(candidate_from_sentinel "$CLAUDE_SENTINEL")")
-fi
-CANDIDATES+=("$CODEX_ROOT/cc-settings" "$HOME/.claude/cc-settings" "$PWD")
+case "$TARGET" in *codex*|both|all) CANDIDATES+=("$(jq -r '.repo_path // empty' "$CODEX_SENTINEL" 2>/dev/null)") ;; esac
+case "$TARGET" in *antigravity*|all) CANDIDATES+=("$(jq -r '.repo_path // empty' "$ANTIGRAVITY_SENTINEL" 2>/dev/null)") ;; esac
+case "$TARGET" in *claude*|both|all) CANDIDATES+=("$(jq -r '.repo_path // empty' "$CLAUDE_SENTINEL" 2>/dev/null)") ;; esac
+CANDIDATES+=("$CODEX_ROOT/cc-settings" "$HOME/.claude/cc-settings" "${XDG_DATA_HOME:-$HOME/.local/share}/cc-settings/source" "$PWD")
 
 CC_REPO=""
-for candidate in "${CANDIDATES[@]}"; do
-  [ -n "$candidate" ] || continue
-  [ "$candidate" != "$CODEX_RUNTIME" ] || continue
-  [ -d "$candidate/.git" ] || continue
-  ORIGIN=$(git -C "$candidate" remote get-url origin 2>/dev/null) || continue
+for c in "${CANDIDATES[@]}"; do
+  [ -n "$c" ] && [ -d "$c/.git" ] || continue
+  for bad in "${NON_CHECKOUTS[@]}"; do [ "$c" = "$bad" ] && continue 2; done
+  ORIGIN=$(git -C "$c" remote get-url origin 2>/dev/null) || continue
   NORMALIZED_ORIGIN=$(printf '%s' "$ORIGIN" | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//; s#^git@github[.]com:#https://github.com/#; s#^ssh://git@github[.]com/#https://github.com/#; s:/+$::; s:[.]git$::')
-  [ "$NORMALIZED_ORIGIN" = "https://github.com/darkroomengineering/cc-settings" ] || continue
-  CC_REPO="$candidate"
-  break
+  [ "$NORMALIZED_ORIGIN" = "https://github.com/darkroomengineering/cc-settings" ] && { CC_REPO="$c"; break; }
 done
-
-if [ -z "$CC_REPO" ]; then
-  echo "No real cc-settings git checkout was found. Provide its path; the Codex runtime copy cannot be updated with git pull."
-  exit 1
-fi
+[ -n "$CC_REPO" ] || { echo "No real cc-settings git checkout found. Provide its path."; exit 1; }
 ```
 
 Fail closed and ask for the real checkout path if none passes. Do not clone or
@@ -336,19 +321,13 @@ guess a path automatically.
 ### Phase 2 — Detect drift
 
 ```bash
-case "$TARGET" in
-  codex) INSTALLED=$(jq -r '.version // empty' "$CODEX_SENTINEL" 2>/dev/null) ;;
-  claude) INSTALLED=$(jq -r '.version // empty' "$CLAUDE_SENTINEL" 2>/dev/null) ;;
-  both)
-    CODEX_INSTALLED=$(jq -r '.version // empty' "$CODEX_SENTINEL" 2>/dev/null)
-    CLAUDE_INSTALLED=$(jq -r '.version // empty' "$CLAUDE_SENTINEL" 2>/dev/null)
-    INSTALLED="codex=$CODEX_INSTALLED claude=$CLAUDE_INSTALLED"
-    ;;
-esac
-
+INSTALLED=""
+case "$TARGET" in *codex*|both|all) INSTALLED="$INSTALLED codex=$(jq -r '.version // empty' "$CODEX_SENTINEL" 2>/dev/null)" ;; esac
+case "$TARGET" in *antigravity*|all) INSTALLED="$INSTALLED antigravity=$(jq -r '.version // empty' "$ANTIGRAVITY_SENTINEL" 2>/dev/null)" ;; esac
+case "$TARGET" in *claude*|both|all) INSTALLED="$INSTALLED claude=$(jq -r '.version // empty' "$CLAUDE_SENTINEL" 2>/dev/null)" ;; esac
 git -C "$CC_REPO" fetch --quiet origin main
 LATEST=$(git -C "$CC_REPO" show origin/main:src/setup.ts | grep -E '^const VERSION' | sed -E 's/.*"([0-9.]+)".*/\1/')
-echo "Installed: $INSTALLED"
+echo "Installed:${INSTALLED}"
 echo "Latest:    $LATEST"
 ```
 
@@ -374,51 +353,50 @@ if ! git -C "$CC_REPO" diff --quiet || ! git -C "$CC_REPO" diff --cached --quiet
   echo "Commit, stash, or discard the checkout changes before updating."
   exit 1
 fi
-
 BRANCH=$(git -C "$CC_REPO" branch --show-current)
-[ "$BRANCH" = "main" ] || {
-  echo "The checkout is on '$BRANCH', not main. Switch first or update manually."
-  exit 1
-}
+[ "$BRANCH" = "main" ] || { echo "Checkout is on '$BRANCH', not main. Switch first or update manually."; exit 1; }
 ```
 
 ### Phase 5 — Apply
 
-For Claude, first take the snapshot in `references/update-restart.md`.
+For targets including Claude (`claude`, `both`, `claude-antigravity`, `all`),
+first take the snapshot in `references/update-restart.md`.
+
 ```bash
 git -C "$CC_REPO" pull --ff-only origin main
 bash "$CC_REPO/setup.sh" --target="$TARGET"
 ```
 
-Claude-only update uses `--target=claude`; standalone Codex uses
-`--target=codex`; an explicit combined update uses `--target=both`. Add
-`--interactive` only when the user asks to review the merge.
+Add `--interactive` only when the user asks to review the merge.
 
 ### Phase 6 — Verify, then restart only when needed
 
 ```bash
-[ "$TARGET" = "claude" ] || test "$(jq -r .version "$CODEX_SENTINEL")" = "$LATEST"
-[ "$TARGET" = "codex" ] || test "$(jq -r .version "$CLAUDE_SENTINEL")" = "$LATEST"
+case "$TARGET" in *codex*|both|all) test "$(jq -r .version "$CODEX_SENTINEL")" = "$LATEST" || exit 1 ;; esac
+case "$TARGET" in *antigravity*|all) test "$(jq -r .version "$ANTIGRAVITY_SENTINEL")" = "$LATEST" || exit 1 ;; esac
+case "$TARGET" in *claude*|both|all) test "$(jq -r .version "$CLAUDE_SENTINEL")" = "$LATEST" || exit 1 ;; esac
 ```
 
-For Codex, tell the user to restart Codex and, if plugin files changed, to
-confirm the new hook commands in `/hooks`. For Claude, finish with
-`references/update-restart.md`: restart only when launch-time files changed,
-otherwise carry on. A combined update needs both restarts and sentinel checks.
+- **Codex:** tell the user to restart Codex and, if plugin files changed, confirm
+  the new hook commands in `/hooks`.
+- **Antigravity:** tell the user to restart Antigravity (or run `/skills reload`
+  in the CLI for skill-only changes).
+- **Claude:** finish with `references/update-restart.md` (restart only when
+  launch-time files changed, otherwise carry on).
+- **Combined (`both`, `claude-antigravity`, `all`):** run every included
+  product's sentinel check and restart step.
 
 ### Rollback
 
 Rollback names the same target explicitly:
 
 ```bash
-bash "$CC_REPO/setup.sh" --target=codex --rollback   # Codex
-bash "$CC_REPO/setup.sh" --target=claude --rollback  # Claude Code
-bash "$CC_REPO/setup.sh" --target=both --rollback    # explicit combined install
+bash "$CC_REPO/setup.sh" --target=codex --rollback        # Codex (or claude|antigravity|both|claude-antigravity|all)
 ```
 
 To install an older release, check out that release in the real working repo
 first, then run `setup.sh` with the selected target. Never modify or pull the
-Codex runtime copy directly.
+Codex runtime or Antigravity plugin/runtime copies directly.
 
 ---
 
@@ -427,7 +405,7 @@ Codex runtime copy directly.
 Move a project's `CLAUDE.md` into `AGENTS.md`. Since Claude Code 2.1.277 a
 project with no `CLAUDE.md` gets its `AGENTS.md` read natively as project
 instructions, framed exactly like a `CLAUDE.md`, with `.claude/rules/` still
-loading alongside. Codex, Cursor, and Copilot already read `AGENTS.md`. Keeping
+loading alongside. Codex, Antigravity, Cursor, and Copilot already read `AGENTS.md`. Keeping
 a `CLAUDE.md` around means Claude Code ignores the `AGENTS.md` and the two
 files drift. The SessionStart banner prints a one-line hint whenever a
 `CLAUDE.md`, `.claude/CLAUDE.md`, or `CLAUDE.local.md` exists in the project
