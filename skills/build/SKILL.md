@@ -15,7 +15,7 @@ Read `~/.claude/profiles/native-apps.md` at `$CODEX_HOME/darkroom/source/profile
 
 Before any implementation, complete this research phase:
 
-1. **Detect stack** — read `package.json`. `next` dep → satus / Next.js; `react-router` dep → novus / React Router. Note any starter signal (`name` field, `darkroom.starter` marker).
+1. **Detect stack** — check root `AGENTS.md` first: if it names Nulla, follow Nulla's `README.md` and the repo's own zero-framework structure and build/test commands (skip the satus/novus starter conventions below). Otherwise read `package.json`: `next` dep → satus / Next.js; `react-router` dep → novus / React Router. Note any starter signal (`name` field, `darkroom.starter` marker).
 2. **Understand requirements** — parse what the user actually needs. When the work is a ticket (a Linear or GitHub issue, often a `/stories` ticket), read it in full: its Acceptance criteria are the done list, its Out of scope is a boundary, and its Open questions with no default make the verdict ASK. Read the kickoff it links for the standard Verify commands and the data contract. In Claude Code, when building an agent, bot, assistant, or autonomous job inside a product, read `~/.claude/profiles/durable-agents.md` before implementation. When building UI for a native app on iOS, macOS, Windows, or Android, read `~/.claude/profiles/native-apps.md` and the app's character sheet before implementation.
 3. **Explore codebase** — find existing patterns, similar implementations. Fetch the team-knowledge index and read any note whose title matches the libraries and integrations this feature touches; the fetch command is in docs/knowledge-system.md (fail-open — skip if `gh` is unavailable).
 4. **Fetch docs** — use Context7 in Claude or when configured in Codex; otherwise use the standalone fallback above. Never code from memory.
@@ -43,7 +43,7 @@ Do not proceed past this gate without an explicit GO verdict.
 Create a brief implementation plan, opening with a `## Functional DAG` (recipe-table brace
 diagram — inputs left, operations merging rightward, one terminal verification node; spec:
 `docs/functional-dag.md`), then:
-- Files to create/modify (with stack-correct paths — `lib/hooks/` for satus, `hooks/` for novus, etc.)
+- Files to create/modify (with stack-correct paths — `lib/hooks/` for satus, `hooks/` for novus, or the repo's layout in Nulla)
 - Key decisions and rationale
 - Dependency order — read off the DAG's columns, not restated by hand
 
@@ -70,7 +70,7 @@ Follow standard Maestro workflow: scaffold → implement → test → review.
 
 If `.claude/sync-targets.json` exists at the repo root, check the implementation diff against it. When the diff touches a source but misses its target, use `when` and `how` to update the target in the same PR or explain in the PR body why the update does not apply. If the repo has no mapping and has an obvious settings screen or index, propose a mapping.
 
-Use the right primitives for the stack:
+For satus and novus, use the right primitives for the stack (Nulla repos follow Nulla's `README.md` and native platform primitives):
 
 | Concern | satus (Next.js) | novus (React Router) |
 |---|---|---|
@@ -86,7 +86,7 @@ Use the starter's conventions: CSS modules as `s`, path alias `@/` (satus) or `~
 ## Output
 
 Return a concise summary:
-- **Stack detected**: satus / novus / other (with evidence — e.g. `next ^16.0.0`)
+- **Stack detected**: Nulla / satus / novus / other (with evidence — e.g. `AGENTS.md` Nulla declaration or `next ^16.0.0`)
 - **What was built**: feature description
 - **Files created**: list of new files
 - **Files modified**: list of changed files

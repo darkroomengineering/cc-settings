@@ -128,8 +128,17 @@ async function verifyRuntimeIntegrityBootstrap(): Promise<BootstrapResult> {
   }
 
   const changed: string[] = [];
-  for (const [rel, expected] of entries) {
-    if ((await hashRegularFile(join(srcDir, rel))) !== expected) changed.push(rel);
+  const HASH_CONCURRENCY = 32;
+  for (let i = 0; i < entries.length; i += HASH_CONCURRENCY) {
+    const batch = entries.slice(i, i + HASH_CONCURRENCY);
+    const results = await Promise.all(
+      batch.map(async ([rel, expected]) =>
+        (await hashRegularFile(join(srcDir, rel))) === expected ? null : rel,
+      ),
+    );
+    for (const rel of results) {
+      if (rel !== null) changed.push(rel);
+    }
   }
   const dependencyDir = join(srcDir, "node_modules");
   const onDiskDependencies = existsSync(dependencyDir)

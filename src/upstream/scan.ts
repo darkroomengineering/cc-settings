@@ -7,6 +7,11 @@
 //       - The Codex app and IDE extension changelog RSS feed (no npm
 //         package): entries dated after appChangelogLastScan count as drift.
 //         `--codex-app-entries` prints them verbatim for /cc sync to triage.
+//       - Antigravity CLI's latest GitHub release (`google-antigravity/antigravity-cli`)
+//         diffed against cliVersion in upstream/antigravity-manifest.json, plus
+//         the Antigravity App and Antigravity IDE panels on
+//         https://antigravity.google/docs/changelog/ dated after changelogLastScan.
+//         `--antigravity-entries` prints them for /cc sync to triage.
 //       - GitHub, for every outside project in upstream/sources.json: commits
 //         on its default branch after lastReviewed.commit (the compare API;
 //         a date query from the start of lastReviewed.date when there is no
@@ -58,6 +63,9 @@ const ROOT = resolve(import.meta.dir, "..", "..");
 const MANIFEST = resolve(ROOT, "upstream", "claude-code-manifest.json");
 const CODEX_MANIFEST = resolve(ROOT, "upstream", "codex-manifest.json");
 const CODEX_APP_FEED = "https://learn.chatgpt.com/codex/changelog/rss.xml";
+const ANTIGRAVITY_MANIFEST = resolve(ROOT, "upstream", "antigravity-manifest.json");
+const ANTIGRAVITY_CLI_REPO = "google-antigravity/antigravity-cli";
+const ANTIGRAVITY_CHANGELOG_URL = "https://antigravity.google/docs/changelog/";
 const SOURCES = resolve(ROOT, "upstream", "sources.json");
 const GITHUB_API = "https://api.github.com";
 const GITHUB_TIMEOUT_MS = 15_000;
@@ -91,6 +99,15 @@ const CodexManifest = z.looseObject({
 
 type CodexManifest = z.infer<typeof CodexManifest>;
 
+export const AntigravityManifest = z.looseObject({
+  lastScan: z.string(),
+  cliVersion: z.string(),
+  changelogLastScan: z.iso.date(),
+  knownConfigSurfaces: z.array(z.string()),
+});
+
+export type AntigravityManifest = z.infer<typeof AntigravityManifest>;
+
 const SHA_RE = /^[0-9a-f]{40}$/;
 
 // An outside GitHub project cc-settings installs or calls ("tool") or adapted
@@ -120,6 +137,11 @@ async function loadManifest(): Promise<Manifest> {
 async function loadCodexManifest(): Promise<CodexManifest> {
   const raw = JSON.parse(await readFile(CODEX_MANIFEST, "utf8"));
   return CodexManifest.parse(raw);
+}
+
+async function loadAntigravityManifest(): Promise<AntigravityManifest> {
+  const raw = JSON.parse(await readFile(ANTIGRAVITY_MANIFEST, "utf8"));
+  return AntigravityManifest.parse(raw);
 }
 
 async function loadSources(): Promise<Source[]> {
@@ -216,6 +238,108 @@ async function fetchCodexAppEntries(since: string): Promise<CodexAppEntry[] | nu
     return parseCodexAppFeed(await res.text())
       .filter((e) => e.date > since && !e.id.endsWith("-mobile"))
       .sort((a, b) => a.date.localeCompare(b.date));
+  } catch {
+    return null;
+  }
+}
+
+export interface AntigravityChangelogEntry {
+  panel: "Antigravity App" | "Antigravity IDE";
+  date: string; // YYYY-MM-DD
+  id: string;
+  version: string;
+  headline: string;
+  summary: string;
+  items: string[];
+}
+
+const ANTIGRAVITY_TRACKED_PANELS = new Set<AntigravityChangelogEntry["panel"]>([
+  "Antigravity App",
+  "Antigravity IDE",
+]);
+
+function stripHtml(text: string): string {
+  return decodeXml(text.replace(/<[^>]+>/g, " ").replace(/&#39;/g, "'"))
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+export function parseAntigravityChangelog(html: string): AntigravityChangelogEntry[] {
+  const parts = html.split(/<h2 class="rn-panel-heading">([^<]+)<\/h2>/);
+  const entries: AntigravityChangelogEntry[] = [];
+  for (let i = 1; i + 1 < parts.length; i += 2) {
+    const panel = parts[i]?.trim() ?? "";
+    if (!ANTIGRAVITY_TRACKED_PANELS.has(panel as AntigravityChangelogEntry["panel"])) continue;
+    const body = parts[i + 1] ?? "";
+    for (const [, attrs = "", article = ""] of body.matchAll(
+      /<article([^>]*)>([\s\S]*?)<\/article>/g,
+    )) {
+      const id = attrs.match(/\bid="([^"]+)"/)?.[1] ?? "";
+      const timeStr = attrs.match(/\bdata-release-time="(\d+)"/)?.[1];
+      if (!timeStr) continue;
+      const published = new Date(Number(timeStr));
+      if (Number.isNaN(published.getTime())) continue;
+      const version =
+        stripHtml(article.match(/class="rn-version-tag"[^>]*>([\s\S]*?)<\/a>/)?.[1] ?? "") ||
+        id.replace(/^rel-(?:hub|ide)-/, "");
+      const headline = stripHtml(
+        article.match(/<h3 class="rn-headline[^"]*">([\s\S]*?)<\/h3>/)?.[1] ?? "",
+      );
+      if (!headline) continue;
+      const summary = stripHtml(
+        article.match(/<div class="rn-summary">([\s\S]*?)<\/div>/)?.[1] ?? "",
+      );
+      const items = [...article.matchAll(/<li class="rn-item">([\s\S]*?)<\/li>/g)]
+        .map(([, item = ""]) => stripHtml(item))
+        .filter(Boolean);
+      entries.push({
+        panel: panel as AntigravityChangelogEntry["panel"],
+        date: published.toISOString().slice(0, 10),
+        id,
+        version,
+        headline,
+        summary,
+        items,
+      });
+    }
+  }
+  return entries;
+}
+
+export function filterAntigravityChangelogEntries(
+  entries: AntigravityChangelogEntry[],
+  since: string,
+): AntigravityChangelogEntry[] | null {
+  const seenPanels = new Set(entries.map((e) => e.panel));
+  for (const panel of ANTIGRAVITY_TRACKED_PANELS) {
+    if (!seenPanels.has(panel)) return null;
+  }
+  return entries
+    .filter((e) => e.date > since)
+    .sort((a, b) => a.date.localeCompare(b.date) || a.panel.localeCompare(b.panel));
+}
+
+async function fetchAntigravityChangelogEntries(
+  since: string,
+): Promise<AntigravityChangelogEntry[] | null> {
+  try {
+    const res = await fetch(ANTIGRAVITY_CHANGELOG_URL, {
+      headers: { accept: "text/html" },
+      signal: AbortSignal.timeout(GITHUB_TIMEOUT_MS),
+    });
+    if (!res.ok) return null;
+    return filterAntigravityChangelogEntries(parseAntigravityChangelog(await res.text()), since);
+  } catch {
+    return null;
+  }
+}
+
+async function fetchLatestAntigravityCliVersion(get: GithubGet): Promise<string | null> {
+  try {
+    const raw = await get(`repos/${ANTIGRAVITY_CLI_REPO}/releases/latest`);
+    const parsed = z.looseObject({ tag_name: z.string() }).safeParse(raw);
+    if (!parsed.success) return null;
+    return parsed.data.tag_name.replace(/^v/, "");
   } catch {
     return null;
   }
@@ -547,9 +671,9 @@ async function checkSource(source: Source, get: GithubGet): Promise<SourceCheck>
   }
 }
 
-async function checkSources(sources: Source[]): Promise<SourceCheck[]> {
-  const get = (await ghSignedIn()) ? ghApiGet : fetchGet;
-  return Promise.all(sources.map((s) => checkSource(s, get)));
+async function checkSources(sources: Source[], get?: GithubGet): Promise<SourceCheck[]> {
+  const api = get ?? ((await ghSignedIn()) ? ghApiGet : fetchGet);
+  return Promise.all(sources.map((s) => checkSource(s, api)));
 }
 
 // Caps that keep the whole `--sources` report readable in one pass; the
@@ -652,6 +776,21 @@ async function main() {
     for (const e of entries) console.log(`=== ${e.date} ${e.id}\n${e.body.trim()}\n`);
     return;
   }
+  if (process.argv.includes("--antigravity-entries")) {
+    const { changelogLastScan } = await loadAntigravityManifest();
+    const entries = await fetchAntigravityChangelogEntries(changelogLastScan);
+    if (entries === null) throw new Error(`could not read ${ANTIGRAVITY_CHANGELOG_URL}`);
+    if (entries.length === 0) {
+      console.log(`no Antigravity app/IDE entries after ${changelogLastScan}.`);
+    }
+    for (const e of entries) {
+      console.log(`=== ${e.date} [${e.panel}] ${e.version} — ${e.headline}`);
+      if (e.summary) console.log(e.summary);
+      for (const item of e.items) console.log(`- ${item}`);
+      console.log("");
+    }
+    return;
+  }
   const sourcesFlag = process.argv.indexOf("--sources");
   if (sourcesFlag !== -1) {
     // `--sources` alone covers every source; `--sources owner/name ...` only those.
@@ -675,12 +814,23 @@ async function main() {
   const liveAgentIsolation = agentIsolationFromSchema();
   const liveAgentMemory = agentMemoryFromSchema();
   const codexManifest = await loadCodexManifest();
+  const antigravityManifest = await loadAntigravityManifest();
   const sources = await loadSources();
-  const [liveVersion, liveCodexVersion, codexAppEntries, sourceChecks] = await Promise.all([
+  const githubGet = (await ghSignedIn()) ? ghApiGet : fetchGet;
+  const [
+    liveVersion,
+    liveCodexVersion,
+    codexAppEntries,
+    liveAntigravityCliVersion,
+    antigravityEntries,
+    sourceChecks,
+  ] = await Promise.all([
     fetchLatestNpmVersion("@anthropic-ai/claude-code"),
     fetchLatestNpmVersion("@openai/codex"),
     fetchCodexAppEntries(codexManifest.appChangelogLastScan),
-    checkSources(sources),
+    fetchLatestAntigravityCliVersion(githubGet),
+    fetchAntigravityChangelogEntries(antigravityManifest.changelogLastScan),
+    checkSources(sources, githubGet),
   ]);
   const changedSources = sourceChecks.flatMap((c) =>
     c.status === "ok" && hasSourceDrift(c.drift) ? [formatSourceDrift(c.source, c.drift)] : [],
@@ -698,6 +848,16 @@ async function main() {
   console.log(
     `    app/IDE changelog: triaged through ${codexManifest.appChangelogLastScan}, ${codexAppEntries === null ? "<unknown — feed unreachable>" : `${codexAppEntries.length} newer entries`}`,
   );
+  console.log("  antigravity");
+  console.log(
+    `    manifest version: ${antigravityManifest.cliVersion} (scanned ${antigravityManifest.lastScan})`,
+  );
+  console.log(
+    `    live version:     ${liveAntigravityCliVersion ?? "<unknown — GitHub unreachable>"}`,
+  );
+  console.log(
+    `    app/IDE changelog: triaged through ${antigravityManifest.changelogLastScan}, ${antigravityEntries === null ? "<unknown — page unreachable>" : `${antigravityEntries.length} newer entries`}`,
+  );
   const unknownSources = sourceChecks.filter((c) => c.status === "unknown").length;
   console.log(
     `  outside sources (upstream/sources.json): ${sources.length} tracked, ${changedSources.length} changed since their last review${unknownSources ? `, ${unknownSources} unknown` : ""}`,
@@ -706,7 +866,7 @@ async function main() {
     if (c.status === "unknown") console.log(`    ${c.source.repo}: <unknown — ${c.reason}>`);
   }
   console.log(
-    "  reference-only (not diffed — no local schema source of truth; see manifest notes): knownEnvVars, knownBuiltinTools, codex knownConfigSurfaces",
+    "  reference-only (not diffed — no local schema source of truth; see manifest notes): knownEnvVars, knownBuiltinTools, codex knownConfigSurfaces, antigravity knownConfigSurfaces",
   );
 
   const findings: string[] = [];
@@ -732,6 +892,22 @@ async function main() {
       ...codexAppEntries.map((e) => `    ${e.date} ${e.title}`),
     );
   }
+  const antigravityCliDrift =
+    liveAntigravityCliVersion !== null &&
+    liveAntigravityCliVersion !== antigravityManifest.cliVersion
+      ? liveAntigravityCliVersion
+      : null;
+  if (antigravityCliDrift) {
+    findings.push(
+      `  antigravity cli version drift: manifest=${antigravityManifest.cliVersion} → live=${antigravityCliDrift}`,
+    );
+  }
+  if (antigravityEntries?.length) {
+    findings.push(
+      `  antigravity changelog: ${antigravityEntries.length} entries after ${antigravityManifest.changelogLastScan} (read them with \`bun src/upstream/scan.ts --antigravity-entries\`)`,
+      ...antigravityEntries.map((e) => `    ${e.date} [${e.panel}] ${e.version} — ${e.headline}`),
+    );
+  }
   if (changedSources.length) {
     findings.push(
       `  outside sources: ${changedSources.length} changed since their last review (read them with \`bun src/upstream/scan.ts --sources\`)`,
@@ -752,6 +928,8 @@ async function main() {
     ...(liveVersion === null ? ["claude-code npm"] : []),
     ...(liveCodexVersion === null ? ["codex npm"] : []),
     ...(codexAppEntries === null ? ["codex app changelog feed"] : []),
+    ...(liveAntigravityCliVersion === null ? ["antigravity cli github"] : []),
+    ...(antigravityEntries === null ? ["antigravity changelog page"] : []),
     ...sourceChecks.flatMap((c) => (c.status === "unknown" ? [c.source.repo] : [])),
   ];
   for (const line of scanVerdict(findings, unreachable)) console.log(line);

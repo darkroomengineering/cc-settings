@@ -97,3 +97,6 @@ shared backup across the three products. Uninstall removes the cc-settings-owned
 and leaves backups available for rollback. If a managed path has been edited, setup stops on the
 conflict and preserves the edit. Keep `agy` available for lifecycle operations that change a plugin
 installation, including rollback and uninstall.
+
+The Antigravity CLI version and app/IDE changelog date this repo was last triaged against live in
+`upstream/antigravity-manifest.json`.

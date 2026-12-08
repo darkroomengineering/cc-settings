@@ -22,6 +22,7 @@ const OwnedSettings = z.object({
 export const Release = z.object({
   id: z.string().regex(BACKUP_ID),
   version: z.string().regex(/^\d+\.\d+\.\d+$/),
+  repo_path: z.string().min(1).optional(),
   files: z.record(z.string().regex(UNIT_PATH), z.string().regex(/^[\da-f]{64}$/)),
   hooks: OwnedSettings,
   mcp: OwnedSettings,

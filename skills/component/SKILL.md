@@ -6,11 +6,12 @@ argument-hint: "[ComponentName]"
 
 # Create Darkroom Component
 
-Create a React component following Darkroom conventions. **Detect the stack first** — satus (Next.js) and novus (React Router) have different conventions for client/server boundaries, image/link wrappers, and path aliases.
+Create a UI component following the repo's conventions. **Detect the stack first** — check root `AGENTS.md` for Nulla before assuming React, satus (Next.js), or novus (React Router).
 
 ## Step 1 — Detect stack
 
-Read `package.json`:
+Check root `AGENTS.md` and `package.json`:
+- Root `AGENTS.md` names Nulla → follow Nulla's `README.md` and the repo's own zero-framework component conventions; skip the React/CSS Module template and starter steps below.
 - `dependencies.next` present → Next.js / satus conventions
 - `dependencies["react-router"]` or `devDependencies["@react-router/dev"]` → React Router / novus conventions
 - Neither → ask user, or assume satus if unclear

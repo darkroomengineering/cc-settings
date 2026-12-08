@@ -49,7 +49,7 @@ The plugin sends user and assistant messages and an abbreviated tool history to 
 
 ## Tool Input
 
-Claude Code passes tool parameters under `tool_input` in the JSON payload on stdin. Use `readToolInput()` from `src/lib/hook-runtime.ts` for `tool_input.command` on Bash and `tool_input.file_path` on Edit or Write. The Codex shim also supplies `TOOL_INPUT` and `TOOL_INPUT_<key>` as fallbacks for hooks without a valid stdin payload.
+Claude Code passes tool parameters under `tool_input` in the JSON payload on stdin. Use `readToolInput()` from `src/lib/hook-runtime.ts` for `tool_input.command` on Bash and `tool_input.file_path` on Edit or Write. The Codex shim and Antigravity hook adapter also supply `TOOL_INPUT` and `TOOL_INPUT_<key>` as fallbacks for hooks without a valid stdin payload.
 
 To use effort in a hook, read `effort.level` from the payload. Shell subprocesses also receive `CLAUDE_EFFORT`.
 

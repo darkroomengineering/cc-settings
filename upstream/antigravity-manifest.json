@@ -1,0 +1,21 @@
+{
+  "lastScan": "2026-12-08T00:00:00.000Z",
+  "cliVersion": "1.5.26",
+  "changelogLastScan": "2026-12-08",
+  "knownConfigSurfaces": [
+    "plugin.json ($schema https://antigravity.google/schemas/v1/plugin.json, name, displayName, version, description, author, repository)",
+    "rules/AGENTS.md and rules/darkroom-antigravity.md (trigger: always_on, 24000-byte rule size limit)",
+    "agents/*.md (frontmatter: name, description, mainAgent, subagent, tools)",
+    "skills/*/SKILL.md (shared skills; /skills reload in CLI)",
+    "hooks.json (plugin) and ~/.gemini/config/hooks.json (fallback): PreToolUse, PreInvocation, matcher regex, command hooks, JSON decision deny",
+    "mcp_config.json (plugin) and ~/.gemini/config/mcp_config.json (fallback): mcpServers (Streamable HTTP serverUrl/headers, stdio command/args/env/cwd)",
+    "~/.gemini/antigravity-cli/settings.json: permissions.deny (command(<prefix>) rules)",
+    "agy CLI plugin commands: agy plugin validate, agy plugin install, agy plugin uninstall, agy plugin list"
+  ],
+  "notes": [
+    "cliVersion is the latest stable google-antigravity/antigravity-cli GitHub release this repo was last triaged against. bun run upstream:scan diffs it against the live GitHub latest release; release notes come from `gh release view <X> -R google-antigravity/antigravity-cli --json body`.",
+    "changelogLastScan is the date /cc sync last triaged https://antigravity.google/docs/changelog/ for Antigravity App and Antigravity IDE entries. Those products have no npm or GitHub release feed, so upstream:scan parses the Antigravity App and Antigravity IDE panels on that page and reports entries dated after this date as drift; `bun src/upstream/scan.ts --antigravity-entries` prints them for /cc sync to triage.",
+    "knownConfigSurfaces is reference-only. cc-settings has no upstream zod schema for Antigravity plugin/hook/settings files, so the scanner cannot diff this list against code; it exists so /cc sync knows which Antigravity surfaces to cross-reference when a release note names one. Update it by hand when the installer starts writing or reading a new Antigravity surface.",
+    "Baseline 2026-12-08 at Antigravity CLI 1.5.26, Antigravity App v2.39.0, and Antigravity IDE v2.10.0. Earlier Antigravity support (plugin builder, fallback installer, hook adapter, CLI permission deny merge, and docs/antigravity.md) was landed without an upstream manifest."
+  ]
+}

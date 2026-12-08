@@ -11,6 +11,8 @@ paths:
 
 > Modern CSS patterns adapted from [good-css.com](https://good-css.com); no inline styles.
 
+In a Nulla repo (`AGENTS.md` names Nulla), skip Tailwind and third-party primitive library guidance (Base UI, React Aria, Radix UI) and follow Nulla's `README.md`; keep platform-universal CSS, mobile, typography, and compositor rules.
+
 ---
 
 ## DO

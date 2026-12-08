@@ -6,7 +6,7 @@ argument-hint: "[project-name]"
 
 # Initialize Darkroom Project
 
-Create a new project using a Darkroom starter. Darkroom maintains two:
+For a new **Nulla** project (zero-framework web stack), follow [Nulla's kickoff](https://github.com/darkroomengineering/nulla) instead of scaffolding from `satus` or `novus`. Use the starters below for existing `satus` or `novus` workflows:
 
 | Starter | Stack | When to use |
 |---|---|---|
@@ -15,7 +15,7 @@ Create a new project using a Darkroom starter. Darkroom maintains two:
 
 ## Step 1 — Pick the starter
 
-If the user already specified ("/dr-init satus", "/dr-init novus", "create new react-router project"), use that. Otherwise ask:
+If the user asked for a Nulla project, follow [Nulla's kickoff](https://github.com/darkroomengineering/nulla) and skip the starter steps below. If the user already specified ("/dr-init satus", "/dr-init novus", "create new react-router project"), use that. Otherwise ask:
 
 ```
 Which starter?

@@ -141,6 +141,22 @@ function updateHintState(state: HintState, sessionId: string, notes: KnowledgeNo
   return { sessions };
 }
 
+function parseHintState(raw: unknown): HintState {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return { sessions: {} };
+  const rawSessions = (raw as Record<string, unknown>).sessions;
+  if (!rawSessions || typeof rawSessions !== "object" || Array.isArray(rawSessions)) {
+    return { sessions: {} };
+  }
+  const sessions: Record<string, string[]> = {};
+  for (const [k, v] of Object.entries(rawSessions)) {
+    if (!Array.isArray(v) || !v.every((item) => typeof item === "string")) {
+      return { sessions: {} };
+    }
+    sessions[k] = v;
+  }
+  return { sessions };
+}
+
 function formatMessage(notes: KnowledgeNote[]): string {
   const lines = [
     "[team-knowledge] Notes that may apply to this step:",
@@ -166,12 +182,8 @@ export async function main(io: HookIO = processIO): Promise<void> {
 
   const sessionId = isSafeSessionId(input.session_id) ? input.session_id : "unknown";
 
-  const state = await readState<HintState>(HINT_STATE_FILE, { sessions: {} });
-  const { z } = await import("zod");
-  const validated = z
-    .object({ sessions: z.record(z.string(), z.array(z.string())) })
-    .safeParse(state);
-  const safeState: HintState = validated.success ? validated.data : { sessions: {} };
+  const state = await readState<unknown>(HINT_STATE_FILE, { sessions: {} });
+  const safeState: HintState = parseHintState(state);
   const shown = new Set(safeState.sessions[sessionId] ?? []);
 
   const cwd = input.cwd ?? process.cwd();

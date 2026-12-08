@@ -11,6 +11,8 @@ paths:
 
 > Waterfalls, barrels, dynamic imports, and `React.cache` are in `AGENTS.md`. This file holds the forms, thresholds, and frame-loop rules. Implementation reference (resource hints, images, fonts, cache headers, DOM, third-party, CLS debugging): `~/.claude/docs/performance-reference.md` — read it when doing that work.
 
+In a Nulla repo (`AGENTS.md` names Nulla), skip React, GSAP, and Lenis sections and follow Nulla's `README.md`; keep platform-universal frame-loop, DOM, media, and budget rules.
+
 ## Forms
 
 - **Dynamic import:** plain `import()` inside an event handler for true on-demand. Never static-import heavy libs (`gsap`, analytics, editors) into the initial bundle.

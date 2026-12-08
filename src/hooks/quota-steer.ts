@@ -41,7 +41,9 @@ export async function main(io: HookIO = processIO): Promise<void> {
   const prev = await readQuotaSteerState();
 
   if (band === "normal") {
-    await writeQuotaSteerState({ band, lastEmit: prev?.lastEmit ?? 0 });
+    if (prev?.band !== "normal") {
+      await writeQuotaSteerState({ band, lastEmit: prev?.lastEmit ?? 0 });
+    }
     return;
   }
 

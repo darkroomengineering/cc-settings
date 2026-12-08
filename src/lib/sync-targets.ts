@@ -1,10 +1,12 @@
 import { join } from "node:path";
-import { type SyncTarget, SyncTargetsSchema } from "../schemas/sync-targets.ts";
+import type { SyncTarget } from "../schemas/sync-targets.ts";
 
 export async function readSyncTargets(cwd: string): Promise<SyncTarget[]> {
   try {
     const file = Bun.file(join(cwd, ".claude", "sync-targets.json"));
-    const parsed = SyncTargetsSchema.safeParse(await file.json());
+    const data: unknown = await file.json();
+    const { SyncTargetsSchema } = await import("../schemas/sync-targets.ts");
+    const parsed = SyncTargetsSchema.safeParse(data);
     return parsed.success ? parsed.data.targets : [];
   } catch {
     return [];

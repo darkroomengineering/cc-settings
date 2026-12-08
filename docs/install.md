@@ -137,7 +137,7 @@ Antigravity uses its full package whenever selected.
 
 | Surface | Claude light | Claude full | Codex light | Codex full |
 |---|---|---|---|---|
-| Shared skills | `share-learning` only | All 38 | None through plugin | All 38 through plugin |
+| Shared skills | `share-learning` only | All 24 | None through plugin | All 24 through plugin |
 | Instructions | Claude defaults | Darkroom instructions, rules, and profiles | Managed Darkroom `AGENTS.md` block | Same managed block |
 | Role agents | None | All Claude roles | None | Native roles except `codex-verifier`, plus `claude-verifier` |
 | Hooks | Statusline only | Full Claude hook set | None through plugin | Compatible user hooks |
@@ -202,6 +202,9 @@ outside cc-settings ownership.
 | `$CODEX_HOME/plugins` enrollment and fixed Figma MCP | Full profile calls the Codex plugin CLI and asks Codex to manage plugin trust. | Managed enrollment, product-owned cache | Rollback restores captured enrollment; uninstall removes cc-settings enrollment. |
 | `$CODEX_HOME/backups/cc-settings` | Stores Codex snapshots. | Managed backup store | Rollback reads it. Uninstall leaves backups. |
 | `~/.agents/skills` and `$CODEX_HOME/config.toml` (or `~/.codex/config.toml`) | Full Codex install and dry-run read direct child names to warn about legacy entries that duplicate plugin skills. The migration reads Desktop's import-sync setting because enabled sync recreates moved directories. It never edits the Codex config. | Not owned | Run `bun run migrate:codex-skills` to preview. If Desktop import sync is enabled, disable it, restart Codex, and preview again; `--apply` otherwise refuses without moving files or creating a backup. A permitted apply writes a timestamped backup and preserves non-overlaps. |
+| `~/.gemini/config/plugins/darkroom` (or `~/.gemini/config/{skills,agents,rules,hooks.json,mcp_config.json,cc-settings-runtime}`) | Antigravity plugin (when `agy` is on `PATH`) or fallback shared files. Skips user-owned entries and stops on a user-owned `darkroom` plugin or runtime directory. | Managed plugin or recorded files | Rollback restores the backup snapshot; uninstall removes owned entries. |
+| `~/.gemini/cc-settings` | Stores Antigravity install state (`installed.json`), releases, and backups. | Managed state and backup store | Rollback reads it. Uninstall leaves backups. |
+| `~/.gemini/antigravity-cli/settings.json` | Merges supported POSIX command denies into `permissions.deny` and records the added entries. | Only recorded `permissions.deny` entries | Rollback restores prior values; uninstall removes recorded entries. |
 
 Reinstalls preserve unrelated Claude permissions, custom hooks, local overrides, and MCP servers,
 including unknown fields in existing MCP server definitions.

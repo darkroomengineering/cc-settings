@@ -62,7 +62,7 @@ $CODEX_HOME/ or ~/.codex/
 The full profile also installs `darkroom@cc-settings` through the native Codex plugin CLI. The
 plugin provides:
 
-- The 38 shared skills from this repository.
+- The 24 shared skills from this repository.
 - The fixed HTTPS Figma MCP server.
 - Codex UI metadata.
 
@@ -131,7 +131,7 @@ Preview the migration from a cc-settings checkout:
 bun run migrate:codex-skills
 ```
 
-The preview lists only names that overlap the current 38 cc-settings skills. It leaves unrelated
+The preview lists only names that overlap the current 24 cc-settings skills. It leaves unrelated
 user skills, including `context7-mcp` and `programa`, out of the move. It also reads
 `$CODEX_HOME/config.toml`, or `~/.codex/config.toml` when `CODEX_HOME` is unset. When Codex
 Desktop's `[desktop] external-agent-import-sync-enabled` setting is `true`, Desktop will recreate
