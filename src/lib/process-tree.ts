@@ -15,6 +15,8 @@ export function measurementEnv(
 // open, so the reads are cancelled when this runs out.
 export const KILL_DRAIN_GRACE_MS = 500;
 const TREE_KILL_TIMEOUT_MS = 1500;
+// A cold PowerShell start plus a CIM query takes seconds on a busy Windows host.
+const WINDOWS_SNAPSHOT_TIMEOUT_MS = 10_000;
 
 /** True when `pending` settles within `ms`, false when the time runs out first.
  *  The timer is cleared either way, so it never holds the caller's event loop. */
@@ -55,50 +57,67 @@ export function collectText(stream: ReadableStream<Uint8Array>) {
   };
 }
 
-/** Every live descendant of `root`, parents before children, from one `ps` snapshot.
- *  Empty when `ps` fails, which leaves the caller with a kill of the root alone. */
-function descendantPids(root: number): number[] {
-  const ps = Bun.spawnSync(["ps", "-A", "-o", "pid=,ppid="], {
-    stdout: "pipe",
-    stderr: "ignore",
-    timeout: TREE_KILL_TIMEOUT_MS,
-  });
+function descendantPids(root: number, snapshot: string): number[] {
   const childrenOf = new Map<number, number[]>();
-  for (const line of ps.stdout.toString().split("\n")) {
+  for (const line of snapshot.split("\n")) {
     const [pid, ppid] = line.trim().split(/\s+/).map(Number);
     if (!pid || !ppid) continue;
     childrenOf.set(ppid, [...(childrenOf.get(ppid) ?? []), pid]);
   }
-  const found = [...(childrenOf.get(root) ?? [])];
-  for (const pid of found) found.push(...(childrenOf.get(pid) ?? []));
-  return found;
+  const visited = new Set([root]);
+  for (const pid of visited) {
+    for (const child of childrenOf.get(pid) ?? []) visited.add(child);
+  }
+  visited.delete(root);
+  return [...visited];
 }
 
-/** Kill `proc` and the processes it started. A CLI can run as a child of the
- *  spawned process (the npm launcher, a Windows `.cmd` shim), so a kill of that
- *  process alone leaves the CLI running. Both tree walks need the root alive, so
- *  they run before it is killed. */
+function taskkill(pid: number, ...flags: string[]): void {
+  try {
+    Bun.spawnSync(["taskkill", ...flags, "/F", "/PID", String(pid)], {
+      stdout: "ignore",
+      stderr: "ignore",
+      timeout: TREE_KILL_TIMEOUT_MS,
+    });
+  } catch {
+    // Still attempt the other PIDs if one kill fails.
+  }
+}
+
+/** Kill `proc` and the processes it started. */
 export function killProcessTree(proc: { pid: number; kill(signal: NodeJS.Signals): void }): void {
+  const windows = process.platform === "win32";
   let descendants: number[] = [];
   try {
-    if (process.platform === "win32") {
-      Bun.spawnSync(["taskkill", "/T", "/F", "/PID", String(proc.pid)], {
-        stdout: "ignore",
-        stderr: "ignore",
-        timeout: TREE_KILL_TIMEOUT_MS,
-      });
-    } else {
-      descendants = descendantPids(proc.pid);
-    }
+    // Windows preserves the parent PID after the launcher exits.
+    const command = windows
+      ? [
+          "powershell",
+          "-NoProfile",
+          "-Command",
+          "Get-CimInstance Win32_Process | ForEach-Object { '{0} {1}' -f $_.ProcessId, $_.ParentProcessId }",
+        ]
+      : ["ps", "-A", "-o", "pid=,ppid="];
+    const snapshot = Bun.spawnSync(command, {
+      stdout: "pipe",
+      stderr: "ignore",
+      timeout: windows ? WINDOWS_SNAPSHOT_TIMEOUT_MS : TREE_KILL_TIMEOUT_MS,
+    });
+    descendants = descendantPids(proc.pid, snapshot.stdout.toString());
   } catch {
     // The kill of the root below still runs.
   }
+  if (windows) taskkill(proc.pid, "/T");
   try {
     proc.kill("SIGKILL");
   } catch {
-    // Already gone: taskkill ended it.
+    // The launcher may have already exited.
   }
   for (const pid of descendants) {
+    if (windows) {
+      taskkill(pid);
+      continue;
+    }
     try {
       process.kill(pid, "SIGKILL");
     } catch {
