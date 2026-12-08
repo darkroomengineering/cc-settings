@@ -27,9 +27,29 @@ afterEach(async () => {
   await rm(cwd, { recursive: true, force: true });
 });
 
-async function writeMapping(contents = JSON.stringify({ targets: [SETTING] })) {
-  await mkdir(join(cwd, ".claude"), { recursive: true });
-  await writeFile(join(cwd, ".claude", "sync-targets.json"), contents);
+async function writeMapping(contents = JSON.stringify({ targets: [SETTING] }), dir = cwd) {
+  await mkdir(join(dir, ".claude"), { recursive: true });
+  await writeFile(join(dir, ".claude", "sync-targets.json"), contents);
+}
+
+async function commitFixture() {
+  await runGit(
+    [
+      "-c",
+      "core.hooksPath=/dev/null",
+      "-c",
+      "commit.gpgsign=false",
+      "-c",
+      "user.name=Test",
+      "-c",
+      "user.email=test@example.com",
+      "commit",
+      "--allow-empty",
+      "-m",
+      "Fixture",
+    ],
+    { cwd, throwOnFailure: true },
+  );
 }
 
 interface FakeGitOpts {
@@ -157,5 +177,63 @@ describe("sync reminder handler", () => {
     expect(await run(`${COMMIT} -- features/café\\ switch.ts`, undefined, nested)).toEqual(
       reminders,
     );
+  });
+
+  test("includes a source staged by git add in the same Bash command", async () => {
+    const path = "src/hooks/x.ts";
+    await writeMapping(JSON.stringify({ targets: [{ ...SETTING, sources: ["src/hooks/**"] }] }));
+    await runGit(["init"], { cwd, throwOnFailure: true });
+    await mkdir(join(cwd, "src/hooks"), { recursive: true });
+    await writeFile(join(cwd, path), "export {};\n");
+    const contexts = await run(`git add ${path} && git commit -m m`);
+    expect(contexts).toHaveLength(1);
+    expect(contexts[0]).toContain(path);
+  });
+
+  test.each(["-A", "--all", "."])(
+    "includes tracked and untracked sources for git add %s",
+    async (arg) => {
+      const options = { cwd, throwOnFailure: true };
+      await writeMapping();
+      await runGit(["init"], options);
+      await mkdir(join(cwd, "src/features"), { recursive: true });
+      await writeFile(join(cwd, SOURCE), "export {};\n");
+      await runGit(["add", "--", SOURCE], options);
+      await commitFixture();
+      await writeFile(join(cwd, SOURCE), "export const changed = true;\n");
+      const untracked = "src/features/untracked.ts";
+      await writeFile(join(cwd, untracked), "export {};\n");
+      const contexts = await run(`git add ${arg} && git commit`);
+      expect(contexts).toHaveLength(1);
+      expect(contexts[0]).toContain(SOURCE);
+      expect(contexts[0]).toContain(untracked);
+    },
+  );
+
+  test("git -C commit reads the other worktree's mapping and index", async () => {
+    const options = { cwd, throwOnFailure: true };
+    await writeMapping();
+    await runGit(["init"], options);
+    await commitFixture();
+    const worktree = "other worktree";
+    const dir = join(cwd, worktree);
+    await runGit(["worktree", "add", "--detach", dir], options);
+    await writeMapping(
+      JSON.stringify({ targets: [{ ...SETTING, name: "Worktree settings" }] }),
+      dir,
+    );
+    await mkdir(join(dir, "src/features"), { recursive: true });
+    await writeFile(join(dir, SOURCE), "export {};\n");
+    const add = `git -c color.ui=false -C '${worktree}/src' add -- 'features/*.ts'`;
+    const commit = `git -C '${worktree}' commit`;
+    const sameWorktree = await run(`${add} && ${commit}`);
+    expect(await run(`${add} && git commit`)).toEqual([]);
+    await runGit(["add", "--", SOURCE], { ...options, cwd: dir });
+
+    const contexts = await run(commit);
+    expect(contexts).toHaveLength(1);
+    expect(contexts[0]).toContain(SOURCE);
+    expect(contexts[0]).toContain("Worktree settings");
+    expect(sameWorktree).toEqual(contexts);
   });
 });

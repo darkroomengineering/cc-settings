@@ -9,7 +9,7 @@ import { isAbsolute, relative, resolve, sep } from "node:path";
 import { runGit } from "../lib/git.ts";
 import { type HookIO, processIO, runHook } from "../lib/hook-runtime.ts";
 import { matchingPaths, missedTargets, readSyncTargets } from "../lib/sync-targets.ts";
-import { gitCommitArgs } from "./linear-gate.ts";
+import { gitCommands } from "./linear-gate.ts";
 
 const VALUE_OPTIONS = new Set([
   "--author",
@@ -51,6 +51,31 @@ function commitOptions(args: string[]): { all: boolean; paths: string[] } {
   return { all, paths: [] };
 }
 
+const ADD_VALUE_OPTIONS = new Set([
+  "-U",
+  "--chmod",
+  "--inter-hunk-context",
+  "--pathspec-from-file",
+  "--unified",
+]);
+
+function addOptions(args: string[]): { all: boolean; paths: string[] } {
+  let all = false;
+  const paths: string[] = [];
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i] ?? "";
+    if (arg === "--") {
+      paths.push(...args.slice(i + 1));
+      break;
+    }
+    if (arg === "-A" || arg === "--all") all = true;
+    if (arg === "--no-all" || arg === "--ignore-removal") all = false;
+    if (ADD_VALUE_OPTIONS.has(arg)) i++;
+    if (!arg.startsWith("-") || arg === "-") paths.push(arg);
+  }
+  return { all: all || paths.includes("."), paths };
+}
+
 export interface SyncReminderDeps {
   git: typeof runGit;
   readTargets: typeof readSyncTargets;
@@ -58,33 +83,61 @@ export interface SyncReminderDeps {
 
 const defaultDeps: SyncReminderDeps = { git: runGit, readTargets: readSyncTargets };
 
-async function reminders(
-  command: string,
+interface PendingAdd {
+  cwd: string;
+  args: string[];
+}
+
+async function commitReminders(
+  args: string[],
   cwd: string,
+  adds: PendingAdd[],
   { git, readTargets }: SyncReminderDeps,
 ): Promise<string[]> {
-  const options = Array.from(gitCommitArgs(command), commitOptions);
-  if (options.length === 0) return [];
-
   const root = await git(["rev-parse", "--show-toplevel"], { cwd, throwOnFailure: true });
   if (!root) return [];
   const targets = await readTargets(root);
   if (targets.length === 0) return [];
 
-  const diff = (args: string[]) =>
+  const diff = (args: string[], throwOnFailure = true) =>
     git(["diff", "--name-only", "--no-renames", "-z", ...args, "--"], {
       cwd: root,
       trim: false,
-      throwOnFailure: true,
+      throwOnFailure,
     });
-  const [staged, unstaged] = await Promise.all([
-    diff(["--cached"]),
-    options.some(({ all }) => all) ? diff([]) : "",
-  ]);
-  const paths = new Set([...staged.split("\0"), ...unstaged.split("\0")]);
+  const lsFiles = (cwd: string, args: string[]) =>
+    git(["ls-files", "--others", "--exclude-standard", "-z", ...args], { cwd, trim: false });
+  const { all, paths: explicit } = commitOptions(args);
+  const pending = await Promise.all(
+    adds.map(async (add) => {
+      const addRoot =
+        add.cwd === cwd ? root : await git(["rev-parse", "--show-toplevel"], { cwd: add.cwd });
+      return addRoot === root ? { cwd: add.cwd, ...addOptions(add.args) } : null;
+    }),
+  );
+  const lists = [diff(["--cached"])];
+  if (pending.some((add) => add?.all)) {
+    // An unborn HEAD still allows staging untracked files.
+    lists.push(diff(["HEAD"], false), lsFiles(root, []));
+  } else if (all) {
+    lists.push(diff([]));
+  }
+  for (const add of pending) {
+    if (!add || add.all) continue;
+    for (const path of add.paths) {
+      // Only paths with changes: a tracked but unchanged target must not count as updated.
+      lists.push(
+        lsFiles(add.cwd, ["--full-name", "--", path]),
+        git(["diff", "--name-only", "--no-renames", "-z", "HEAD", "--", path], {
+          cwd: add.cwd,
+          trim: false,
+        }),
+      );
+    }
+  }
+  const paths = new Set((await Promise.all(lists)).flatMap((list) => list.split("\0")));
   paths.delete("");
 
-  const explicit = options.flatMap(({ paths }) => paths);
   if (explicit.length > 0) {
     const dir = await realpath(cwd);
     for (const path of explicit) {
@@ -102,6 +155,21 @@ async function reminders(
       `If this adds ${when}, ${how}, or say why it doesn't apply. The commit is not blocked.`
     );
   });
+}
+
+async function reminders(command: string, cwd: string, deps: SyncReminderDeps): Promise<string[]> {
+  const adds: PendingAdd[] = [];
+  const messages = new Set<string>();
+  for (const { subcommand, args, chdirs } of gitCommands(command)) {
+    const dir = chdirs.reduce((base, path) => resolve(base, path), cwd);
+    if (subcommand === "add") {
+      adds.push({ cwd: dir, args });
+      continue;
+    }
+    const found = await commitReminders(args, dir, adds, deps).catch(() => []);
+    for (const message of found) messages.add(message);
+  }
+  return [...messages];
 }
 
 export async function main(io: HookIO = processIO, deps: SyncReminderDeps = defaultDeps) {
