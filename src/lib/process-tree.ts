@@ -92,82 +92,97 @@ export function descendantPids(root: number, snapshot: string): ProcessIdentity[
   return [...visited.values()];
 }
 
-function killWindowsDescendants(descendants: ProcessIdentity[]): void {
-  const pairs = descendants.flatMap(({ pid, created }) =>
-    created === undefined ? [] : [`${pid}:${created}`],
-  );
-  if (pairs.length === 0) return;
-
+function killWindowsProcessTree(rootId: number): void {
+  if (!Number.isSafeInteger(rootId)) return;
+  let finished = false;
   try {
-    Bun.spawnSync(
+    const result = Bun.spawnSync(
       [
         "powershell",
         "-NoProfile",
         "-Command",
-        `while ($null -ne ($pair = [Console]::ReadLine())) {
-          $processId, $created = $pair -split ':'
-          $target = Get-CimInstance Win32_Process -Filter ('ProcessId=' + $processId) -ErrorAction SilentlyContinue
-          if ($target.CreationDate -and $target.CreationDate.ToFileTimeUtc() -eq [long]$created) {
-            Stop-Process -Id $processId -Force -ErrorAction SilentlyContinue
-          }
-        }`,
+        `[long]$rootId = ${rootId}
+      $createdById = @{}
+      $childrenOf = @{}
+      foreach ($entry in (Get-CimInstance Win32_Process)) {
+        [long]$processId = $entry.ProcessId
+        if ($processId -eq 0 -or -not $entry.CreationDate) { continue }
+        $createdById[$processId] = $entry.CreationDate.ToFileTimeUtc()
+        [long]$parentId = $entry.ParentProcessId
+        if ($parentId -eq 0) { continue }
+        if (-not $childrenOf.ContainsKey($parentId)) {
+          $childrenOf[$parentId] = [System.Collections.Generic.List[long]]::new()
+        }
+        $childrenOf[$parentId].Add($processId)
+      }
+
+      $processIds = [System.Collections.Generic.List[long]]::new()
+      $visited = [System.Collections.Generic.HashSet[long]]::new()
+      $processIds.Add($rootId)
+      $null = $visited.Add($rootId)
+      for ($i = 0; $i -lt $processIds.Count; $i++) {
+        $parentId = $processIds[$i]
+        $parentCreated = $createdById[$parentId]
+        foreach ($childId in $childrenOf[$parentId]) {
+          if ($null -ne $parentCreated -and $createdById[$childId] -lt $parentCreated) { continue }
+          if ($visited.Add($childId)) { $processIds.Add($childId) }
+        }
+      }
+
+      try { taskkill.exe /T /F /PID $rootId } catch {}
+      for ($i = 1; $i -lt $processIds.Count; $i++) {
+        $processId = $processIds[$i]
+        $target = Get-CimInstance Win32_Process -Filter ('ProcessId=' + $processId) -ErrorAction SilentlyContinue
+        if ($target.CreationDate -and $target.CreationDate.ToFileTimeUtc() -eq $createdById[$processId]) {
+          Stop-Process -Id $processId -Force -ErrorAction SilentlyContinue
+        }
+      }`,
       ],
       {
-        stdin: Buffer.from(pairs.join("\n")),
         stdout: "ignore",
         stderr: "ignore",
         timeout: WINDOWS_SNAPSHOT_TIMEOUT_MS,
       },
     );
+    finished = result.exitCode !== null && !result.signalCode;
   } catch {
-    // Cleanup is best effort.
+    // Falls through to the plain tree kill.
   }
-}
-
-/** Kill `proc` and the processes it started. */
-export function killProcessTree(proc: { pid: number; kill(signal: NodeJS.Signals): void }): void {
-  const windows = process.platform === "win32";
-  let descendants: ProcessIdentity[] = [];
-  try {
-    // Windows preserves the parent PID after the launcher exits.
-    const command = windows
-      ? [
-          "powershell",
-          "-NoProfile",
-          "-Command",
-          `Get-CimInstance Win32_Process | ForEach-Object {
-            if ($_.CreationDate) { '{0} {1} {2}' -f $_.ProcessId, $_.ParentProcessId, $_.CreationDate.ToFileTimeUtc() }
-          }`,
-        ]
-      : ["ps", "-A", "-o", "pid=,ppid="];
-    const snapshot = Bun.spawnSync(command, {
-      stdout: "pipe",
-      stderr: "ignore",
-      timeout: windows ? WINDOWS_SNAPSHOT_TIMEOUT_MS : TREE_KILL_TIMEOUT_MS,
-    });
-    descendants = descendantPids(proc.pid, snapshot.stdout.toString());
-  } catch {
-    // The kill of the root below still runs.
-  }
-  if (windows) {
+  // PowerShell never ran to completion, so the tree kill may not have run.
+  if (!finished) {
     try {
-      Bun.spawnSync(["taskkill", "/T", "/F", "/PID", String(proc.pid)], {
+      Bun.spawnSync(["taskkill", "/T", "/F", "/PID", String(rootId)], {
         stdout: "ignore",
         stderr: "ignore",
         timeout: TREE_KILL_TIMEOUT_MS,
       });
     } catch {
-      // The verified descendant kill below still runs.
+      // The kill of the root still runs.
     }
+  }
+}
+
+/** Kill `proc` and the processes it started. */
+export function killProcessTree(proc: { pid: number; kill(signal: NodeJS.Signals): void }): void {
+  let descendants: ProcessIdentity[] = [];
+  try {
+    if (process.platform === "win32") {
+      killWindowsProcessTree(proc.pid);
+    } else {
+      const snapshot = Bun.spawnSync(["ps", "-A", "-o", "pid=,ppid="], {
+        stdout: "pipe",
+        stderr: "ignore",
+        timeout: TREE_KILL_TIMEOUT_MS,
+      });
+      descendants = descendantPids(proc.pid, snapshot.stdout.toString());
+    }
+  } catch {
+    // The kill of the root below still runs.
   }
   try {
     proc.kill("SIGKILL");
   } catch {
     // The launcher may have already exited.
-  }
-  if (windows) {
-    killWindowsDescendants(descendants);
-    return;
   }
   for (const { pid } of descendants) {
     try {
