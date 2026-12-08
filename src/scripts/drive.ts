@@ -18,6 +18,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "nod
 import { isDeepStrictEqual, parseArgs } from "node:util";
 import { parentPort, Worker, workerData } from "node:worker_threads";
 import { z } from "zod";
+import { withStateLockSync } from "../lib/hook-runtime.ts";
 
 const platformSchema = z.enum(["ios", "android", "macos"]);
 type Platform = z.infer<typeof platformSchema>;
@@ -83,15 +84,15 @@ const buildConfigSchema = z.union([iosProject, iosSpec, androidConfig, macosBuil
 type BuildConfig = z.infer<typeof buildConfigSchema>;
 type XcodeConfig = Exclude<BuildConfig, z.infer<typeof androidConfig>>;
 const artifactSchema = z.object({
-  artifact: z
-    .object({
-      product: z.string().min(1),
-      fingerprint: z.string(),
-      config: buildConfigSchema,
-    })
-    .optional(),
+  product: z.string().min(1),
+  fingerprint: z.string(),
+  config: buildConfigSchema,
 });
-const selectionSchema = artifactSchema.extend({ device: z.string().min(1) });
+type Artifact = z.infer<typeof artifactSchema>;
+const savedBuild = z.object({
+  artifact: artifactSchema.optional(),
+  buildId: z.string().optional(),
+});
 const simulatorUdid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const physicalUdid = /^(?:[0-9a-f]{8}-[0-9a-f]{16}|[0-9a-f]{40})$/i;
 const iosDevice = z.discriminatedUnion("kind", [
@@ -105,15 +106,68 @@ const iosDevice = z.discriminatedUnion("kind", [
 type IosDevice = z.infer<typeof iosDevice>;
 type Device = IosDevice | string;
 const simulatorPin = (udid: string): IosDevice => ({ kind: "simulator", udid, state: "Unknown" });
+interface SelectedDevice {
+  device?: Device;
+}
+type DriveSelection = SelectedDevice &
+  (
+    | { kind: "empty" }
+    | { kind: "reserved"; buildId: string }
+    | { kind: "published"; artifact: Artifact }
+  );
+
+function decodeSelection({
+  device,
+  artifact,
+  buildId,
+}: z.infer<typeof savedBuild> & SelectedDevice): DriveSelection {
+  if (artifact) return { device, kind: "published", artifact };
+  if (buildId) return { device, kind: "reserved", buildId };
+  return { device, kind: "empty" };
+}
+
 const stateSchema = z.object({
-  ios: artifactSchema
+  ios: savedBuild
     .extend({
       device: z.union([iosDevice, z.string().regex(simulatorUdid).transform(simulatorPin)]),
     })
+    .transform(decodeSelection)
     .optional(),
-  android: selectionSchema.optional(),
-  macos: artifactSchema.optional(),
+  android: savedBuild
+    .extend({ device: z.string().min(1) })
+    .transform(decodeSelection)
+    .optional(),
+  macos: savedBuild.transform(decodeSelection).optional(),
 });
+type DriveState = z.infer<typeof stateSchema>;
+type DriveEvent =
+  | { kind: "select"; device: Device; explicit: boolean }
+  | { kind: "start"; device?: Device; buildId: string }
+  | { kind: "finish"; buildId: string; artifact: Artifact };
+
+function reduceDrive(
+  saved: DriveSelection | undefined,
+  event: DriveEvent,
+): DriveSelection | undefined {
+  const current = saved?.device;
+  switch (event.kind) {
+    case "select": {
+      if ((current && !event.explicit) || isDeepStrictEqual(current, event.device)) return saved;
+      const compatible =
+        typeof event.device === "string" ||
+        (typeof current !== "string" && current?.kind === event.device.kind);
+      return compatible && saved
+        ? { ...saved, device: event.device }
+        : { kind: "empty", device: event.device };
+    }
+    case "start":
+      return { kind: "reserved", device: current ?? event.device, buildId: event.buildId };
+    case "finish":
+      return saved?.kind === "reserved" && saved.buildId === event.buildId
+        ? { kind: "published", device: current, artifact: event.artifact }
+        : saved;
+  }
+}
 
 type Runner = (argv: string[], cwd: string, timeout?: number) => string;
 interface WaitProcess {
@@ -1297,7 +1351,8 @@ export function drive(
   const configured = platforms.filter((candidate) => config[candidate]);
   if (!configured.length) throw new Error(`no platforms configured in ${path}`);
   const statePath = driveStatePath(root, home);
-  const readState = () => (existsSync(statePath) ? stateSchema.parse(readJson(statePath)) : {});
+  const readState = (): DriveState =>
+    existsSync(statePath) ? stateSchema.parse(readJson(statePath)) : {};
   if (command === "wait") {
     const target = platform ?? (configured.length === 1 ? configured[0] : undefined);
     if (!target) throw new Error(`choose --platform ${platformChoices}`);
@@ -1312,13 +1367,23 @@ export function drive(
       { run, spawn, print },
     );
   }
-  const save = (p: Platform, selection: z.infer<typeof artifactSchema> & { device?: Device }) => {
-    mkdirSync(dirname(statePath), { recursive: true });
-    const temp = `${statePath}.${crypto.randomUUID()}.tmp`;
-    writeFileSync(temp, `${JSON.stringify({ ...readState(), [p]: selection }, null, 2)}\n`, {
-      flag: "wx",
-    });
-    renameSync(temp, statePath);
+  const update = (p: Platform, event: DriveEvent) => {
+    const publish = () => {
+      const state = readState();
+      const next = reduceDrive(state[p], event);
+      if (!next || next === state[p]) return next;
+      const saved = Object.fromEntries(
+        Object.entries({ ...state, [p]: next }).map(([key, { kind: _, ...selection }]) => [
+          key,
+          selection,
+        ]),
+      );
+      const temp = `${statePath}.${crypto.randomUUID()}.tmp`;
+      writeFileSync(temp, `${JSON.stringify(saved, null, 2)}\n`, { flag: "wx" });
+      renameSync(temp, statePath);
+      return next;
+    };
+    return withStateLockSync(basename(statePath), publish, dirname(statePath));
   };
 
   for (const p of platform ? [platform] : configured) {
@@ -1327,8 +1392,8 @@ export function drive(
       print("macos: this Mac is the only device");
       continue;
     }
-    const saved = readState()[p];
-    const savedDevice = saved && "device" in saved ? saved.device : undefined;
+    let saved = readState()[p];
+    const savedDevice = saved?.device;
     if (
       p === "android" &&
       requestedDevice !== undefined &&
@@ -1338,7 +1403,7 @@ export function drive(
     }
     const listIos =
       p === "ios" && platformArg === "ios" && command === "device" && requestedDevice === undefined;
-    const device =
+    let device =
       p === "macos"
         ? undefined
         : listIos
@@ -1354,13 +1419,11 @@ export function drive(
               ? pinIosDevice(requestedDevice, run, root)
               : requestedDevice
             : (savedDevice ?? defaultDevice(p, run, root, print));
-    if (device && !isDeepStrictEqual(device, savedDevice)) {
-      const keepArtifact =
-        typeof device === "string" ||
-        (typeof savedDevice !== "string" && savedDevice?.kind === device.kind);
-      save(p, { device, artifact: keepArtifact ? saved?.artifact : undefined });
+    const explicit = requestedDevice !== undefined;
+    if (command !== "build" && device && (explicit || !savedDevice)) {
+      saved = update(p, { kind: "select", device, explicit });
+      device = saved?.device;
     }
-    const selection = device ? { device } : { artifact: undefined };
     const macosWithoutBuild = p === "macos" && !config.macos?.project;
     if (command === "device") {
       print(`${p}: ${typeof device === "string" ? device : device?.udid}`);
@@ -1368,7 +1431,8 @@ export function drive(
       if (macosWithoutBuild)
         throw new Error(`set macos.project and macos.scheme in ${CONFIG} to build the app`);
       const target = buildConfigSchema.parse(config[p]);
-      save(p, selection);
+      const buildId = crypto.randomUUID();
+      device = update(p, { kind: "start", device, buildId })?.device;
       const result =
         "module" in target
           ? buildAndroid(root, target, run)
@@ -1380,14 +1444,14 @@ export function drive(
               run,
             );
       if (!existsSync(result.product)) throw new Error(`build product is missing; check ${CONFIG}`);
-      save(p, { ...selection, artifact: { ...result, config: target } });
+      update(p, { kind: "finish", buildId, artifact: { ...result, config: target } });
       print(result.product);
     } else if (command === "launch") {
       if (macosWithoutBuild) {
         print(openApp(root, config, p, agentFlags(p, device, run, root), run));
         continue;
       }
-      const artifact = saved?.artifact;
+      const artifact = saved?.kind === "published" ? saved.artifact : undefined;
       if (!artifact || !existsSync(artifact.product))
         throw new Error(`no build product; run drive build ${p}`);
       const target = buildConfigSchema.parse(config[p]);

@@ -159,6 +159,73 @@ describe("prune-mcp-auth-cache.ts", () => {
     expect(await readCache()).toBeNull();
   });
 
+  test("keeps the cache if the prune intent cannot be written", async () => {
+    const { mkdir, mkdtemp, rm } = await import("node:fs/promises");
+    const dir = await mkdtemp(resolve(tmpdir(), "cc-mcp-prune-"));
+    const cache = resolve(dir, "cache.json");
+    const blockedSidecar = resolve(dir, "backoff.json");
+    try {
+      await Bun.write(cache, JSON.stringify({ srv: { timestamp: 1 } }));
+      await mkdir(blockedSidecar);
+      const result = await run("prune-mcp-auth-cache.ts", {
+        env: { MCP_NEEDS_AUTH_CACHE: cache, MCP_NEEDS_AUTH_BACKOFF: blockedSidecar },
+      });
+      expect(result.exit).not.toBe(0);
+      expect(await Bun.file(cache).exists()).toBe(true);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("counts a retry after interruption between cache removal and prune confirmation", async () => {
+    const now = Date.now();
+    await seedBackoff({
+      srv: { kind: "pruning", strikes: 2, observedAt: 1, requestedAt: now - 10_000 },
+    });
+    await seed({ srv: { timestamp: now - 1000 } });
+    const result = await run("prune-mcp-auth-cache.ts", {
+      env: {
+        MCP_NEEDS_AUTH_CACHE: cachePath,
+        MCP_NEEDS_AUTH_BACKOFF: backoffPath,
+        MCP_NEEDS_AUTH_TTL_MS: "3600000",
+      },
+    });
+    expect(result.exit).toBe(0);
+    expect(JSON.parse((await readBackoffFile()) ?? "{}").srv).toEqual({ strikes: 3, prunedAt: 0 });
+  });
+
+  test("retries a failed unlink without recording a completed prune", async () => {
+    await seed({ srv: { timestamp: 1 } });
+    await seedBackoff({ srv: { strikes: 2, prunedAt: 0 } });
+    const env = { MCP_NEEDS_AUTH_CACHE: cachePath, MCP_NEEDS_AUTH_BACKOFF: backoffPath };
+    const proc = Bun.spawn(
+      [
+        "bun",
+        "-e",
+        `
+        import { mock } from "bun:test";
+        const real = { ...(await import("node:fs/promises")) };
+        mock.module("node:fs/promises", () => ({ ...real, unlink: async (path) => {
+          if (path === process.env.MCP_NEEDS_AUTH_CACHE) {
+            throw Object.assign(new Error("injected unlink failure"), { code: "EACCES" });
+          }
+          await real.unlink(path);
+        } }));
+        await import(${JSON.stringify(resolve(SRC, "prune-mcp-auth-cache.ts"))});
+      `,
+      ],
+      { env: { ...process.env, ...env }, stderr: "ignore" },
+    );
+    await proc.exited;
+    expect(await readCache()).not.toBeNull();
+    const pending = JSON.parse((await readBackoffFile()) ?? "{}").srv;
+    expect(pending).toMatchObject({ kind: "pruning", strikes: 2, observedAt: 1 });
+    expect(pending.prunedAt).toBeUndefined();
+    expect((await run("prune-mcp-auth-cache.ts", { env })).exit).toBe(0);
+    expect(await readCache()).toBeNull();
+    expect(JSON.parse((await readBackoffFile()) ?? "{}").srv).toMatchObject({ strikes: 2 });
+  });
+
   test("MCP_NEEDS_AUTH_TTL_MS='0' regression: falsy-zero must not fall back to the 1h default", async () => {
     // A `|| DEFAULT_TTL_MS` bug would treat explicit "0" as unset and keep the
     // 1h default, so a just-created (10ms old) entry would survive. With the

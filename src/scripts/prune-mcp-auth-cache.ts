@@ -52,7 +52,9 @@
 //   MCP_NEEDS_AUTH_PRUNE_KEEP   comma-separated server names this hook never prunes
 
 import { readFile, unlink } from "node:fs/promises";
+import { basename, dirname } from "node:path";
 import { intEnv } from "../lib/hook-config.ts";
+import { isPlainObject, withStateLock } from "../lib/hook-runtime.ts";
 import { atomicWriteJson } from "../lib/json-io.ts";
 import { claudePath } from "../lib/platform.ts";
 
@@ -69,8 +71,14 @@ const MAX_TTL_MS = intEnv("MCP_NEEDS_AUTH_MAX_TTL_MS", DEFAULT_MAX_TTL_MS);
 type CacheEntry = { timestamp?: number };
 type CacheShape = Record<string, CacheEntry>;
 
-type BackoffEntry = { strikes?: number; prunedAt?: number; absentRuns?: number };
-type BackoffShape = Record<string, BackoffEntry>;
+type AuthBackoff =
+  | { kind: "cached"; strikes: number }
+  | { kind: "pruning"; strikes: number; observedAt: number; requestedAt: number }
+  | { kind: "awaiting-retry"; strikes: number; prunedAt: number; absentRuns: number };
+
+type CacheEvent =
+  | { kind: "observed"; entry: CacheEntry | undefined; now: number }
+  | { kind: "committed" };
 
 function parseKeepList(raw: string | undefined): Set<string> {
   if (!raw) return new Set();
@@ -89,20 +97,37 @@ function num(value: unknown): number {
 /** Malformed/missing sidecar content is not user-authored state — unlike the
  *  cache, there is nothing here worth surfacing to stderr. Treat as empty and
  *  let the normal write path re-create it. */
-async function readBackoff(path: string): Promise<BackoffShape> {
-  let raw: string;
+async function readBackoff(): Promise<Record<string, unknown>> {
   try {
-    raw = await readFile(path, "utf8");
+    const parsed: unknown = JSON.parse(await readFile(BACKOFF_PATH, "utf8"));
+    return isPlainObject(parsed) ? parsed : {};
   } catch {
     return {};
   }
-  try {
-    const parsed = JSON.parse(raw) as unknown;
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
-    return parsed as BackoffShape;
-  } catch {
-    return {};
+}
+
+function decodeBackoff(entry: unknown): AuthBackoff | null {
+  if (!isPlainObject(entry)) return null;
+  const strikes = num(entry.strikes);
+  if (entry.kind === "pruning") {
+    return {
+      kind: "pruning",
+      strikes,
+      observedAt: num(entry.observedAt),
+      requestedAt: num(entry.requestedAt),
+    };
   }
+  const prunedAt = num(entry.prunedAt);
+  return prunedAt > 0
+    ? { kind: "awaiting-retry", strikes, prunedAt, absentRuns: num(entry.absentRuns) }
+    : { kind: "cached", strikes };
+}
+
+function encodeBackoff(state: AuthBackoff): object {
+  if (state.kind === "pruning") return state;
+  if (state.kind === "cached") return { strikes: state.strikes, prunedAt: 0 };
+  const { strikes, prunedAt, absentRuns } = state;
+  return absentRuns ? { strikes, prunedAt, absentRuns } : { strikes, prunedAt };
 }
 
 /** strikes=0 (no sidecar entry) reduces to the base TTL. TTL_MS === 0 stays
@@ -110,6 +135,40 @@ async function readBackoff(path: string): Promise<BackoffShape> {
  *  must still mean "prune immediately". */
 function effectiveTtl(strikes: number): number {
   return Math.min(TTL_MS * 2 ** Math.min(strikes, 30), MAX_TTL_MS);
+}
+
+function transitionBackoff(state: AuthBackoff | null, event: CacheEvent): AuthBackoff | null {
+  if (state?.kind === "pruning") {
+    const { strikes, requestedAt, observedAt } = state;
+    const timestamp = event.kind === "observed" ? num(event.entry?.timestamp) : 0;
+    const oldFailureRemains =
+      event.kind === "observed" &&
+      event.entry !== undefined &&
+      (timestamp === observedAt || timestamp <= requestedAt);
+    state = oldFailureRemains
+      ? { kind: "cached", strikes }
+      : { kind: "awaiting-retry", strikes, prunedAt: requestedAt, absentRuns: 0 };
+  }
+  if (event.kind === "committed") return state;
+
+  const { entry, now } = event;
+  const timestamp = num(entry?.timestamp);
+  if (entry === undefined) {
+    if (state?.kind !== "awaiting-retry") return null;
+    const absentRuns = state.absentRuns + 1;
+    return absentRuns >= 2 || now - state.prunedAt > MAX_TTL_MS ? null : { ...state, absentRuns };
+  }
+
+  let strikes = state?.strikes ?? 0;
+  if (state?.kind === "awaiting-retry" && timestamp > state.prunedAt) {
+    strikes += 1;
+    state = { kind: "cached", strikes };
+  }
+  if (timestamp <= 0 || now - timestamp >= effectiveTtl(strikes)) {
+    return { kind: "pruning", strikes, observedAt: timestamp, requestedAt: now };
+  }
+  if (state?.kind === "awaiting-retry") return { ...state, absentRuns: 0 };
+  return strikes > 0 ? { kind: "cached", strikes } : null;
 }
 
 async function main(): Promise<number> {
@@ -137,121 +196,56 @@ async function main(): Promise<number> {
     if (!parsedCache || typeof parsedCache !== "object" || Array.isArray(parsedCache)) return 0;
   }
 
-  const parsedSidecar = await readBackoff(BACKOFF_PATH);
+  const parsedSidecar = await readBackoff();
   const keepSet = parseKeepList(process.env.MCP_NEEDS_AUTH_PRUNE_KEEP);
 
   const now = Date.now();
-  const cacheNames = new Set(Object.keys(parsedCache));
-  const sidecarNames = new Set(Object.keys(parsedSidecar));
-  const allNames = new Set<string>([...cacheNames, ...sidecarNames]);
-
-  const cacheOut: CacheShape = {};
-  const sidecarOut: BackoffShape = {};
-  let cacheChanged = false;
-  let sidecarChanged = false;
+  const allNames = new Set([...Object.keys(parsedCache), ...Object.keys(parsedSidecar)]);
+  const cacheOut = { ...parsedCache };
+  const sidecarOut = new Map<string, AuthBackoff>();
 
   for (const name of allNames) {
-    if (keepSet.has(name)) {
-      // Keep-listed servers are never touched by this hook: cache entry (if
-      // any) carries over untouched, and any backoff bookkeeping for them is
-      // dropped — the keep-list latches them off entirely, matching upstream
-      // no-TTL behavior on purpose.
-      if (cacheNames.has(name)) {
-        const entry = parsedCache[name];
-        if (entry !== undefined) cacheOut[name] = entry;
-      }
-      if (sidecarNames.has(name)) sidecarChanged = true;
-      continue;
-    }
-
-    const sidecarEntry = parsedSidecar[name];
-    let strikes = num(sidecarEntry?.strikes);
-    let prunedAt = num(sidecarEntry?.prunedAt);
-    let absentRuns = num(sidecarEntry?.absentRuns);
-
-    if (cacheNames.has(name)) {
-      const entry = parsedCache[name];
-      const ts = num(entry?.timestamp);
-
-      // We pruned this server before (prunedAt > 0) and it has a newer cache
-      // entry than that prune — the retry after our last prune failed again.
-      if (prunedAt > 0 && ts > prunedAt) {
-        strikes += 1;
-        prunedAt = 0;
-        absentRuns = 0;
-      }
-
-      const ttl = effectiveTtl(strikes);
-      // Missing/invalid timestamp counts as infinitely old, matching the
-      // pre-backoff behavior where ts defaulted to 0.
-      const stale = ts <= 0 || now - ts >= ttl;
-
-      if (stale) {
-        cacheChanged = true;
-        sidecarOut[name] = { strikes, prunedAt: now };
-        sidecarChanged = true;
-      } else {
-        if (entry !== undefined) cacheOut[name] = entry;
-        // The entry is live again, so any absence bookkeeping is stale —
-        // rewrite without absentRuns.
-        if (strikes > 0 || prunedAt > 0) {
-          sidecarOut[name] = { strikes, prunedAt };
-          if (
-            !sidecarEntry ||
-            sidecarEntry.strikes !== strikes ||
-            sidecarEntry.prunedAt !== prunedAt ||
-            sidecarEntry.absentRuns !== undefined
-          ) {
-            sidecarChanged = true;
-          }
-        } else if (sidecarEntry) {
-          sidecarChanged = true;
-        }
-      }
-      continue;
-    }
-
-    // Absent from cache with no prune pending: the retry after our last
-    // prune succeeded (that run already recorded the strike and zeroed
-    // prunedAt) — recovered, drop the sidecar entry.
-    if (prunedAt === 0) {
-      sidecarChanged = true;
-      continue;
-    }
-
-    // Absent with a prune pending. One absent run is ambiguous (the CLI may
-    // not have retried yet this session); a second consecutive absent run
-    // proves recovery under either hook-vs-connect ordering. The MAX_TTL
-    // bound is a backstop for sidecars written by older versions without
-    // absentRuns.
-    absentRuns += 1;
-    if (absentRuns >= 2 || now - prunedAt > MAX_TTL_MS) {
-      sidecarChanged = true;
-      continue;
-    }
-    sidecarOut[name] = { strikes, prunedAt, absentRuns };
-    sidecarChanged = true;
+    if (keepSet.has(name)) continue;
+    const state = transitionBackoff(decodeBackoff(parsedSidecar[name]), {
+      kind: "observed",
+      entry: Object.hasOwn(parsedCache, name) ? parsedCache[name] : undefined,
+      now,
+    });
+    if (state) sidecarOut.set(name, state);
+    if (state?.kind === "pruning") delete cacheOut[name];
   }
 
-  if (cacheChanged) {
-    if (Object.keys(cacheOut).length === 0) {
-      await unlink(CACHE_PATH).catch(() => {});
+  const cacheOutCount = Object.keys(cacheOut).length;
+  const pruning = cacheOutCount < Object.keys(parsedCache).length;
+  const encodeSidecar = () =>
+    Object.fromEntries([...sidecarOut].map(([name, state]) => [name, encodeBackoff(state)]));
+  if (pruning) {
+    await atomicWriteJson(BACKOFF_PATH, encodeSidecar());
+    if (cacheOutCount === 0) {
+      await unlink(CACHE_PATH).catch((error: NodeJS.ErrnoException) => {
+        if (error.code !== "ENOENT") throw error;
+      });
     } else {
       // Atomic write: Claude Code itself reads/writes this file concurrently,
       // so a plain writeFile risked a reader observing a truncated/partial JSON.
       await atomicWriteJson(CACHE_PATH, cacheOut);
     }
+    for (const [name, state] of sidecarOut) {
+      const confirmed = transitionBackoff(state, { kind: "committed" });
+      if (confirmed) sidecarOut.set(name, confirmed);
+    }
   }
 
-  if (sidecarChanged) {
-    if (Object.keys(sidecarOut).length === 0) {
+  const encoded = encodeSidecar();
+  if (pruning || JSON.stringify(parsedSidecar) !== JSON.stringify(encoded)) {
+    if (sidecarOut.size === 0) {
       await unlink(BACKOFF_PATH).catch(() => {});
     } else {
-      await atomicWriteJson(BACKOFF_PATH, sidecarOut);
+      await atomicWriteJson(BACKOFF_PATH, encoded);
     }
   }
 
   return 0;
 }
 
-process.exit(await main());
+process.exit(await withStateLock(basename(BACKOFF_PATH), main, dirname(BACKOFF_PATH)));
