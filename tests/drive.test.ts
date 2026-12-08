@@ -16,6 +16,7 @@ import { dirname, join } from "node:path";
 import { drive, driveStatePath } from "../src/scripts/drive.ts";
 
 const udid = "12345678-1234-1234-1234-123456789abc";
+const phoneUdid = "00008003-012301230123ABCD";
 let temp: string;
 let cwd: string;
 let home: string;
@@ -121,6 +122,46 @@ function iosWaitFixture() {
   iosFixture();
   cli(["init"]);
   cli(["device", "ios", udid]);
+}
+
+function corePhone(id = phoneUdid, transportType = "wired") {
+  return {
+    identifier: "33333333-AAAA-BBBB-CCCC-DDDDDDDDDDDD",
+    properties: {
+      hardware: { udid: id, platform: "iOS", deviceType: "iPhone", reality: "physical" },
+      device: { name: "USB iPhone" },
+      connection: { state: "available", transportType },
+      state: { pairingState: "paired" },
+    },
+  };
+}
+
+function iosInventory(states: string[], phones: unknown[] = [corePhone()]) {
+  return (argv: string[]) => {
+    if (argv[1] === "simctl") {
+      expect(argv).toEqual(["xcrun", "simctl", "list", "devices", "available", "-j"]);
+      return JSON.stringify({
+        devices: {
+          "com.apple.CoreSimulator.SimRuntime.iOS-26-0": states.map((state, index) => ({
+            udid: index === 0 ? udid : udid.replace(/.$/, String(index)),
+            name: "iPhone Simulator",
+            state,
+          })),
+        },
+      });
+    }
+    const path = argv.at(-1) ?? "";
+    expect(argv).toEqual(["xcrun", "devicectl", "list", "devices", "--json-output", path]);
+    writeFileSync(path, JSON.stringify({ result: { devices: phones } }));
+    return "human-readable output is ignored";
+  };
+}
+
+function physicalFixture() {
+  const source = iosFixture();
+  cli(["init"]);
+  cli(["device", "ios", phoneUdid.toLowerCase()], iosInventory([]));
+  return source;
 }
 
 test("macOS config accepts a bundle ID or app name and has no device selection", () => {
@@ -609,17 +650,245 @@ test("device saves its selection at the first 16 hex characters of the project r
   const path = join(home, ".claude", "state", "drive", `${key}.json`);
   expect(driveStatePath(cwd, home)).toBe(path);
   expect(driveStatePath(`${cwd}-other`, home)).not.toBe(path);
-  const [output] = cli(["device", "ios"], (argv) => {
-    expect(argv).toEqual(["xcrun", "simctl", "list", "devices", "available", "-j"]);
-    return JSON.stringify({
-      devices: {
-        "com.apple.CoreSimulator.SimRuntime.iOS-26-0": [{ udid, name: "iPhone", state: "Booted" }],
-      },
-    });
+  expect(cli(["device", "ios"], iosInventory(["Booted"], []))).toEqual([
+    `${udid}  iPhone Simulator (simulator, Booted)`,
+    `ios: ${udid}`,
+  ]);
+  expect(JSON.parse(readFileSync(path, "utf8"))).toEqual({
+    ios: { device: { kind: "simulator", udid, state: "Booted" } },
   });
-  expect(output).toBe(`ios: ${udid}`);
-  expect(JSON.parse(readFileSync(path, "utf8"))).toEqual({ ios: { device: udid } });
+  writeFileSync(path, JSON.stringify({ ios: { device: udid } }));
   expect(cli(["device"])).toEqual([`ios: ${udid}`]);
+});
+
+test("device lists simulators and paired USB iPhones and pins the sole eligible iPhone", () => {
+  iosFixture();
+  cli(["init"]);
+  const wifiPhone = corePhone("00008003-012301230123ABCE", "localNetwork");
+  const unavailablePhone = corePhone("00008003-012301230123ABCF");
+  unavailablePhone.properties.connection.state = "unavailable";
+  const run = iosInventory(["Shutdown"], [corePhone(), wifiPhone, unavailablePhone]);
+  const inventory = `${udid}  iPhone Simulator (simulator, Shutdown)\n${phoneUdid}  USB iPhone (physical, USB)`;
+  expect(cli(["device", "ios"], run)).toEqual([inventory, `ios: ${phoneUdid}`]);
+  expect(JSON.parse(readFileSync(driveStatePath(cwd, home), "utf8"))).toEqual({
+    ios: { device: { kind: "physical", udid: phoneUdid, name: "USB iPhone" } },
+  });
+  cli(["device", "ios", udid]);
+  expect(cli(["device", "ios"], run)).toEqual([inventory, `ios: ${udid}`]);
+});
+
+test("device keeps a single booted simulator as the default even with a USB iPhone", () => {
+  iosFixture();
+  cli(["init"]);
+  expect(cli(["device", "ios"], iosInventory(["Booted"])).at(-1)).toBe(`ios: ${udid}`);
+  expect(cli(["device", "ios", phoneUdid], iosInventory([]))).toEqual([`ios: ${phoneUdid}`]);
+});
+
+test("device reads legacy CoreDevice JSON and accepts a paired wired phone without an open tunnel", () => {
+  iosFixture();
+  cli(["init"]);
+  const { identifier, properties } = corePhone();
+  const phone = {
+    identifier,
+    hardwareProperties: properties.hardware,
+    deviceProperties: properties.device,
+    connectionProperties: {
+      pairingState: "paired",
+      transportType: "wired",
+      tunnelState: "disconnected",
+    },
+  };
+  expect(cli(["device", "ios"], iosInventory([], [phone]))).toEqual([
+    `${phoneUdid}  USB iPhone (physical, USB)`,
+    `ios: ${phoneUdid}`,
+  ]);
+});
+
+test("device accepts a paired wired phone whose CoreDevice connection is disconnected", () => {
+  iosFixture();
+  cli(["init"]);
+  const phone = corePhone();
+  phone.properties.connection.state = "disconnected";
+  expect(cli(["device", "ios"], iosInventory([], [phone]))).toEqual([
+    `${phoneUdid}  USB iPhone (physical, USB)`,
+    `ios: ${phoneUdid}`,
+  ]);
+});
+
+test.each([
+  ["multiple booted simulators", ["Booted", "Booted"], [corePhone()]],
+  ["multiple USB phones", ["Shutdown"], [corePhone(), corePhone("00008003-012301230123ABCE")]],
+] as const)("device lists both kinds when there are %s", (_, states, phones) => {
+  iosFixture();
+  cli(["init"]);
+  const print = mock((_line: string) => {});
+  expect(() =>
+    drive(["device", "ios"], { cwd, home, run: iosInventory([...states], [...phones]), print }),
+  ).toThrow("choose a device with drive device ios <UDID>");
+  expect(print.mock.calls[0]?.[0]).toContain("(simulator,");
+  expect(print.mock.calls[0]?.[0]).toContain("(physical, USB)");
+  expect(existsSync(driveStatePath(cwd, home))).toBe(false);
+});
+
+test("device reports an unavailable explicit phone without falling back to a simulator", () => {
+  iosFixture();
+  cli(["init"]);
+  expect(() => cli(["device", "ios", phoneUdid], iosInventory(["Booted"], []))).toThrow(
+    `drive device ios: iPhone ${phoneUdid} is unavailable`,
+  );
+  expect(existsSync(driveStatePath(cwd, home))).toBe(false);
+});
+
+test("iPhone build and launch use the physical SDK and UDID, and require fresh inputs", () => {
+  const source = physicalFixture();
+  const products = join(cwd, ".claude/drive-build/ios/Build/Products/Debug-iphoneos");
+  const product = join(products, "Camera.app");
+  mkdirSync(product, { recursive: true });
+  const xcode = [
+    "xcodebuild",
+    "-project",
+    join(cwd, "ios/Camera.xcodeproj"),
+    "-scheme",
+    "Camera QA",
+    "-configuration",
+    "Debug",
+    "-destination",
+    `id=${phoneUdid}`,
+    "-derivedDataPath",
+    join(cwd, ".claude/drive-build/ios"),
+    "-sdk",
+    "iphoneos",
+    "-allowProvisioningUpdates",
+  ];
+  const build = mock((argv: string[], _dir: string) =>
+    argv.includes("-showBuildSettings")
+      ? JSON.stringify([
+          {
+            buildSettings: {
+              WRAPPER_EXTENSION: "app",
+              PRODUCT_BUNDLE_IDENTIFIER: "dev.test.Camera",
+              TARGET_BUILD_DIR: products,
+              FULL_PRODUCT_NAME: "Camera.app",
+            },
+          },
+        ])
+      : "",
+  );
+  expect(cli(["build", "ios"], build)).toEqual([product]);
+  expect(build.mock.calls).toEqual([
+    [["xcodegen", "generate", "--spec", join(cwd, "ios/project.yml")], join(cwd, "ios")],
+    [[...xcode, "-quiet", "build"], join(cwd, "ios")],
+    [[...xcode, "-showBuildSettings", "-json"], join(cwd, "ios")],
+  ]);
+  const launch = mock((_argv: string[], _dir: string) => "");
+  expect(cli(["launch", "ios"], launch)).toEqual([
+    `agent-device open dev.test.Camera --platform ios --udid ${phoneUdid} --foreground`,
+  ]);
+  expect(launch.mock.calls).toEqual([
+    [["xcrun", "devicectl", "device", "install", "app", "--device", phoneUdid, product], cwd],
+    [
+      [
+        "xcrun",
+        "devicectl",
+        "device",
+        "process",
+        "launch",
+        "--device",
+        phoneUdid,
+        "--terminate-existing",
+        "dev.test.Camera",
+      ],
+      cwd,
+    ],
+  ]);
+  writeFileSync(source, "changed source");
+  expect(() => cli(["launch", "ios"])).toThrow(/build is older.*run drive build ios/);
+  cli(["device", "ios", udid]);
+  expect(() => cli(["launch", "ios"])).toThrow("no build product; run drive build ios");
+});
+
+test.each([
+  'Signing for "Camera" requires a development team.',
+  "No profiles for 'dev.test.Camera' were found",
+])("iPhone build gives a single signing instruction for %s", (detail) => {
+  physicalFixture();
+  expect(() =>
+    cli(["build", "ios"], (argv) => {
+      if (argv[0] === "xcodegen") return "";
+      throw new Error(`xcodebuild failed: ${detail}\n** BUILD FAILED **`);
+    }),
+  ).toThrow("drive build ios: set the development team in Xcode under Signing & Capabilities.");
+});
+
+test("iPhone logs collect a temporary archive and apply the iOS log filters", () => {
+  physicalFixture();
+  let archive = "";
+  const run = mock((argv: string[], _dir: string) => {
+    if (argv[1] === "collect") {
+      archive = argv.at(-1) ?? "";
+      expect(archive).toEndWith(".logarchive");
+      mkdirSync(archive);
+      return "";
+    }
+    expect(existsSync(archive)).toBe(true);
+    return "capture done\nunrelated line";
+  });
+  expect(cli(["logs", "ios", "--since", "10m", "--grep", "capture", "--debug"], run)).toEqual([
+    "capture done",
+  ]);
+  expect(run.mock.calls).toEqual([
+    [
+      ["/usr/bin/log", "collect", "--device-udid", phoneUdid, "--last", "10m", "--output", archive],
+      cwd,
+    ],
+    [
+      [
+        "/usr/bin/log",
+        "show",
+        "--archive",
+        archive,
+        "--info",
+        "--debug",
+        "--style",
+        "compact",
+        "--predicate",
+        'subsystem == "dev.test.capture"',
+      ],
+      cwd,
+    ],
+  ]);
+  expect(existsSync(dirname(archive))).toBe(false);
+});
+
+test("iPhone logs preserve the collection failure and remove the temporary archive", () => {
+  physicalFixture();
+  let archive = "";
+  expect(() =>
+    cli(["logs", "ios"], (argv) => {
+      expect(argv[1]).toBe("collect");
+      archive = argv.at(-1) ?? "";
+      mkdirSync(archive);
+      throw new Error("log: please run as root");
+    }),
+  ).toThrow("drive logs ios: log collect failed: log: please run as root");
+  expect(existsSync(dirname(archive))).toBe(false);
+});
+
+test("iPhone UI waits use agent-device and pinned UDID, while log waits report the archive limitation", async () => {
+  physicalFixture();
+  const spawn = mock((_argv: string[]) => fakeChild([], 0));
+  const run = mock((_argv: string[]) => {
+    throw new Error("unexpected command");
+  });
+  await drive(["wait", 'id="record"'], { cwd, home, spawn, run });
+  const argv = spawn.mock.calls[0]?.[0];
+  expect(argv?.slice(0, 3)).toEqual(["agent-device", "wait", 'id="record"']);
+  expect(argv?.slice(4)).toEqual(["--platform", "ios", "--udid", phoneUdid, "--json"]);
+  await expect(drive(["wait", "log", "ready"], { cwd, home, spawn, run })).rejects.toThrow(
+    "drive wait log is unsupported on physical iPhones because device logs must be collected into an archive.",
+  );
+  expect(spawn).toHaveBeenCalledTimes(1);
+  expect(run).not.toHaveBeenCalled();
 });
 
 test("launch refuses an iOS app after a localized resource edit before any simulator calls", () => {

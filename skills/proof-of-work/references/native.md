@@ -1,6 +1,6 @@
 # Native app verification
 
-Use Drive to build, launch, wait, and read app logs on an iOS simulator, Android emulator, or this Mac. Use `agent-device` for the accessibility tree, interaction, and screenshots.
+Use Drive to build, launch, wait, and read app logs on an iOS simulator, a USB-connected iPhone, an Android emulator, or this Mac. Use `agent-device` for the accessibility tree, interaction, and screenshots.
 
 See the [Swift Profile](../../../profiles/swift.md) and [Android Profile](../../../profiles/android.md) for stable test IDs and Debug launch arguments.
 
@@ -26,8 +26,8 @@ Use Xcode and XcodeGen for XcodeGen projects. Android uses the Gradle wrapper wh
 ## Verification loop
 
 1. Run `drive init` once to detect project facts. Preview with `drive init --dry-run`. Review `.claude/drive.json` and set `ios.logSubsystem` if detection cannot select a single subsystem. Set `android.applicationId` to the installed debug ID if Gradle adds a suffix.
-2. Run `drive build ios` or `drive build android`. Drive remembers the sole booted simulator or running emulator on this machine. When several are running, the build exits non-zero and lists candidates; pick with `drive device ios <UDID>` or `drive device android <serial|avd>`.
-3. Run `drive launch ios` or `drive launch android` and execute the printed `agent-device open` command. It pins the same simulator with `--udid` or emulator with `--serial`. If Drive reports a stale build, rebuild before launching. With both platforms in play, pass the same `--platform` and `--udid` or `--serial` flags to every later `agent-device` call. In zsh, keep those flags in an array (`"${flags[@]}"`); a plain `$flags` string fails with `Unknown flag`.
+2. Run `drive build ios` or `drive build android`. Drive remembers the sole booted simulator or running emulator on this machine. If the choice is ambiguous, Drive lists candidates. Pick with `drive device ios <UDID>` or `drive device android <serial|avd>`.
+3. Run `drive launch ios` or `drive launch android` and execute the printed `agent-device open` command. It targets the same iOS device with `--udid` or Android emulator with `--serial`. If Drive reports a stale build, rebuild before launching. With both platforms in play, pass the same `--platform` and `--udid` or `--serial` flags to every later `agent-device` call. In zsh, keep those flags in an array (`"${flags[@]}"`); a plain `$flags` string fails with `Unknown flag`.
 4. Read the tree with `agent-device snapshot -i` when the open or interaction result lacks the target. A first launch on a fresh simulator or emulator often shows system permission alerts (camera, then photo library) that hide the app: press `text="Allow"` with `--settle`, then snapshot again, since a second alert can follow. Confirm the app's test ID from the tree or source. Use an iOS `accessibilityIdentifier` or Android `testTag` exposed as a resource ID. When the app has no test IDs, select by accessible name with `text="Turn on date stamp"`. Use coordinates only when agent-device reports that accessibility is unavailable.
 5. Save and inspect evidence with `agent-device screenshot recording.png`. Read app logs with `drive logs ios --since 5m --grep capture` or the equivalent Android command. Add `--debug` to the iOS command to include debug entries. Report the observed result and screenshot path.
 
@@ -62,7 +62,13 @@ agent-device test .maestro/record-video.yaml --maestro --platform ios --udid "$I
 
 A bare `launchApp` leaves permissions as they are, so a system prompt can cover the first tap. Grant what the flow needs first, as above; on a connected iPhone, accept the prompts once by hand. Any open agent-device session holds its device, whether `agent-device open` or `replay` started it: run `agent-device close` with the same target flags before `test`, or `test` fails with `DEVICE_IN_USE`. The iOS simulator has no camera. If the app shows a camera error there instead of starting, run that flow on a connected iPhone. See `agent-device help maestro` for supported commands.
 
-For connected iPhones, follow [`agent-device help physical-device`](https://github.com/callstack/agent-device/blob/main/website/docs/docs/installation.md#ios-physical-device-prerequisites).
+## Physical iPhones
+
+Connect the unlocked iPhone over USB, accept **Trust This Computer**, and enable **Developer Mode** in **Settings > Privacy & Security**. In Xcode, select a development team for the app under **Signing & Capabilities**. On the Mac, run `sudo DevToolsSecurity -enable` once; without it `agent-device` can launch and screenshot the app but cannot read the tree or tap. For UI automation setup, see [`agent-device help physical-device`](https://github.com/callstack/agent-device/blob/main/website/docs/docs/installation.md#ios-physical-device-prerequisites).
+
+Run `drive init`, then `drive device ios` to list simulators and paired USB iPhones. Pin the phone with `drive device ios <UDID>`. With no pin and no booted simulator, Drive selects a sole paired USB iPhone. Run `drive build ios`, `drive launch ios`, and the printed `agent-device open` command. UI waits use the same UDID.
+
+`drive logs ios --since 5m` collects a temporary archive. Add `--grep <text>` or `--debug` as needed. macOS may require administrator privileges to collect device logs and Drive reports the collection error directly. `drive wait log` is unavailable on iPhones because device logs use archive collection.
 
 ## macOS apps
 
