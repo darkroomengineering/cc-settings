@@ -24,15 +24,8 @@
 // never the matched phrase text or any prompt-derived string; the Jev
 // probability is a number about the prompt, not text from it.
 
-import { appendFile, mkdir } from "node:fs/promises";
-import { dirname } from "node:path";
-import {
-  buildDelegationFiredEvent,
-  delegationPendingStateName,
-  TELEMETRY_LOG,
-  toJsonLine,
-} from "../lib/escalate-telemetry.ts";
-import { type HookIO, processIO, runHook, writeState } from "../lib/hook-runtime.ts";
+import { buildDelegationFiredEvent, recordAdvisoryFire } from "../lib/escalate-telemetry.ts";
+import { type HookIO, processIO, runHook } from "../lib/hook-runtime.ts";
 import { jevNoul, typesafeKey } from "../lib/jev.ts";
 import { isoNow } from "../lib/platform.ts";
 import { isSafeSessionId } from "../lib/session-ledger.ts";
@@ -100,9 +93,7 @@ async function recordDelegationFired(
 ): Promise<void> {
   const at = Date.now();
   const event = buildDelegationFiredEvent({ t: isoNow(), session: sessionId, at, score, jev });
-  await mkdir(dirname(TELEMETRY_LOG), { recursive: true }).catch(() => {});
-  await appendFile(TELEMETRY_LOG, toJsonLine(event)).catch(() => {});
-  await writeState(delegationPendingStateName(sessionId), { at, firedAt: at }).catch(() => {});
+  await recordAdvisoryFire(event);
 }
 
 export async function main(io: HookIO = processIO): Promise<void> {

@@ -10,6 +10,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { computeStats, parseTelemetryLine } from "../src/lib/escalate-telemetry.ts";
+import { spawnCapture } from "./support/proc.ts";
 
 const ESCALATE_MODEL = resolve(import.meta.dir, "..", "src", "hooks", "escalate-model.ts");
 const ESCALATE_ACTED = resolve(import.meta.dir, "..", "src", "hooks", "escalate-acted.ts");
@@ -220,6 +221,114 @@ describe("escalate-model.ts — fired telemetry", () => {
 });
 
 describe("escalate-acted.ts", () => {
+  test("concurrent Agent completions claim each pending advisory once", async () => {
+    await withHome(async (home) => {
+      await writeSignatures(home, SESSION_ID, {
+        abc123: { count: 3, tool: "Bash", sample: "command not found: foo" },
+      });
+      await runEscalateModel(home);
+      await runDelegationDetector(home);
+      const runtime = resolve(import.meta.dir, "../src/lib/hook-runtime.ts");
+      const result = await spawnCapture(
+        [
+          "bun",
+          "-e",
+          `
+            import { spyOn } from "bun:test";
+            import * as fs from "node:fs/promises";
+            import { main } from ${JSON.stringify(ESCALATE_ACTED)};
+            import { captureIO } from ${JSON.stringify(runtime)};
+            const originalRead = fs.readFile;
+            const barriers = new Map(["escalate", "delegation"].map(kind => [
+              kind, { bothRead: Promise.withResolvers(), reads: 0 },
+            ]));
+            spyOn(fs, "readFile").mockImplementation(async (path, ...args) => {
+              const contents = await originalRead(path, ...args);
+              const entry = [...barriers].find(([kind]) => String(path).includes(kind + "-pending-"));
+              const barrier = entry?.[1];
+              if (barrier && ++barrier.reads <= 2) {
+                if (barrier.reads === 2) barrier.bothRead.resolve();
+                await barrier.bothRead.promise;
+              }
+              return contents;
+            });
+            const timeout = setTimeout(() => process.exit(2), 2_000);
+            const payload = ${JSON.stringify(JSON.stringify({ tool_name: "Agent", session_id: SESSION_ID }))};
+            await Promise.all([main(captureIO(payload)), main(captureIO(payload))]);
+            clearTimeout(timeout);
+          `,
+        ],
+        { env: { HOME: home, USERPROFILE: home } },
+      );
+      expect(result.exit).toBe(0);
+      const acted = (await readTelemetryLog(home))
+        .map(parseTelemetryLine)
+        .filter((event) => event?.kind === "acted");
+      expect(acted.map((event) => event?.advisory ?? "escalate").sort()).toEqual([
+        "delegation",
+        "escalate",
+      ]);
+    });
+  });
+
+  test("sent advisories do not publish consumable markers when the fired log append fails", async () => {
+    await withHome(async (home) => {
+      const logPath = join(home, ".claude", "logs", "escalate-telemetry.jsonl");
+      await mkdir(logPath, { recursive: true });
+      await writeSignatures(home, SESSION_ID, {
+        abc123: { count: 3, tool: "Bash", sample: "command not found: foo" },
+      });
+      expect((await runEscalateModel(home)).stdout).toContain("hookSpecificOutput");
+      expect((await runDelegationDetector(home)).stdout).toContain("hookSpecificOutput");
+      await rm(logPath, { recursive: true });
+      await runEscalateActed(home);
+      expect(await readTelemetryLog(home)).toEqual([]);
+    });
+  });
+
+  test("a stale Agent completion leaves a newer advisory pending", async () => {
+    await withHome(async (home) => {
+      await runDelegationDetector(home);
+      const runtime = resolve(import.meta.dir, "../src/lib/hook-runtime.ts");
+      const result = await spawnCapture(
+        [
+          "bun",
+          "-e",
+          `
+            import { spyOn } from "bun:test";
+            import * as fs from "node:fs/promises";
+            import { main } from ${JSON.stringify(ESCALATE_ACTED)};
+            import { captureIO } from ${JSON.stringify(runtime)};
+            const originalRead = fs.readFile;
+            let replaced = false;
+            spyOn(fs, "readFile").mockImplementation(async (path, ...args) => {
+              const contents = await originalRead(path, ...args);
+              if (!replaced && String(path).includes("delegation-pending-")) {
+                replaced = true;
+                const newer = Bun.spawnSync(["bun", ${JSON.stringify(DELEGATION_DETECTOR)}], {
+                  stdin: Buffer.from(${JSON.stringify(JSON.stringify({ prompt: "do all the things now", session_id: SESSION_ID }))}),
+                });
+                if (newer.exitCode !== 0) throw new Error(newer.stderr.toString());
+              }
+              return contents;
+            });
+            await main(captureIO(${JSON.stringify(JSON.stringify({ tool_name: "Agent", session_id: SESSION_ID }))}));
+          `,
+        ],
+        { env: { HOME: home, USERPROFILE: home } },
+      );
+      expect(result.exit).toBe(0);
+      const [first, newer, acted] = (await readTelemetryLog(home)).map(parseTelemetryLine);
+      expect(first?.kind).toBe("fired");
+      expect(newer?.kind).toBe("fired");
+      expect(acted).toBeUndefined();
+      expect(newer).toHaveProperty("at");
+      expect(await readDelegationPendingMarker(home, SESSION_ID)).toMatchObject({
+        at: newer?.advisory === "delegation" ? newer.at : undefined,
+      });
+    });
+  });
+
   test("no pending marker → writes nothing", async () => {
     await withHome(async (home) => {
       const { exit } = await runEscalateActed(home);
@@ -744,10 +853,8 @@ describe("delegation-detector.ts — fired telemetry", () => {
 
       const marker = (await readDelegationPendingMarker(home, SESSION_ID)) as {
         at: number;
-        firedAt: number;
       } | null;
-      expect(typeof marker?.at).toBe("number");
-      expect(marker?.at).toBe(marker?.firedAt);
+      expect(marker?.at).toBe(event.at);
     });
   });
 

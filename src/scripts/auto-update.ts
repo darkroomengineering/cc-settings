@@ -36,15 +36,69 @@ import {
 } from "../lib/version-delta.ts";
 import { sendNotification } from "./notify.ts";
 
-type RunStatus =
+type NonUpdateStatus =
   | "up-to-date"
-  | "updated"
   | "pull-failed"
   | "setup-failed"
   | "no-repo"
   | "blocked-origin"
   | "blocked-path"
   | "error";
+
+type UpdateResult =
+  | { kind: NonUpdateStatus }
+  | { kind: "unverified-update" }
+  | { kind: "updated"; toVersion: string };
+
+interface FinishedUpdate {
+  kind: "finished";
+  fromVersion: string | null;
+  path: string | null;
+  result: UpdateResult;
+}
+
+type UpdateRun =
+  | { kind: "checking"; fromVersion: string | null }
+  | { kind: "staged"; fromVersion: string | null; path: string }
+  | FinishedUpdate;
+
+type UpdateEvent =
+  | { kind: "checked"; fromVersion: string | null }
+  | { kind: "stage"; path: string }
+  | { kind: "finish"; status: NonUpdateStatus };
+
+interface SetupSucceeded {
+  kind: "setup-succeeded";
+  toVersion: string | null;
+}
+
+function transitionUpdate(run: UpdateRun, event: SetupSucceeded): FinishedUpdate;
+function transitionUpdate(run: UpdateRun, event: UpdateEvent): UpdateRun;
+function transitionUpdate(run: UpdateRun, event: UpdateEvent | SetupSucceeded): UpdateRun {
+  switch (event.kind) {
+    case "checked":
+      return { kind: "checking", fromVersion: event.fromVersion };
+    case "stage":
+      return { kind: "staged", fromVersion: run.fromVersion, path: event.path };
+    case "setup-succeeded":
+      if (run.kind !== "staged") throw new Error("Setup succeeded outside the staging phase");
+      return {
+        ...run,
+        kind: "finished",
+        result:
+          event.toVersion === null
+            ? { kind: "unverified-update" }
+            : { kind: "updated", toVersion: event.toVersion },
+      };
+    case "finish":
+      return {
+        kind: "finished",
+        fromVersion: run.fromVersion,
+        path: run.kind === "checking" ? null : run.path,
+        result: { kind: event.status },
+      };
+  }
+}
 
 let logDirEnsured = false;
 
@@ -176,18 +230,16 @@ async function userEditBackups(claudeDir: string): Promise<Set<string>> {
 }
 
 export async function runAutoUpdate(claudeDir: string = CLAUDE_DIR): Promise<void> {
-  let fromVersion: string | null = null;
-  let toVersion: string | null = null;
-  let status: RunStatus | "running" = "running";
-  let stagingPath: string | null = null;
+  let run: UpdateRun = { kind: "checking", fromVersion: null };
 
   try {
     await log("starting");
-    fromVersion = await readInstalledVersion(claudeDir);
+    const fromVersion = await readInstalledVersion(claudeDir);
+    run = transitionUpdate(run, { kind: "checked", fromVersion });
 
     const { repoPath } = await readSentinelInfo(claudeDir);
     if (!repoPath || !existsSync(join(repoPath, ".git"))) {
-      status = "no-repo";
+      run = transitionUpdate(run, { kind: "finish", status: "no-repo" });
       await log(`no repo at ${repoPath ?? "(unset)"} — skipping`);
       await sendNotification("cc-settings auto-update skipped — repo not found");
       return;
@@ -202,7 +254,7 @@ export async function runAutoUpdate(claudeDir: string = CLAUDE_DIR): Promise<voi
     if (expectedRepo) {
       const expectedExists = existsSync(expectedRepo);
       if (!expectedExists || realpathSync(repoPath) !== realpathSync(expectedRepo)) {
-        status = "blocked-path";
+        run = transitionUpdate(run, { kind: "finish", status: "blocked-path" });
         await log(`blocked — repo path ${repoPath} does not match enrolled path ${expectedRepo}`);
         await sendNotification("auto-update blocked — repo path does not match the enrolled path");
         return;
@@ -212,7 +264,7 @@ export async function runAutoUpdate(claudeDir: string = CLAUDE_DIR): Promise<voi
     const configPath = join(repoPath, ".git", "config");
     const configStat = await lstat(configPath).catch(() => null);
     if (!configStat?.isFile() || configStat.isSymbolicLink()) {
-      status = "blocked-origin";
+      run = transitionUpdate(run, { kind: "finish", status: "blocked-origin" });
       await log("blocked — managed checkout Git config is missing or unsafe");
       await sendNotification("auto-update blocked — managed checkout Git config is unsafe");
       process.exitCode = 1;
@@ -227,7 +279,7 @@ export async function runAutoUpdate(claudeDir: string = CLAUDE_DIR): Promise<voi
       "remote.origin.url",
     ]);
     if (origin.exit !== 0 || origin.stdout.split("\n").filter(Boolean).length !== 1) {
-      status = "blocked-origin";
+      run = transitionUpdate(run, { kind: "finish", status: "blocked-origin" });
       await log(`blocked — managed checkout origin could not be read safely: ${origin.stderr}`);
       await sendNotification("auto-update blocked — managed checkout origin is unreadable");
       process.exitCode = 1;
@@ -240,7 +292,7 @@ export async function runAutoUpdate(claudeDir: string = CLAUDE_DIR): Promise<voi
     // attacker-controlled clone is rejected here — only the real
     // darkroomengineering/cc-settings repo over HTTPS is ever pulled from.
     if (pullSource === null || !isAllowedPullSource(pullSource)) {
-      status = "blocked-origin";
+      run = transitionUpdate(run, { kind: "finish", status: "blocked-origin" });
       await log(`blocked — origin '${originUrl}' is not the expected cc-settings repo`);
       await sendNotification(
         "auto-update blocked — cc-settings origin is not the expected repo (see ~/.claude/logs/auto-update.log)",
@@ -248,7 +300,8 @@ export async function runAutoUpdate(claudeDir: string = CLAUDE_DIR): Promise<voi
       return;
     }
 
-    stagingPath = await mkdtemp(join(dirname(repoPath), ".source-update-"));
+    const stagingPath = await mkdtemp(join(dirname(repoPath), ".source-update-"));
+    run = transitionUpdate(run, { kind: "stage", path: stagingPath });
     const clone = await runIsolatedGit([
       "clone",
       "--branch",
@@ -258,7 +311,7 @@ export async function runAutoUpdate(claudeDir: string = CLAUDE_DIR): Promise<voi
       stagingPath,
     ]);
     if (clone.exit !== 0) {
-      status = "pull-failed";
+      run = transitionUpdate(run, { kind: "finish", status: "pull-failed" });
       await log(`isolated git clone failed (exit ${clone.exit}): ${clone.stderr}`);
       await sendNotification(
         "auto-update failed — isolated clone error (see ~/.claude/logs/auto-update.log)",
@@ -269,7 +322,7 @@ export async function runAutoUpdate(claudeDir: string = CLAUDE_DIR): Promise<voi
 
     const official = await runIsolatedGit(["-C", stagingPath, "rev-parse", "HEAD"]);
     if (official.exit !== 0 || !/^[0-9a-f]{40}$/i.test(official.stdout)) {
-      status = "pull-failed";
+      run = transitionUpdate(run, { kind: "finish", status: "pull-failed" });
       await log(`blocked — cloned official HEAD could not be verified: ${official.stderr}`);
       await sendNotification("auto-update blocked — official checkout verification failed");
       process.exitCode = 1;
@@ -283,10 +336,9 @@ export async function runAutoUpdate(claudeDir: string = CLAUDE_DIR): Promise<voi
     // computeDrift installs only when official main is newer, so an install
     // from a local branch at or above main's version is never downgraded.
     const packaged = await readPackagedVersion(stagingPath);
-    const { stale } = computeDrift(fromVersion, packaged);
 
-    if (!stale) {
-      status = "up-to-date";
+    if (!computeDrift(fromVersion, packaged)) {
+      run = transitionUpdate(run, { kind: "finish", status: "up-to-date" });
       await log(`already up to date with official main ${official.stdout}`);
       return;
     }
@@ -327,16 +379,23 @@ export async function runAutoUpdate(claudeDir: string = CLAUDE_DIR): Promise<voi
     }
 
     if (setupExit !== 0) {
-      status = "setup-failed";
+      run = transitionUpdate(run, { kind: "finish", status: "setup-failed" });
       await log(`setup.sh failed (exit ${setupExit})`);
       await sendNotification(`cc-settings auto-update: setup failed (exit ${setupExit}) — see log`);
       process.exitCode = 1;
       return;
     }
 
-    status = "updated";
-    toVersion = await readInstalledVersion(claudeDir);
-    await log(`setup.sh succeeded — installed v${toVersion ?? "unknown"}`);
+    run = transitionUpdate(run, {
+      kind: "setup-succeeded",
+      toVersion: await readInstalledVersion(claudeDir),
+    });
+    const { result } = run;
+    await log(
+      result.kind === "updated"
+        ? `setup.sh succeeded — installed v${result.toVersion}`
+        : "setup.sh succeeded — installed version could not be verified",
+    );
     const replaced = [...(await userEditBackups(claudeDir))]
       .filter((name) => !editsBefore.has(name))
       .map((name) => name.split(".user-edit-")[0]);
@@ -345,21 +404,28 @@ export async function runAutoUpdate(claudeDir: string = CLAUDE_DIR): Promise<voi
         `replaced hand-edited ${replaced.join(", ")}; copies saved in ~/.claude/backups. Keep personal instructions in ~/.claude/personal.md, which setup never replaces.`,
       );
     }
+    const summary =
+      result.kind === "updated"
+        ? `cc-settings v${result.toVersion} installed`
+        : "cc-settings setup completed — installed version could not be verified";
     await sendNotification(
       replaced.length > 0
-        ? `cc-settings v${toVersion ?? "?"} installed — replaced your edited ${replaced.join(", ")}; a copy is in ~/.claude/backups, keep yours in ~/.claude/personal.md`
-        : `cc-settings v${toVersion ?? "?"} installed — restart Claude Code sessions to apply`,
+        ? `${summary} — replaced your edited ${replaced.join(", ")}; a copy is in ~/.claude/backups, keep yours in ~/.claude/personal.md`
+        : `${summary} — restart Claude Code sessions to apply`,
     );
   } catch (err) {
-    status = "error";
+    run = transitionUpdate(run, { kind: "finish", status: "error" });
     throw err;
   } finally {
-    if (stagingPath) await rm(stagingPath, { recursive: true, force: true }).catch(() => {});
+    if (run.kind !== "checking" && run.path) {
+      await rm(run.path, { recursive: true, force: true }).catch(() => {});
+    }
+    const result: UpdateResult = run.kind === "finished" ? run.result : { kind: "error" };
     await writeState("auto-update-last-run.json", {
       at: isoNow(),
-      status: status === "running" ? "error" : status,
-      fromVersion,
-      toVersion,
+      status: result.kind,
+      fromVersion: run.fromVersion,
+      toVersion: result.kind === "updated" ? result.toVersion : null,
     });
   }
 }

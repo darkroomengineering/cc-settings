@@ -32,11 +32,13 @@ interface TrustedModules {
   hooksBlock: typeof import("../lib/hooks-block.ts");
 }
 
-interface BootstrapResult {
-  status: "ok" | "mismatch";
+interface BootstrapDifferences {
+  status: "checked";
   changed: string[];
   unmanifested: string[];
 }
+
+type BootstrapResult = { status: "unavailable"; diagnostic: string } | BootstrapDifferences;
 
 const claudeDir = join(homedir(), ".claude");
 const srcDir = join(claudeDir, "src");
@@ -99,21 +101,21 @@ async function walkDependencyFiles(dir: string, prefix: string): Promise<string[
 async function verifyRuntimeIntegrityBootstrap(): Promise<BootstrapResult> {
   const manifestPath = join(claudeDir, ".cc-settings-src-manifest");
   if (!existsSync(manifestPath)) {
-    return { status: "mismatch", changed: ["integrity manifest (missing)"], unmanifested: [] };
+    return { status: "unavailable", diagnostic: "integrity manifest (missing)" };
   }
 
   let parsed: unknown;
   try {
     parsed = JSON.parse(await readFile(manifestPath, "utf8"));
   } catch {
-    return { status: "mismatch", changed: ["integrity manifest"], unmanifested: [] };
+    return { status: "unavailable", diagnostic: "integrity manifest" };
   }
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-    return { status: "mismatch", changed: ["integrity manifest"], unmanifested: [] };
+    return { status: "unavailable", diagnostic: "integrity manifest" };
   }
   const files = (parsed as Record<string, unknown>).files;
   if (!files || typeof files !== "object" || Array.isArray(files)) {
-    return { status: "mismatch", changed: ["integrity manifest"], unmanifested: [] };
+    return { status: "unavailable", diagnostic: "integrity manifest" };
   }
   const entries = Object.entries(files);
   if (
@@ -122,7 +124,7 @@ async function verifyRuntimeIntegrityBootstrap(): Promise<BootstrapResult> {
         !isSafeManifestPath(rel) || typeof hash !== "string" || !/^[a-f0-9]{64}$/.test(hash),
     )
   ) {
-    return { status: "mismatch", changed: ["integrity manifest"], unmanifested: [] };
+    return { status: "unavailable", diagnostic: "integrity manifest" };
   }
 
   const changed: string[] = [];
@@ -135,11 +137,7 @@ async function verifyRuntimeIntegrityBootstrap(): Promise<BootstrapResult> {
     : [];
   const manifested = new Set(entries.map(([rel]) => rel));
   const unmanifested = onDiskDependencies.filter((rel) => !manifested.has(rel));
-  return {
-    status: changed.length === 0 && unmanifested.length === 0 ? "ok" : "mismatch",
-    changed,
-    unmanifested,
-  };
+  return { status: "checked", changed, unmanifested };
 }
 
 function printRuntimeMismatch(result: BootstrapResult): void {
@@ -148,10 +146,12 @@ function printRuntimeMismatch(result: BootstrapResult): void {
   say("⚠  cc-settings: installed runtime differs from install manifest");
   say(RULE);
   say("   Managed scripts or production dependencies changed since setup.sh.");
-  if (result.changed.length > 0) {
+  if (result.status === "unavailable") {
+    say(`   modified or removed: ${result.diagnostic}`);
+  } else if (result.changed.length > 0) {
     say(`   modified or removed: ${fileList(result.changed)}`);
   }
-  if (result.unmanifested.length > 0) {
+  if (result.status === "checked" && result.unmanifested.length > 0) {
     say(`   unexpected dependency file(s): ${fileList(result.unmanifested)}`);
   }
   say("");
@@ -202,7 +202,7 @@ async function checkHooksFingerprint(modules: TrustedModules): Promise<void> {
   if (verify.status === "match") {
     // Record written before plugin keys were fingerprinted: hooks are checked,
     // plugins are not until setup rewrites the record.
-    if (!verify.pluginsCovered) {
+    if (verify.coverage === "legacy") {
       say("ℹ cc-settings: plugin keys are not fingerprinted yet — run setup.sh to cover them.");
     }
     return;
@@ -217,8 +217,7 @@ async function checkHooksFingerprint(modules: TrustedModules): Promise<void> {
     return;
   }
 
-  // Mismatch — the loud path. Also run the auditor inline so the user sees
-  // suspicious findings on the same screen, no second command needed.
+  const pluginsChanged = verify.status === "mismatch" && "pluginDiff" in verify;
   const audit = await modules.audit.auditSettingsFile();
   const suspicious = modules.audit.hasSuspicious(audit);
 
@@ -228,13 +227,15 @@ async function checkHooksFingerprint(modules: TrustedModules): Promise<void> {
     `⚠  cc-settings: settings fingerprint mismatch${suspicious ? " — SUSPICIOUS HOOKS DETECTED" : ""}`,
   );
   say(RULE);
-  if (verify.changed.includes("hooks")) {
+  if (verify.status === "unreadable") {
+    say("   settings.json could not be read or parsed.");
+  } else if (verify.changed[0] === "hooks") {
     say("   settings.json hooks have changed since install.");
   }
-  if (verify.changed.includes("plugins")) {
+  if (pluginsChanged) {
     say("   settings.json plugin keys (enabledPlugins, extraKnownMarketplaces, pluginConfigs)");
     say("   have changed since install.");
-    if (verify.pluginHashStripped) {
+    if (verify.coverage === "stripped") {
       say("   The plugin fingerprint is missing from this install's record.");
     }
     for (const line of verify.pluginDiff) say(`     - ${line}`);
@@ -247,7 +248,7 @@ async function checkHooksFingerprint(modules: TrustedModules): Promise<void> {
   }
   say("");
   say("   Inspect with:  bun ~/.claude/src/scripts/audit-hooks.ts");
-  if (verify.changed.includes("plugins")) {
+  if (pluginsChanged) {
     say("   If legitimate: check that each listed entry is one you added, then");
     say("                  re-run setup.sh. Setup accepts the listed entries.");
   } else {
@@ -268,7 +269,11 @@ async function checkSrcManifest(modules: TrustedModules): Promise<void> {
   const result = await modules.fingerprint.verifySrcManifest();
   // "missing" = pre-manifest install — the fingerprint check above already
   // nudges toward setup.sh on fresh installs, so stay silent here.
-  if (result.status !== "mismatch") return;
+  if (
+    result.status === "missing" ||
+    (result.changed.length === 0 && result.unmanifested.length === 0)
+  )
+    return;
 
   say("");
   say(RULE);
@@ -295,9 +300,13 @@ async function checkSrcManifest(modules: TrustedModules): Promise<void> {
 
 async function main(): Promise<void> {
   const bootstrap = await verifyRuntimeIntegrityBootstrap().catch(
-    (): BootstrapResult => ({ status: "mismatch", changed: ["integrity check"], unmanifested: [] }),
+    (): BootstrapResult => ({ status: "unavailable", diagnostic: "integrity check" }),
   );
-  if (bootstrap.status === "mismatch") {
+  if (
+    bootstrap.status === "unavailable" ||
+    bootstrap.changed.length > 0 ||
+    bootstrap.unmanifested.length > 0
+  ) {
     printRuntimeMismatch(bootstrap);
     return;
   }

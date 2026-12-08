@@ -24,6 +24,82 @@ import {
   xmlEscape,
 } from "../src/lib/schedule.ts";
 import { writeSentinel } from "../src/lib/version-delta.ts";
+import { prependTestPath } from "./support/portable-process.ts";
+
+describe("auto-update status", () => {
+  test.skipIf(process.platform !== "darwin")(
+    "reports observed load state independently of enrollment and plist presence",
+    async () => {
+      const home = await mkdtemp(join(tmpdir(), "cc-schedule-status-"));
+      try {
+        const claudeDir = join(home, ".claude");
+        const bin = join(home, "bin");
+        const plist = plistPath(home);
+        const launchctl = join(bin, "launchctl");
+        const callLog = join(home, "launchctl.log");
+        await Promise.all([
+          mkdir(claudeDir),
+          mkdir(bin),
+          mkdir(join(home, "Library", "LaunchAgents"), { recursive: true }),
+        ]);
+        await writeSentinel(claudeDir, { auto_update: true, ownership: { kind: "legacy" } });
+        await writeFile(plist, "fixture plist");
+        await writeFile(
+          launchctl,
+          `#!/bin/sh
+printf '%s\\n' "$1" >> "$CALL_LOG"
+[ "$1" = print ] || exit 2
+case "$OBSERVED_JOB" in
+  loaded) exit 0 ;;
+  unloaded) printf 'Could not find service "${AUTO_UPDATE_LABEL}" in domain for user gui: %s\\n' "$(id -u)" >&2; exit 113 ;;
+  *) exit 1 ;;
+esac
+`,
+        );
+        await chmod(launchctl, 0o755);
+        const script = `
+import { installPaths } from "./src/lib/platform.ts";
+import { gatherStatus } from "./src/lib/status.ts";
+const home = process.env.HOME;
+const snapshot = await gatherStatus(home, installPaths(process.env.CLAUDE_CONFIG_DIR, home), "1.0.0");
+console.log(JSON.stringify(snapshot.autoUpdate));
+`;
+        for (const jobState of ["unloaded", "loaded", "unobserved"]) {
+          const proc = Bun.spawn([process.execPath, "-e", script], {
+            cwd: join(import.meta.dir, ".."),
+            env: {
+              ...process.env,
+              HOME: home,
+              CLAUDE_CONFIG_DIR: claudeDir,
+              PATH: prependTestPath(bin),
+              CC_SKIP_SCHEDULE: "0",
+              CI: "false",
+              CALL_LOG: callLog,
+              OBSERVED_JOB: jobState,
+            },
+            stdout: "pipe",
+            stderr: "pipe",
+          });
+          const [stdout, stderr, exit] = await Promise.all([
+            new Response(proc.stdout).text(),
+            new Response(proc.stderr).text(),
+            proc.exited,
+          ]);
+          expect(exit, stderr).toBe(0);
+          expect(JSON.parse(stdout)).toMatchObject({
+            enrolled: true,
+            plistPresent: true,
+            jobState,
+          });
+        }
+        expect(await readFile(callLog, "utf8")).toBe("print\nprint\nprint\n");
+        expect(await readFile(plist, "utf8")).toBe("fixture plist");
+      } finally {
+        await rm(home, { recursive: true, force: true });
+      }
+    },
+  );
+});
 
 describe("decideAutoUpdate — every flag × sentinel × TTY × jobPresent combination", () => {
   const flags = ["on", "off", null] as const;
@@ -319,6 +395,7 @@ describe("registerAutoUpdate — CC_SKIP_SCHEDULE=1 (no real launchctl ever)", (
 
       const status = await autoUpdateStatus(fakeHome);
       expect(status.plistPresent).toBe(true);
+      expect(status).toMatchObject({ jobState: "unobserved" });
 
       const removed = await unregisterAutoUpdate(fakeHome);
       expect(removed).toEqual({ ok: true, removed: true });
@@ -516,7 +593,11 @@ describe("snapshotAutoUpdateState — canonical plist ownership", () => {
         async ({ home, repo }) => {
           const claudeDir = join(home, ".claude");
           await mkdir(claudeDir);
-          await writeSentinel(claudeDir, { auto_update: true, repo_path: repo });
+          await writeSentinel(claudeDir, {
+            auto_update: true,
+            repo_path: repo,
+            ownership: { kind: "legacy" },
+          });
           await rm(repo, { recursive: true, force: true });
         },
         async (home) => {

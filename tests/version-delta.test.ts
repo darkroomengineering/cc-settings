@@ -18,6 +18,7 @@ import {
   readSentinel,
   sentinelOwnership,
   stripInlineMarkdown,
+  writeSentinel,
 } from "../src/lib/version-delta.ts";
 
 async function sandbox(): Promise<string> {
@@ -79,21 +80,43 @@ describe("sentinel ownership", () => {
   });
 
   test("managed-absent beside managed_files: lenient reader claims nothing, strict reader rejects", async () => {
+    const payload = {
+      version: "15.0.0",
+      managed_files: { "CLAUDE.md": HASH },
+      managed_files_manifest_version: 2,
+      managed_files_state: "managed-absent" as const,
+    };
+    // @ts-expect-error Raw ownership fields cannot be supplied to the writer.
+    const rejected: Parameters<typeof writeSentinel>[1] = payload;
+    void rejected;
     const dir = await sandbox();
     try {
-      await writeFile(
-        join(dir, ".cc-settings-version"),
-        JSON.stringify({
-          version: "15.0.0",
-          managed_files: { "CLAUDE.md": HASH },
-          managed_files_manifest_version: 2,
-          managed_files_state: "managed-absent",
-        }),
-      );
+      await writeFile(join(dir, ".cc-settings-version"), JSON.stringify(payload));
       expect((await readSentinel(dir)).ownership).toEqual({ kind: "managed-absent" });
       await expect(readDestructiveSentinel(dir)).rejects.toThrow(
         "managed-absent sentinel cannot claim managed file ownership",
       );
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("writer serializes versionless and managed-absent ownership", async () => {
+    const dir = await sandbox();
+    try {
+      const files = { "CLAUDE.md": HASH };
+      const absentWithFiles = { kind: "managed-absent" as const, files };
+      // @ts-expect-error Managed absence cannot retain an ownership map.
+      const rejected: Ownership = absentWithFiles;
+      void rejected;
+      await writeSentinel(dir, { ownership: { kind: "owned", files, manifestVersion: undefined } });
+      expect(await Bun.file(join(dir, ".cc-settings-version")).json()).toEqual({
+        managed_files: files,
+      });
+      await writeSentinel(dir, { ownership: { kind: "managed-absent" } });
+      expect(await Bun.file(join(dir, ".cc-settings-version")).json()).toEqual({
+        managed_files_state: "managed-absent",
+      });
     } finally {
       await rm(dir, { recursive: true, force: true });
     }

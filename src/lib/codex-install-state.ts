@@ -119,25 +119,49 @@ export interface CodexStatus {
   sourcePresent: boolean;
 }
 
-export interface CodexSentinel {
+interface CodexOwnershipCore {
   version: string;
   installed_at: string;
-  profile: CodexProfile;
   repo_path: string;
   managed_agents: string[];
   managed_agent_hashes?: Record<string, string>;
   managed_rule_hash?: string;
   managed_source_hashes?: Record<string, string>;
   managed_instructions_hash?: string;
+  runtime_manifest_version: number;
+}
+
+export interface CodexSentinel extends CodexOwnershipCore {
+  profile: CodexProfile;
   /** MCP servers this install added to config.toml; absent when it added none. */
   managed_mcp_servers?: string[];
   /** sha256 of the exact block written for each managed MCP server. */
   managed_mcp_server_hashes?: Record<string, string>;
-  runtime_manifest_version: number;
 }
 
 export const BROWSEE_MCP_SERVER = "browsee";
 const MANAGED_MCP_SERVER_NAMES = new Set([BROWSEE_MCP_SERVER]);
+
+export type CodexOwnership = CodexOwnershipCore & {
+  managed_mcp_servers?: never;
+} & (
+    | { profile: "light"; managed_mcp_server_hashes?: never }
+    | { profile: "full"; managed_mcp_server_hashes?: Record<typeof BROWSEE_MCP_SERVER, string> }
+  );
+
+export async function writeCodexSentinel(path: string, ownership: CodexOwnership): Promise<void> {
+  const { version, installed_at, profile, managed_mcp_server_hashes: hashes, ...core } = ownership;
+  const sentinel: CodexSentinel = {
+    version,
+    installed_at,
+    profile,
+    ...core,
+    ...(hashes
+      ? { managed_mcp_servers: Object.keys(hashes), managed_mcp_server_hashes: hashes }
+      : {}),
+  };
+  await writeFile(path, `${JSON.stringify(sentinel, null, 2)}\n`);
+}
 
 export interface BackupManifest {
   createdAt: string;
@@ -869,12 +893,9 @@ export async function assertCodexSentinelUnchanged(
   }
 }
 
-interface CodexExplicitFileState {
-  present: boolean;
-  hash: string | null;
-  bytes?: Uint8Array;
-  mode?: number;
-}
+type CodexExplicitFileState =
+  | { present: false; hash: null; bytes?: never; mode?: never }
+  | { present: true; hash: string; bytes: Uint8Array; mode: number };
 
 interface CodexExplicitStateSnapshot {
   globalInstructions: CodexExplicitFileState;
@@ -966,7 +987,7 @@ export async function restoreCodexExplicitStateDrift(
   ] as const) {
     if (!state) continue;
     await rm(path, { recursive: true, force: true });
-    if (!state.present || state.bytes === undefined || state.mode === undefined) continue;
+    if (!state.present) continue;
     await mkdir(dirname(path), { recursive: true });
     await writeFile(path, state.bytes);
     await chmod(path, state.mode);

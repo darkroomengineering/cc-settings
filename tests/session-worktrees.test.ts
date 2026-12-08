@@ -132,6 +132,11 @@ async function programa(location = join(bin, "programa")): Promise<void> {
 import { appendFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 const args = process.argv.slice(2);
 appendFileSync(process.env.CALLS, JSON.stringify(args) + '\\n');
+if (process.env.RECORD_DURING_CLEANUP) {
+  const { captureIO } = await import(${JSON.stringify(resolve(import.meta.dir, "../src/lib/hook-runtime.ts"))});
+  const { main } = await import(${JSON.stringify(resolve(import.meta.dir, "../src/hooks/session-worktrees.ts"))});
+  await main(captureIO(process.env.RECORD_DURING_CLEANUP));
+}
 if (process.env.SAFETY_RECEIPT) {
   writeFileSync(process.env.SAFETY_RECEIPT, JSON.stringify({
     cwd: process.cwd(),
@@ -303,7 +308,7 @@ describe("session worktree ownership", () => {
 });
 
 describe("cleanup fails open", () => {
-  test("the hook leaves its target and deletes session state before Programa starts", async () => {
+  test("the hook leaves its target and retains the claimed ledger until Programa finishes", async () => {
     await programa();
     await drive([created(linked)]);
     const receipt = join(home, "safety-receipt.json");
@@ -313,19 +318,43 @@ describe("cleanup fails open", () => {
       linked,
     );
     expect(steps).toEqual([{ output: [], errors: [], cwd: tmp }]);
-    expect(JSON.parse(await readFile(receipt, "utf8"))).toEqual({ cwd: tmp, stateFiles: [] });
+    const during = JSON.parse(await readFile(receipt, "utf8"));
+    expect(during.cwd).toBe(tmp);
+    expect(during.stateFiles).toHaveLength(1);
+    expect(await stateFiles()).toEqual([]);
     expect(await calls()).toEqual([
       ["storage", "clean", "--path", linked, "--now", "--include-external", "--json"],
     ]);
   });
 
-  test("missing Programa is silent and still deletes the session record", async () => {
+  test("missing Programa is silent and a later SessionEnd retries the claimed scope", async () => {
     const steps = await drive([created(linked), event("SessionEnd")]);
     expect(steps).toEqual([
       { output: [], errors: [] },
       { output: [], errors: [] },
     ]);
     expect(await calls()).toEqual([]);
+    expect(await stateFiles()).toHaveLength(1);
+    await programa();
+    await drive([event("SessionEnd")]);
+    expect(await calls()).toEqual([
+      ["storage", "clean", "--path", linked, "--now", "--include-external", "--json"],
+    ]);
+    expect(await stateFiles()).toEqual([]);
+  });
+
+  test("a completion during cleanup remains recorded for the next SessionEnd", async () => {
+    const second = await worktree("second");
+    await programa();
+    await drive([created(linked), event("SessionEnd")], {
+      RECORD_DURING_CLEANUP: JSON.stringify(created(second)),
+    });
+    expect(await stateFiles()).toHaveLength(1);
+    await drive([event("SessionEnd")]);
+    expect(await calls()).toEqual([
+      ["storage", "clean", "--path", linked, "--now", "--include-external", "--json"],
+      ["storage", "clean", "--path", second, "--now", "--include-external", "--json"],
+    ]);
     expect(await stateFiles()).toEqual([]);
   });
 
@@ -339,7 +368,7 @@ describe("cleanup fails open", () => {
     ]);
     expect(steps.flatMap((step) => step.output)).toEqual([]);
     expect(steps[1]?.errors.join("\n")).toContain("exit 2");
-    expect(await stateFiles()).toEqual([]);
+    expect(await stateFiles()).toHaveLength(1);
   });
 
   test("invalid Programa JSON is swallowed with a diagnostic and no removal claim", async () => {
@@ -349,7 +378,7 @@ describe("cleanup fails open", () => {
     expect(await calls()).toHaveLength(1);
     expect(steps[0]?.output).toEqual([]);
     expect(steps[0]?.errors).toHaveLength(1);
-    expect(await stateFiles()).toEqual([]);
+    expect(await stateFiles()).toHaveLength(1);
   });
 
   test("disabled cleanup makes no invocation and discards records from earlier enabled events", async () => {

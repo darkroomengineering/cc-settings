@@ -33,7 +33,6 @@ import { LEDGER_DIR, readDigest, toProjectRelative } from "../lib/session-ledger
 import { linearMapAwareness, teamKnowledgeAwareness } from "../lib/team-knowledge.ts";
 import { consumeUpdateResume } from "../lib/update-resume.ts";
 import {
-  computeDrift,
   readDefaultBranchVersion,
   readSentinelInfo,
   refreshSessionInstallMap,
@@ -519,15 +518,12 @@ if (existsSync(claudeMd)) {
   }
 }
 
-// cc-settings install-staleness check, cached for the statusline (which can't
-// compute it on the hot path from an arbitrary cwd). Compares the installed
-// sentinel version against the repo's packaged VERSION and writes a flag the
-// statusline reads. Fail-soft: any problem ⇒ not stale, so this never disrupts
-// session start.
+// Cache the installed sentinel version and the repo's packaged version so the
+// statusline can compare them without inspecting the repo on its hot path.
 try {
   const { version: installed, repoPath } = await readSentinelInfo(CLAUDE_DIR);
   const packaged = await readDefaultBranchVersion(repoPath);
-  await writeState("version-drift.json", computeDrift(installed, packaged));
+  await writeState("version-drift.json", { installed, packaged });
 
   // Restart-pending banner reset: record that THIS process started on the
   // currently installed version. SessionStart fires on fresh launches AND on

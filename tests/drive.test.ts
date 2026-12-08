@@ -739,6 +739,72 @@ test("device reports an unavailable explicit phone without falling back to a sim
   expect(existsSync(driveStatePath(cwd, home))).toBe(false);
 });
 
+test.each(["simulator", "physical"] as const)(
+  "build completion preserves a newer %s selection",
+  (kind) => {
+    iosWaitFixture();
+    const products = join(cwd, ".claude/drive-build/ios/Build/Products/Debug-iphonesimulator");
+    const product = join(products, "Camera.app");
+    const selected = kind === "physical" ? phoneUdid : udid.replace(/.$/, "1");
+    mkdirSync(product, { recursive: true });
+    const build = () =>
+      cli(["build", "ios"], (argv) => {
+        if (argv.includes("build")) {
+          cli(["device", "ios", selected], iosInventory(["Booted", "Shutdown"]));
+        }
+        return argv.includes("-showBuildSettings")
+          ? JSON.stringify([
+              {
+                buildSettings: {
+                  WRAPPER_EXTENSION: "app",
+                  PRODUCT_BUNDLE_IDENTIFIER: "dev.test.Camera",
+                  TARGET_BUILD_DIR: products,
+                  FULL_PRODUCT_NAME: "Camera.app",
+                },
+              },
+            ])
+          : "";
+      });
+    if (kind === "physical") expect(build).toThrow("superseded");
+    else expect(build()).toEqual([product]);
+
+    const state = JSON.parse(readFileSync(driveStatePath(cwd, home), "utf8"));
+    expect(state.ios.device).toMatchObject({ kind, udid: selected });
+    if (kind === "physical") expect(state.ios.artifact).toBeUndefined();
+    else expect(state.ios.artifact.product).toBe(product);
+  },
+);
+
+test("an older build cannot publish over a newer build receipt", () => {
+  iosWaitFixture();
+  const products = join(cwd, ".claude/drive-build/ios");
+  const older = join(products, "Older.app");
+  const newer = join(products, "Newer.app");
+  mkdirSync(older, { recursive: true });
+  mkdirSync(newer, { recursive: true });
+  const settings = (product: string) =>
+    JSON.stringify([
+      {
+        buildSettings: {
+          WRAPPER_EXTENSION: "app",
+          PRODUCT_BUNDLE_IDENTIFIER: "dev.test.Camera",
+          TARGET_BUILD_DIR: products,
+          FULL_PRODUCT_NAME: product,
+        },
+      },
+    ]);
+
+  expect(() =>
+    cli(["build", "ios"], (argv) => {
+      if (argv.includes("build")) cli(["build", "ios"], () => settings("Newer.app"));
+      return settings("Older.app");
+    }),
+  ).toThrow("superseded");
+
+  const state = JSON.parse(readFileSync(driveStatePath(cwd, home), "utf8"));
+  expect(state.ios.artifact.product).toBe(newer);
+});
+
 test("iPhone build and launch use the physical SDK and UDID, and require fresh inputs", () => {
   const source = physicalFixture();
   const products = join(cwd, ".claude/drive-build/ios/Build/Products/Debug-iphoneos");

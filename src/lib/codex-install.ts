@@ -56,6 +56,7 @@ import {
   restoreCodexExplicitStateDrift,
   STRICT_VERSION,
   toPluginState,
+  writeCodexSentinel,
 } from "./codex-install-state.ts";
 import {
   assertInstructionsMergeable,
@@ -199,7 +200,7 @@ function withoutAddedBrowsee(
   blockHash: string,
 ): CodexExplicitStateDrift {
   const config = drift.config;
-  if (!config?.bytes) return drift;
+  if (!config?.present) return drift;
   const text = new TextDecoder().decode(config.bytes);
   const state = browseeConfigState(text, blockHash);
   if (state.kind !== "present" || !state.ownedBlock) return drift;
@@ -342,10 +343,9 @@ export async function installCodex(options: CodexInstallOptions): Promise<string
       }
     }
 
-    const sentinel: CodexSentinel = {
+    const ownershipCore = {
       version: options.version,
       installed_at: new Date().toISOString(),
-      profile: options.profile,
       repo_path: sourceDir,
       managed_agents: nextManagedAgents,
       managed_agent_hashes: managedAgentHashes,
@@ -353,14 +353,19 @@ export async function installCodex(options: CodexInstallOptions): Promise<string
       managed_instructions_hash: managedInstructionsHash,
       runtime_manifest_version: CURRENT_RUNTIME_MANIFEST_VERSION,
       ...(managedRuleHash ? { managed_rule_hash: managedRuleHash } : {}),
-      ...(browsee.kind !== "unmanaged"
-        ? {
-            managed_mcp_servers: [BROWSEE_MCP_SERVER],
-            managed_mcp_server_hashes: { [BROWSEE_MCP_SERVER]: browsee.blockHash },
-          }
-        : {}),
     };
-    await writeFile(paths.sentinelPath, `${JSON.stringify(sentinel, null, 2)}\n`);
+    await writeCodexSentinel(
+      paths.sentinelPath,
+      options.profile === "light"
+        ? { ...ownershipCore, profile: "light" }
+        : {
+            ...ownershipCore,
+            profile: "full",
+            ...(browsee.kind !== "unmanaged"
+              ? { managed_mcp_server_hashes: { [BROWSEE_MCP_SERVER]: browsee.blockHash } }
+              : {}),
+          },
+    );
     return basename(backup);
   } catch (cause) {
     const capturedDrift = await captureCodexExplicitStateDrift(paths, operationExplicitState);

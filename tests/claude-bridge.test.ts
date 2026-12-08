@@ -9,6 +9,8 @@ import { z } from "zod";
 import {
   buildClaudeArgs,
   CLAUDE_BRIDGE_DEFAULT_MODEL,
+  type ClaudeBridgeVerdict,
+  type ClaudeRunResult,
   preflightClaudeBridge,
   resolveClaudeModel,
 } from "../src/lib/claude-bridge.ts";
@@ -21,6 +23,13 @@ const BRIDGE = resolve(import.meta.dir, "../src/lib/claude-bridge.ts");
 const SPAWNING_TEST_TIMEOUT_MS = 30_000;
 
 describe("preflightClaudeBridge", () => {
+  test("available verdicts cannot carry refusal details", () => {
+    const available = { state: "available", detail: "refused" } as const;
+    // @ts-expect-error An available verdict has no refusal detail.
+    const invalid: ClaudeBridgeVerdict = available;
+    void invalid;
+  });
+
   test("refuses inside a Claude Code session before checking anything else", () => {
     const verdict = preflightClaudeBridge({ CLAUDECODE: "1" }, () => true);
     expect(verdict.state).toBe("inside-claude");
@@ -70,6 +79,43 @@ describe("resolveClaudeModel", () => {
 });
 
 describe("buildClaudeArgs and runClaudePrint", () => {
+  test("refused runs cannot carry timeout output", () => {
+    const refused = {
+      kind: "refused",
+      ok: false,
+      state: "inside-claude",
+      detail: "refused",
+      output: "partial",
+    } as const;
+    // @ts-expect-error Refusals have no output.
+    const invalid: ClaudeRunResult = refused;
+    void invalid;
+  });
+
+  test("returns a refusal without a partial report when preflight blocks spawning", async () => {
+    const script = `
+      import { runClaudePrint } from ${JSON.stringify(BRIDGE)};
+      console.log(JSON.stringify(await runClaudePrint({ prompt: "test", model: "sonnet" })));
+    `;
+    const child = Bun.spawn([process.execPath, "--eval", script], {
+      env: { ...process.env, CLAUDECODE: "1" },
+      stdout: "pipe",
+      stderr: "pipe",
+      timeout: 5000,
+    });
+    const [stdout, stderr, exit] = await Promise.all([
+      new Response(child.stdout).text(),
+      new Response(child.stderr).text(),
+      child.exited,
+    ]);
+    expect(exit, stderr).toBe(0);
+    expect(JSON.parse(stdout)).toEqual({
+      kind: "refused",
+      state: "inside-claude",
+      detail: expect.stringContaining("refusing to run inside a Claude Code session"),
+    });
+  });
+
   test("is headless, read-only, and non-interactive", () => {
     const args = buildClaudeArgs("claude-opus-5-5");
     expect(args[0]).toBe("claude");
@@ -122,8 +168,7 @@ console.log(JSON.stringify(await runClaudePrint({ prompt: ${JSON.stringify(promp
         proc.exited,
       ]);
 
-      const result = JSON.parse(stdout) as { ok: boolean; output?: string };
-      expect(result, stderr).toEqual({ ok: true, output: "ok" });
+      expect(JSON.parse(stdout), stderr).toEqual({ kind: "succeeded", output: "ok" });
       expect(await readFile(stdinFile, "utf8")).toBe(prompt);
       const argv = (await readFile(argvFile, "utf8")).split("\n");
       expect(argv).toContain("sonnet");
@@ -158,7 +203,7 @@ describe("runClaudePrint timeout", () => {
           const run = await runClaudePrint({ prompt: "test", model: "sonnet", timeoutMs: 2000 });
           const overshootMs = Date.now() - startedAt - 2000;
           console.log(JSON.stringify({
-            ok: run.ok, detail: run.ok ? "" : run.detail, output: run.output ?? null,
+            ...run,
             holderStarted: await Bun.file(${JSON.stringify(started)}).exists(), overshootMs,
           }));
         `;
@@ -182,14 +227,14 @@ describe("runClaudePrint timeout", () => {
         expect(exit, stderr).toBe(0);
         const { overshootMs, detail, ...run } = z
           .object({
-            ok: z.boolean(),
+            kind: z.literal("timed-out"),
             detail: z.string(),
-            output: z.string().nullable(),
+            partial: z.string(),
             holderStarted: z.boolean(),
             overshootMs: z.number(),
           })
           .parse(JSON.parse(stdout));
-        expect(run).toEqual({ ok: false, output: "partial", holderStarted: true });
+        expect(run).toEqual({ kind: "timed-out", partial: "partial", holderStarted: true });
         expect(detail).toContain("timed out");
         expect(overshootMs).toBeLessThan(2500);
       } finally {

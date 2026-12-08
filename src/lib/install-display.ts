@@ -384,12 +384,13 @@ export function printStatus(data: StatusData): void {
   );
 
   if (data.autoUpdate) {
-    const { enrolled, plistPresent, lastRun } = data.autoUpdate;
+    const { enrolled, plistPresent, jobState, lastRun } = data.autoUpdate;
     console.log("");
     console.log("Auto-update (macOS):");
     const enrolledLabel = enrolled === true ? "yes" : enrolled === false ? "no" : "not yet decided";
     console.log(`  enrolled: ${enrolledLabel}`);
     console.log(`  plist present: ${plistPresent ? "yes" : "no"}`);
+    console.log(`  launchd job: ${jobState}`);
     console.log(`  last run: ${lastRun ? `${lastRun.at} (${lastRun.status})` : "never run"}`);
   }
 

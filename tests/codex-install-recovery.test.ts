@@ -15,6 +15,18 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import type {
+  ClaudeLifecycleOwnershipSnapshot,
+  ClaudeSharedExplicitSnapshot,
+} from "../src/lib/claude-install-ownership.ts";
+import { type BackupCapture, readBackupManifest } from "../src/lib/codex-backup.ts";
+import {
+  captureCodexExplicitState,
+  captureCodexExplicitStateDrift,
+  codexInstallPaths,
+  contentHash,
+  restoreCodexExplicitStateDrift,
+} from "../src/lib/codex-install-state.ts";
 import {
   copySourceFixture,
   createStatefulCodex,
@@ -32,6 +44,74 @@ import { prependTestPath } from "./support/portable-process.ts";
 setDefaultTimeout(INSTALL_TIMEOUT_MS);
 
 describe("Codex installer lifecycle", () => {
+  test("managed-absent Codex backups cannot claim an exact restore payload", async () => {
+    const home = await mkdtemp(join(tmpdir(), "cc-codex-managed-absent-payload-"));
+    try {
+      const paths = codexInstallPaths(home);
+      const backup = join(paths.backupsDir, "fixture");
+      const files = join(backup, "files");
+      const config = 'model = "example"\n';
+      const createdAt = "2026-01-01T00:00:00.000Z";
+      const payload = {
+        present: ["config.toml"],
+        previousManagedAgents: [],
+        nextManagedAgents: [],
+        pluginState: null,
+        restoredProfile: null,
+        runtimeManifestVersion: null,
+        payloadHashes: { "config.toml": contentHash(config) },
+      };
+      // @ts-expect-error A managed-absent writer cannot carry an exact payload.
+      const capture: BackupCapture = { kind: "managed-absent", createdAt, payload };
+      const manifestPath = join(backup, "manifest.json");
+      await mkdir(files, { recursive: true });
+      await writeFile(join(files, "config.toml"), config);
+      await writeFile(
+        manifestPath,
+        JSON.stringify({ createdAt, restoreScope: capture.kind, ...payload }),
+      );
+      await expect(readBackupManifest(backup, paths)).rejects.toThrow(
+        "Invalid managed-absent Codex backup scope",
+      );
+    } finally {
+      await rm(home, { recursive: true, force: true });
+    }
+  });
+
+  test("explicit compensation requires complete file state and restores bytes, mode, and absence", async () => {
+    const incomplete = { present: true as const, hash: null };
+    // @ts-expect-error A present Codex file requires bytes, mode and hash.
+    const codex: Awaited<ReturnType<typeof captureCodexExplicitState>>["config"] = incomplete;
+    // @ts-expect-error A present Claude shared file requires bytes, mode and hash.
+    const shared: ClaudeSharedExplicitSnapshot["settings"] = incomplete;
+    // @ts-expect-error A present Claude ownership file requires a hash.
+    const lifecycle: ClaudeLifecycleOwnershipSnapshot["sentinel"] = incomplete;
+    void [codex, shared, lifecycle];
+
+    const home = await mkdtemp(join(tmpdir(), "cc-codex-explicit-drift-"));
+    try {
+      const paths = codexInstallPaths(home);
+      await mkdir(dirname(paths.configPath), { recursive: true });
+      await writeFile(paths.configPath, "baseline\n");
+      const baseline = await captureCodexExplicitState(paths);
+      await rm(paths.configPath);
+      await writeFile(paths.globalInstructionsPath, "concurrent\n");
+      await chmod(paths.globalInstructionsPath, 0o640);
+      const expectedMode = (await stat(paths.globalInstructionsPath)).mode & 0o777;
+      const drift = await captureCodexExplicitStateDrift(paths, baseline);
+      await writeFile(paths.configPath, "rolled back\n");
+      await rm(paths.globalInstructionsPath);
+      await restoreCodexExplicitStateDrift(paths, drift);
+      expect(existsSync(paths.configPath)).toBe(false);
+      expect(await readFile(paths.globalInstructionsPath, "utf8")).toBe("concurrent\n");
+      expect((await stat(paths.globalInstructionsPath)).mode & 0o777).toBe(expectedMode);
+      await mkdir(paths.configPath);
+      await expect(captureCodexExplicitState(paths)).rejects.toThrow("is not a regular file");
+    } finally {
+      await rm(home, { recursive: true, force: true });
+    }
+  });
+
   test("missing Codex sentinel makes uninstall a no-op and install collisions fail closed", async () => {
     const uninstallHome = await mkdtemp(join(tmpdir(), "cc-codex-no-sentinel-uninstall-"));
     const installHome = await mkdtemp(join(tmpdir(), "cc-codex-no-sentinel-install-"));

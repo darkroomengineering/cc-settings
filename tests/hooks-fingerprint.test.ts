@@ -14,6 +14,7 @@ import {
   readFingerprint,
   readSrcManifest,
   SRC_MANIFEST_FILENAME,
+  snapshotPluginEntries,
   verifyAgainstSettings,
   verifySrcManifest,
   writeFingerprint,
@@ -183,6 +184,19 @@ describe("writeFingerprint + readFingerprint", () => {
 });
 
 describe("verifyAgainstSettings — end-to-end", () => {
+  test("unreadable settings have an expected fingerprint without change diagnostics", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "cc-fp-"));
+    try {
+      const settingsPath = join(dir, "settings.json");
+      const expected = await writeFingerprint(SETTINGS_A, dir);
+      await writeFile(settingsPath, "{ corrupted");
+      const result = await verifyAgainstSettings(settingsPath, dir);
+      expect(result).toEqual({ status: "unreadable", expected });
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
   test("match status when settings unchanged since fingerprint", async () => {
     const dir = await mkdtemp(join(tmpdir(), "cc-fp-"));
     try {
@@ -206,9 +220,11 @@ describe("verifyAgainstSettings — end-to-end", () => {
       // …then someone (malware) injects a hook.
       await writeFile(settingsPath, JSON.stringify(SETTINGS_B));
       const result = await verifyAgainstSettings(settingsPath, dir);
-      expect(result.status).toBe("mismatch");
-      expect(result.expected).toBe(hashHooks(SETTINGS_A));
-      expect(result.actual).toBe(hashHooks(SETTINGS_B));
+      expect(result).toMatchObject({
+        status: "mismatch",
+        expected: hashHooks(SETTINGS_A),
+        actual: hashHooks(SETTINGS_B),
+      });
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
@@ -237,18 +253,22 @@ describe("verifyAgainstSettings — end-to-end", () => {
     }
   });
 
-  test("malformed settings.json surfaces as mismatch (not silent pass)", async () => {
-    const dir = await mkdtemp(join(tmpdir(), "cc-fp-"));
+  test("malformed settings.json warns that verification could not read settings", async () => {
+    const home = await mkdtemp(join(tmpdir(), "cc-fp-home-"));
     try {
+      const dir = join(home, ".claude");
+      await mkdir(dir, { recursive: true });
+      await writeSrcManifest(join(dir, "src"), dir, []);
       const settingsPath = join(dir, "settings.json");
-      await writeFile(settingsPath, JSON.stringify(SETTINGS_A));
       await writeFingerprint(SETTINGS_A, dir);
       await writeFile(settingsPath, "{ corrupted");
-      const result = await verifyAgainstSettings(settingsPath, dir);
-      expect(result.status).toBe("mismatch");
-      expect(result.actual).toBeNull();
+      const result = await runVerifyHook(home);
+      expect(result.exitCode).toBe(0);
+      expect(result.stdout).toContain("settings fingerprint mismatch");
+      expect(result.stdout).toContain("settings.json could not be read or parsed");
+      expect(result.stdout).not.toContain("have changed since install");
     } finally {
-      await rm(dir, { recursive: true, force: true });
+      await rm(home, { recursive: true, force: true });
     }
   });
 });
@@ -291,7 +311,7 @@ describe("regression: raw hooks block hashes identically on install and verify (
       // Install path: writeFingerprint is always given the raw settings
       // object now (fingerprintSettingsHooks no longer branches on
       // Settings.safeParse success).
-      const record = await writeFingerprint(settingsWithUnknownHookField, dir);
+      await writeFingerprint(settingsWithUnknownHookField, dir);
 
       // Verify path: settings.json on disk has the same raw (unstripped)
       // shape, since the installer never persists the validated/stripped copy.
@@ -299,8 +319,7 @@ describe("regression: raw hooks block hashes identically on install and verify (
       await writeFile(settingsPath, JSON.stringify(settingsWithUnknownHookField));
       const result = await verifyAgainstSettings(settingsPath, dir);
 
-      expect(result.status).toBe("match");
-      expect(result.actual).toBe(record.hash);
+      expect(result).toEqual({ status: "match", coverage: "covered" });
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
@@ -389,6 +408,22 @@ async function seedSrc(claudeDir: string, files: Record<string, string>): Promis
 }
 
 describe("src manifest — write + verify", () => {
+  test("checked manifest reports file differences without a redundant verdict", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "cc-srcm-"));
+    try {
+      await seedSrc(dir, { "hooks/example.ts": "// original\n" });
+      await writeSrcManifest(join(dir, "src"), dir);
+      await seedSrc(dir, { "node_modules/extra/index.js": "// unmanifested\n" });
+      expect(await verifySrcManifest(dir)).toEqual({
+        status: "checked",
+        changed: [],
+        unmanifested: ["node_modules/extra/index.js"],
+      });
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
   test("roundtrip: an untouched tree verifies ok", async () => {
     const dir = await mkdtemp(join(tmpdir(), "cc-srcm-"));
     try {
@@ -409,9 +444,7 @@ describe("src manifest — write + verify", () => {
       expect(read?.files).toEqual(record.files);
 
       const result = await verifySrcManifest(dir);
-      expect(result.status).toBe("ok");
-      expect(result.changed).toEqual([]);
-      expect(result.unmanifested).toEqual([]);
+      expect(result).toEqual({ status: "checked", changed: [], unmanifested: [] });
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
@@ -424,9 +457,11 @@ describe("src manifest — write + verify", () => {
       await writeSrcManifest(join(dir, "src"), dir);
       await writeFile(join(dir, "src", "hooks", "safety-net.ts"), "// original\n// payload\n");
       const result = await verifySrcManifest(dir);
-      expect(result.status).toBe("mismatch");
-      expect(result.changed).toEqual(["hooks/safety-net.ts"]);
-      expect(result.unmanifested).toEqual([]);
+      expect(result).toEqual({
+        status: "checked",
+        changed: ["hooks/safety-net.ts"],
+        unmanifested: [],
+      });
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
@@ -439,9 +474,7 @@ describe("src manifest — write + verify", () => {
       await writeSrcManifest(join(dir, "src"), dir);
       await seedSrc(dir, { "hooks/evil.ts": "// dropped payload\n" });
       const result = await verifySrcManifest(dir);
-      expect(result.status).toBe("mismatch");
-      expect(result.changed).toEqual([]);
-      expect(result.unmanifested).toEqual(["hooks/evil.ts"]);
+      expect(result).toEqual({ status: "checked", changed: [], unmanifested: ["hooks/evil.ts"] });
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
@@ -457,8 +490,7 @@ describe("src manifest — write + verify", () => {
       await writeSrcManifest(join(dir, "src"), dir);
       await rm(join(dir, "src", "hooks", "freeze-guard.ts"));
       const result = await verifySrcManifest(dir);
-      expect(result.status).toBe("mismatch");
-      expect(result.changed).toEqual(["hooks/freeze-guard.ts"]);
+      expect(result).toMatchObject({ status: "checked", changed: ["hooks/freeze-guard.ts"] });
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
@@ -469,9 +501,7 @@ describe("src manifest — write + verify", () => {
     try {
       await seedSrc(dir, { "hooks/safety-net.ts": "// shipped\n" });
       const result = await verifySrcManifest(dir);
-      expect(result.status).toBe("missing");
-      expect(result.changed).toEqual([]);
-      expect(result.unmanifested).toEqual([]);
+      expect(result).toEqual({ status: "missing" });
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
@@ -593,7 +623,11 @@ describe("src manifest — write + verify", () => {
         "hooks/safety-net.ts",
         "node_modules/zod/index.js",
       ]);
-      expect((await verifySrcManifest(dir)).status).toBe("ok");
+      expect(await verifySrcManifest(dir)).toEqual({
+        status: "checked",
+        changed: [],
+        unmanifested: [],
+      });
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
@@ -842,9 +876,7 @@ describe("plugin-key fingerprint", () => {
 
   test("unchanged hooks and plugin keys match", async () => {
     const r = await verifyAfter((s) => s);
-    expect(r.status).toBe("match");
-    expect(r.changed).toEqual([]);
-    expect(r.pluginsCovered).toBe(true);
+    expect(r).toEqual({ status: "match", coverage: "covered" });
   });
 
   test("an added enabledPlugins entry is a mismatch naming plugins only", async () => {
@@ -852,8 +884,7 @@ describe("plugin-key fingerprint", () => {
       ...s,
       enabledPlugins: { ...s.enabledPlugins, "evil@evil-market": true },
     }));
-    expect(r.status).toBe("mismatch");
-    expect(r.changed).toEqual(["plugins"]);
+    expect(r).toMatchObject({ status: "mismatch", changed: ["plugins"] });
   });
 
   test("a changed marketplace sha is a mismatch", async () => {
@@ -861,8 +892,7 @@ describe("plugin-key fingerprint", () => {
       s.extraKnownMarketplaces["cc-settings"].source.sha = "b".repeat(40);
       return s;
     });
-    expect(r.status).toBe("mismatch");
-    expect(r.changed).toEqual(["plugins"]);
+    expect(r).toMatchObject({ status: "mismatch", changed: ["plugins"] });
   });
 
   test("changed pluginConfigs is a mismatch", async () => {
@@ -870,13 +900,12 @@ describe("plugin-key fingerprint", () => {
       ...s,
       pluginConfigs: { "fast-jev-compaction@fast-jev-compaction": { compactAtPercent: 1 } },
     }));
-    expect(r.status).toBe("mismatch");
-    expect(r.changed).toEqual(["plugins"]);
+    expect(r).toMatchObject({ status: "mismatch", changed: ["plugins"] });
   });
 
   test("a hooks change alone names hooks only", async () => {
     const r = await verifyAfter((s) => ({ ...s, hooks: SETTINGS_B.hooks }));
-    expect(r.changed).toEqual(["hooks"]);
+    expect(r).toMatchObject({ status: "mismatch", changed: ["hooks"] });
   });
 
   test("unrelated keys do not affect the plugin hash", () => {
@@ -898,11 +927,14 @@ describe("plugin-key fingerprint", () => {
         }),
       );
       const r = await verifyAgainstSettings(settingsPath, dir);
-      expect(r.status).toBe("match");
-      expect(r.pluginsCovered).toBe(false);
+      expect(r).toEqual({ status: "match", coverage: "legacy" });
       // Hooks are still checked against the old record.
       await writeFile(settingsPath, JSON.stringify({ ...BASE, hooks: SETTINGS_B.hooks }));
-      expect((await verifyAgainstSettings(settingsPath, dir)).changed).toEqual(["hooks"]);
+      expect(await verifyAgainstSettings(settingsPath, dir)).toMatchObject({
+        status: "mismatch",
+        coverage: "legacy",
+        changed: ["hooks"],
+      });
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
@@ -949,12 +981,38 @@ describe("plugin-key fingerprint", () => {
       );
       await writeFile(join(dir, ".cc-settings-version"), JSON.stringify({ version: "15.45.3" }));
       const r = await verifyAgainstSettings(settingsPath, dir);
-      expect(r.status).toBe("mismatch");
-      expect(r.changed).toEqual(["plugins"]);
-      expect(r.pluginHashStripped).toBe(true);
+      expect(r).toMatchObject({ status: "mismatch", changed: ["plugins"], coverage: "stripped" });
       // An install older than the plugin fingerprint is still the soft upgrade case.
       await writeFile(join(dir, ".cc-settings-version"), JSON.stringify({ version: "15.45.1" }));
       expect((await verifyAgainstSettings(settingsPath, dir)).status).toBe("match");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("an orphan plugin snapshot provides diagnostics without marking plugins covered", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "cc-fp-"));
+    try {
+      const settingsPath = join(dir, "settings.json");
+      await writeFile(
+        settingsPath,
+        JSON.stringify({
+          ...BASE,
+          enabledPlugins: { ...BASE.enabledPlugins, "extra@market": true },
+        }),
+      );
+      await writeFile(
+        join(dir, FINGERPRINT_FILENAME),
+        JSON.stringify({ hash: hashHooks(BASE), pluginEntries: snapshotPluginEntries(BASE) }),
+      );
+      await writeFile(join(dir, ".cc-settings-version"), JSON.stringify({ version: "15.45.3" }));
+
+      expect(await verifyAgainstSettings(settingsPath, dir)).toMatchObject({
+        status: "mismatch",
+        coverage: "stripped",
+        changed: ["plugins"],
+        pluginDiff: ["enabledPlugins: extra@market (added)"],
+      });
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
@@ -985,11 +1043,13 @@ describe("plugin-key fingerprint", () => {
       };
       await writeFile(settingsPath, JSON.stringify(tampered));
       const r = await verifyAgainstSettings(settingsPath, dir);
-      expect(r.pluginDiff).toEqual([
-        "enabledPlugins: evil@evil-market (added)",
-        "extraKnownMarketplaces: cc-settings (changed)",
-        "pluginConfigs: fast-jev-compaction@fast-jev-compaction (removed)",
-      ]);
+      expect(r).toMatchObject({
+        pluginDiff: [
+          "enabledPlugins: evil@evil-market (added)",
+          "extraKnownMarketplaces: cc-settings (changed)",
+          "pluginConfigs: fast-jev-compaction@fast-jev-compaction (removed)",
+        ],
+      });
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
@@ -1010,6 +1070,7 @@ describe("plugin-key fingerprint", () => {
       many[`${String.fromCharCode(27)}[2Jhidden@m`] = true;
       await writeFile(settingsPath, JSON.stringify({ ...BASE, enabledPlugins: many }));
       const r = await verifyAgainstSettings(settingsPath, dir);
+      if (r.status !== "mismatch" || !("pluginDiff" in r)) throw new Error("Missing plugin diff");
       expect(r.pluginDiff.length).toBe(11);
       expect(r.pluginDiff.join("\n")).not.toContain(String.fromCharCode(27));
     } finally {
@@ -1063,8 +1124,10 @@ describe("plugin-key fingerprint", () => {
         JSON.stringify({ ...trusted, enabledPlugins: { ...accepted, "evil@evil": true } }),
       );
       const r = await verifyAgainstSettings(settingsPath, dir);
-      expect(r.status).toBe("mismatch");
-      expect(r.pluginDiff).toEqual(["enabledPlugins: evil@evil (added)"]);
+      expect(r).toMatchObject({
+        status: "mismatch",
+        pluginDiff: ["enabledPlugins: evil@evil (added)"],
+      });
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
@@ -1090,7 +1153,7 @@ describe("plugin-key fingerprint", () => {
         JSON.stringify({ team_settings: BASE }),
       );
       const r = await verifyAgainstSettings(settingsPath, dir);
-      expect(r.pluginDiff).toEqual(["enabledPlugins: mine@synced (added)"]);
+      expect(r).toMatchObject({ pluginDiff: ["enabledPlugins: mine@synced (added)"] });
     } finally {
       await rm(dir, { recursive: true, force: true });
     }

@@ -10,7 +10,6 @@
 
 import { existsSync } from "node:fs";
 import { basename } from "node:path";
-import { z } from "zod";
 import { readCodexVerdict } from "../lib/codex.ts";
 import { RAW_SEQUENCES } from "../lib/colors.ts";
 
@@ -52,16 +51,13 @@ import {
   SessionModelMapSchema,
 } from "../lib/session-model.ts";
 import {
+  computeDrift,
   readInstalledVersion,
   refreshSessionInstallMap,
   SESSION_INSTALL_STATE,
   SessionInstallMapSchema,
+  VersionDriftSchema,
 } from "../lib/version-delta.ts";
-
-const VersionDriftSchema = z.object({
-  stale: z.boolean().optional(),
-  installed: z.string().nullable().optional(),
-});
 
 // session_id → version map (SessionInstallMapSchema, imported): the PRIMARY
 // writer is session-start.ts, which refreshes the entry on every launch and
@@ -400,11 +396,17 @@ async function main(): Promise<void> {
   // The cache is only rewritten at SessionStart, so an install mid-session would
   // leave it flagging the old version; drop it once the sentinel has moved on.
   const installedNow = await readInstalledVersion(claudePath());
-  const drift = await readValidatedState("version-drift.json", VersionDriftSchema, {
-    stale: false,
-  });
-  if (drift.stale && drift.installed && (!installedNow || installedNow === drift.installed)) {
-    parts.push(`${palette.yellow}⬆ cc v${drift.installed}${palette.dim} stale${palette.reset}`);
+  const { installed, packaged } = await readValidatedState(
+    "version-drift.json",
+    VersionDriftSchema,
+    {},
+  );
+  if (
+    installed &&
+    (!installedNow || installedNow === installed) &&
+    computeDrift(installed, packaged ?? null)
+  ) {
+    parts.push(`${palette.yellow}⬆ cc v${installed}${palette.dim} stale${palette.reset}`);
   }
 
   // Restart-pending: the installer wrote a newer version sentinel AFTER this

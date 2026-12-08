@@ -20,9 +20,6 @@ export interface GateResult {
   gate: ProbeName;
   status: "pass" | "fail" | "skip";
   detail?: string;
-  // Advisory probes (e.g. react-doctor) report a signal for the reviewer but are
-  // never blocking — a low score is information, not a failing gate.
-  advisory?: boolean;
 }
 
 // Each gate maps to the package.json script it runs.
@@ -31,6 +28,10 @@ const GATE_SCRIPTS: Record<GateName, string> = {
   test: "test",
   lint: "lint",
 };
+
+function isAdvisory(gate: ProbeName): boolean {
+  return !Object.hasOwn(GATE_SCRIPTS, gate);
+}
 
 /** Which gates are runnable, given the project's package.json scripts. Order is
  *  cheapest-failure-first (typecheck → test → lint). */
@@ -61,14 +62,15 @@ export function detectDeslop(deps: Record<string, string>): boolean {
  *  project without a lint script isn't "not review-ready"), and advisory probes
  *  never block regardless of their status. */
 export function allGreen(results: GateResult[]): boolean {
-  return results.every((r) => r.advisory || r.status !== "fail");
+  return results.every((r) => isAdvisory(r.gate) || r.status !== "fail");
 }
 
 export function formatReport(results: GateResult[]): string {
   const icon: Record<GateResult["status"], string> = { pass: "✓", fail: "✗", skip: "−" };
   const lines = results.map((r) => {
-    const mark = r.advisory ? "ℹ" : icon[r.status];
-    const suffix = r.advisory ? " (advisory)" : "";
+    const advisory = isAdvisory(r.gate);
+    const mark = advisory ? "ℹ" : icon[r.status];
+    const suffix = advisory ? " (advisory)" : "";
     return `  ${mark} ${r.gate}${r.detail ? ` — ${r.detail}` : ""}${suffix}`;
   });
   const verdict = allGreen(results)
@@ -132,9 +134,9 @@ export async function runReactDoctor(cwd: string): Promise<GateResult> {
   const [out, exit] = await Promise.all([new Response(proc.stdout).text(), proc.exited]);
   const score = out.match(/\d{1,3}/)?.[0];
   if (exit !== 0 || !score) {
-    return { gate: "react-doctor", status: "skip", detail: "unavailable", advisory: true };
+    return { gate: "react-doctor", status: "skip", detail: "unavailable" };
   }
-  return { gate: "react-doctor", status: "pass", detail: `score ${score}/100`, advisory: true };
+  return { gate: "react-doctor", status: "pass", detail: `score ${score}/100` };
 }
 
 /** Run the deslop advisory probe. Local `npx` resolves the project's pinned
@@ -152,9 +154,9 @@ export async function runDeslop(cwd: string): Promise<GateResult> {
   const [out, exit] = await Promise.all([new Response(proc.stdout).text(), proc.exited]);
   const total = sumDeslopFindings(out);
   if (exit !== 0 || total === null) {
-    return { gate: "deslop", status: "skip", detail: "unavailable", advisory: true };
+    return { gate: "deslop", status: "skip", detail: "unavailable" };
   }
-  return { gate: "deslop", status: "pass", detail: `${total} findings`, advisory: true };
+  return { gate: "deslop", status: "pass", detail: `${total} findings` };
 }
 
 /** Sum the finding-category arrays in a deslop `--json` report. Returns null if

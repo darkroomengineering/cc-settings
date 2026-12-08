@@ -15,6 +15,12 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import {
+  BROWSEE_MCP_SERVER,
+  type CodexOwnership,
+  readSentinel,
+  writeCodexSentinel,
+} from "../src/lib/codex-install-state.ts";
+import {
   CURRENT_RUNTIME_MANIFEST_VERSION,
   RUNTIME_SOURCE_FILES,
   runtimePathsForVersion,
@@ -34,6 +40,48 @@ import { prependTestPath } from "./support/portable-process.ts";
 setDefaultTimeout(INSTALL_TIMEOUT_MS);
 
 describe("Codex installer lifecycle", () => {
+  test("Codex sentinel writer and reader enforce profile-scoped MCP ownership", async () => {
+    const home = await mkdtemp(join(tmpdir(), "cc-codex-mcp-ownership-"));
+    const sentinelPath = join(home, ".cc-settings-version");
+    const core = {
+      version: "1.0.0",
+      installed_at: "2026-01-01T00:00:00.000Z",
+      repo_path: home,
+      managed_agents: [],
+      runtime_manifest_version: CURRENT_RUNTIME_MANIFEST_VERSION,
+    };
+    const hashes = { [BROWSEE_MCP_SERVER]: "a".repeat(64) };
+    const lightWithHashes = {
+      ...core,
+      profile: "light" as const,
+      managed_mcp_server_hashes: hashes,
+    };
+    const full = { ...core, profile: "full" as const, managed_mcp_server_hashes: hashes };
+    const mismatchedMcp = { ...full, managed_mcp_servers: [] };
+    // @ts-expect-error Light ownership cannot record MCP hashes.
+    lightWithHashes satisfies CodexOwnership;
+    // @ts-expect-error The writer derives MCP names from the hashes.
+    mismatchedMcp satisfies CodexOwnership;
+    try {
+      await writeCodexSentinel(sentinelPath, full);
+      const encoded = {
+        ...full,
+        managed_mcp_servers: [BROWSEE_MCP_SERVER],
+      };
+      expect(JSON.parse(await readFile(sentinelPath, "utf8"))).toEqual(encoded);
+      expect(await readSentinel(sentinelPath)).toEqual(encoded);
+      await writeFile(
+        sentinelPath,
+        JSON.stringify({ ...lightWithHashes, managed_mcp_servers: [BROWSEE_MCP_SERVER] }),
+      );
+      await expect(readSentinel(sentinelPath)).rejects.toThrow("Light Codex sentinel claims");
+      await writeFile(sentinelPath, JSON.stringify(mismatchedMcp));
+      await expect(readSentinel(sentinelPath)).rejects.toThrow("Invalid managed MCP servers");
+    } finally {
+      await rm(home, { recursive: true, force: true });
+    }
+  });
+
   async function expectUnsafeBackupDescendantRejected(
     operation: "install" | "rollback" | "uninstall",
     invalidKind: "symlink" | "wrong-type",

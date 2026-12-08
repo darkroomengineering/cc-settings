@@ -1217,7 +1217,7 @@ mock.module(${compose}, () => ({ ...real,
       expect(manifest.files["lib/evil.ts"]).toBeUndefined();
       expect(manifest.files["setup.ts"]).toMatch(/^[a-f0-9]{64}$/);
       const verification = await verifySrcManifest(claudeDir);
-      expect(verification.status).toBe("mismatch");
+      if (verification.status !== "checked") throw new Error("Missing source manifest");
       expect(verification.changed.map((path) => path.replaceAll("\\", "/"))).toEqual([]);
       expect(verification.unmanifested.map((path) => path.replaceAll("\\", "/"))).toContain(
         "lib/evil.ts",

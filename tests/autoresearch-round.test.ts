@@ -121,13 +121,22 @@ const decideInput = (m: Partial<Measurement>, over: Partial<DecideInput> = {}): 
 });
 
 describe("decide", () => {
+  test("retention is represented only by the round status", () => {
+    const retained = decide(decideInput({ score: 0.9, heldout: 0.9 }));
+    const rejected = decide(decideInput({ score: 0.9, heldout: 0.9, unverified: 1 }));
+    expect(retained.status).toBe("kept");
+    expect(rejected.status).toBe("inconclusive");
+    expect(retained).not.toHaveProperty("keep");
+    expect(rejected).not.toHaveProperty("keep");
+  });
+
   test("crash when every sample crashed", () => {
     expect(decide(decideInput({ allCrashed: true })).status).toBe("crash");
   });
 
   test("a blocker vetoes even a large gain", () => {
     const d = decide(decideInput({ score: 0.9, heldout: 0.9, blockers: 1 }));
-    expect(d).toMatchObject({ status: "vetoed", keep: false });
+    expect(d.status).toBe("vetoed");
     expect(d.reason).toContain("blocker");
   });
 
@@ -154,7 +163,7 @@ describe("decide", () => {
         { best: { score: 0.8, heldout: 0.7 }, type: "g", words: { before: 412, after: 371 } },
       ),
     );
-    expect(d).toMatchObject({ status: "simplified", keep: true });
+    expect(d.status).toBe("simplified");
   });
 
   test("simplified needs a word cut", () => {
@@ -191,7 +200,7 @@ describe("decide", () => {
 
   test("inconclusive: gain within noise (eval inconclusive-within-noise)", () => {
     const d = decide(decideInput({ score: 0.64, heldout: 0.58 }));
-    expect(d).toMatchObject({ status: "inconclusive", keep: false });
+    expect(d.status).toBe("inconclusive");
   });
 
   test("a drop exactly at the noise floor is inconclusive", () => {
@@ -204,19 +213,16 @@ describe("decide", () => {
 
   test("overfit: clears the bar exactly but held-out did not rise", () => {
     const d = decide(decideInput({ score: 0.67, heldout: 0.55 }));
-    expect(d).toMatchObject({ status: "overfit", keep: false });
+    expect(d.status).toBe("overfit");
   });
 
   test("kept: clears the bar exactly and held-out rose", () => {
-    expect(decide(decideInput({ score: 0.67, heldout: 0.56 }))).toMatchObject({
-      status: "kept",
-      keep: true,
-    });
+    expect(decide(decideInput({ score: 0.67, heldout: 0.56 })).status).toBe("kept");
   });
 
   test("a would-be keep without BLOCKER verdicts is inconclusive", () => {
     const d = decide(decideInput({ score: 0.67, heldout: 0.56, unverified: 1 }));
-    expect(d).toMatchObject({ status: "inconclusive", keep: false });
+    expect(d.status).toBe("inconclusive");
     expect(d.reason).toContain("no BLOCKER verdict");
     expect(decide(decideInput({ score: 0.4, unverified: 1 })).status).toBe("reverted");
   });

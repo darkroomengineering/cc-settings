@@ -7,6 +7,7 @@ import {
   assessWorkerResult,
   buildExecPrompt,
   buildReviewPrompt,
+  type CodexRunResult,
   type CodexVerdict,
   classifyCodexError,
   parseLeadingFlags,
@@ -50,7 +51,7 @@ async function verdictScenario(
     await writeFile(fake, `#!/bin/sh\nif [ "$1" = "login" ]; then exit 0; fi\n${codexExec(dir)}`);
     await chmod(fake, 0o755);
     const script = `
-      import { readCodexVerdict, reconcile, runCodexExec } from ${JSON.stringify(resolve(import.meta.dir, "../src/lib/codex.ts"))};
+      import { readCodexVerdict, reconcile, refreshCodexVerdict, runCodexExec, writeCodexVerdict } from ${JSON.stringify(resolve(import.meta.dir, "../src/lib/codex.ts"))};
       import { writeState } from ${JSON.stringify(resolve(import.meta.dir, "../src/lib/hook-runtime.ts"))};
       const started = ${JSON.stringify(join(dir, "started"))};
       const release = ${JSON.stringify(release)};
@@ -93,6 +94,45 @@ async function verdictScenario(
 }
 
 describe("persisted Codex verdict transitions", () => {
+  test(
+    "a cheap probe cannot publish over a rate limit recorded during its write",
+    async () => {
+      const result = await verdictScenario(`
+      const { spyOn } = await import("bun:test");
+      const { Database } = await import("bun:sqlite");
+      const fs = await import("node:fs/promises");
+      const writeFile = fs.writeFile;
+      const run = Database.prototype.run;
+      const releaseProbe = Promise.withResolvers();
+      let authoritative;
+
+      spyOn(Database.prototype, "run").mockImplementation(function (...args) {
+        try {
+          return run.apply(this, args);
+        } catch (error) {
+          if (error.code === "SQLITE_BUSY") releaseProbe.resolve();
+          throw error;
+        }
+      });
+      spyOn(fs, "writeFile").mockImplementation(async (path, data, ...args) => {
+        if (typeof data === "string" && data.includes('"state":"available"') && !authoritative) {
+          authoritative = writeCodexVerdict({
+            state: "rate-limited", checkedAt: new Date().toISOString(),
+          }).finally(releaseProbe.resolve);
+          await releaseProbe.promise;
+        }
+        return writeFile(path, data, ...args);
+      });
+
+      await refreshCodexVerdict();
+      await authoritative;
+      console.log(JSON.stringify((await readCodexVerdict()).state));
+    `);
+      expect(result).toBe("rate-limited");
+    },
+    SPAWNING_TEST_TIMEOUT_MS,
+  );
+
   test("a legacy rate-limited verdict with sticky false still blocks within its TTL", async () => {
     const result = await verdictScenario(`
       await writeState("codex-verdict.json", {
@@ -123,17 +163,91 @@ describe("persisted Codex verdict transitions", () => {
         ${outcome === "success" ? 'await Bun.write(release, "go");' : ""}
         const run = await pending;
         const verdict = await readCodexVerdict();
-        console.log(JSON.stringify({ ok: run.ok, timedOut: run.timedOut ?? false, state: verdict.state, detail: verdict.detail ?? null }));
+        console.log(JSON.stringify({ kind: run.kind, state: verdict.state, detail: verdict.detail ?? null }));
       `);
       expect(result).toEqual(
         outcome === "timeout"
           ? {
-              ok: false,
-              timedOut: true,
+              kind: "timed-out",
               state: "rate-limited",
               detail: "concurrent quota exceeded",
             }
-          : { ok: true, timedOut: false, state: "available", detail: null },
+          : { kind: "succeeded", state: "available", detail: null },
+      );
+    },
+    SPAWNING_TEST_TIMEOUT_MS,
+  );
+});
+
+describe("runCodexExec outcomes", () => {
+  test("successful runs cannot carry timeout markers or failure details", () => {
+    const success = { kind: "succeeded", ok: true, state: "available", output: "done" } as const;
+    const withTimeout = { ...success, timedOut: true };
+    const withDetail = { ...success, detail: "failed" };
+    // @ts-expect-error A successful run cannot also be timed out.
+    const invalidTimeout: CodexRunResult = withTimeout;
+    // @ts-expect-error A successful run does not carry failure details.
+    const invalidDetail: CodexRunResult = withDetail;
+    void [invalidTimeout, invalidDetail];
+  });
+
+  test("returns a refusal without output when preflight blocks the run", async () => {
+    const result = await verdictScenario(`
+      await writeState("codex-verdict.json", {
+        state: "rate-limited", checkedAt: new Date().toISOString(),
+      });
+      console.log(JSON.stringify(await runCodexExec({ prompt: "test" })));
+    `);
+    expect(result).toEqual({
+      kind: "refused",
+      state: "rate-limited",
+      detail: expect.stringContaining("Codex hit its usage limit"),
+    });
+  });
+
+  test("keeps stdout on a failed run and reports the exit error", async () => {
+    const result = await verdictScenario(
+      `console.log(JSON.stringify(await runCodexExec({ prompt: "test" })));`,
+      () => "echo report\necho 'failed to complete' >&2\nexit 1\n",
+    );
+    expect(result).toEqual({
+      kind: "failed",
+      output: "report",
+      state: "unknown",
+      detail: "failed to complete",
+    });
+  });
+
+  test.each(["launch failure", "timeout"] as const)(
+    "keeps the %s result if the verdict lock fails",
+    async (outcome) => {
+      const result = await verdictScenario(
+        `
+        await writeState("codex-verdict.json", {
+          state: "available", checkedAt: new Date().toISOString(),
+        });
+        const { mkdir } = await import("node:fs/promises");
+        const { join } = await import("node:path");
+        await mkdir(join(process.env.HOME, ".claude", "tmp", "codex-verdict.json.lock.sqlite"));
+        ${
+          outcome === "launch failure"
+            ? `const { spyOn } = await import("bun:test");
+               spyOn(Bun, "spawn").mockImplementation(() => { throw new Error("injected spawn failure"); });`
+            : ""
+        }
+        console.log(JSON.stringify(await runCodexExec({ prompt: "test", timeoutMs: 2000 })));
+      `,
+        (dir) => `echo partial\n${waitForRelease(dir)}`,
+      );
+      expect(result).toEqual(
+        outcome === "launch failure"
+          ? {
+              kind: "failed",
+              output: "",
+              state: "unknown",
+              detail: "Codex failed to launch: injected spawn failure",
+            }
+          : { kind: "timed-out", partial: "partial", detail: expect.stringContaining("timed out") },
       );
     },
     SPAWNING_TEST_TIMEOUT_MS,
@@ -195,23 +309,24 @@ describe("runCodexExec timeout", () => {
         const run = await runCodexExec({ prompt: "test", timeoutMs: 2000 });
         const overshootMs = Date.now() - startedAt - 2000;
         console.log(JSON.stringify({
-          ok: run.ok, timedOut: run.timedOut ?? false, output: run.output,
+          ...run,
           holderStarted: await Bun.file(started).exists(), overshootMs,
         }));
       `,
         (dir) =>
           `echo partial\n(sh -c 'touch "$0"; while [ -f "$0" ]; do sleep 0.01; done' '${gitBashPath(join(dir, "started"))}' &)\n${waitForRelease(dir)}`,
       );
-      const { overshootMs, ...run } = z
+      const { overshootMs, detail, ...run } = z
         .object({
-          ok: z.boolean(),
-          timedOut: z.boolean(),
-          output: z.string(),
+          kind: z.literal("timed-out"),
+          detail: z.string(),
+          partial: z.string(),
           holderStarted: z.boolean(),
           overshootMs: z.number(),
         })
         .parse(result);
-      expect(run).toEqual({ ok: false, timedOut: true, output: "partial", holderStarted: true });
+      expect(run).toEqual({ kind: "timed-out", partial: "partial", holderStarted: true });
+      expect(detail).toContain("timed out");
       expect(overshootMs).toBeLessThan(2500);
     },
     SPAWNING_TEST_TIMEOUT_MS,
@@ -1098,7 +1213,7 @@ describe("assessWorkerResult", () => {
 });
 
 describe("stallDetail", () => {
-  const timedOut = { ok: false, output: "", state: "unknown" as const, timedOut: true };
+  const timedOut = { kind: "timed-out", partial: "", detail: "timed out" } as const;
 
   test("a run killed at 3x the expected time with no output is stalled", () => {
     expect(stallTimeoutMs(2)).toBe(6 * 60_000);
@@ -1107,9 +1222,11 @@ describe("stallDetail", () => {
 
   test("no expected time, partial output, or a capped timeout is not a stall", () => {
     expect(stallDetail(timedOut, undefined, "")).toBeNull();
-    expect(stallDetail({ ...timedOut, output: "partial" }, 2, "")).toBeNull();
+    expect(stallDetail({ ...timedOut, partial: "partial" }, 2, "")).toBeNull();
     expect(stallDetail(timedOut, 2, "{}")).toBeNull();
-    expect(stallDetail({ ...timedOut, timedOut: false }, 2, "")).toBeNull();
+    expect(
+      stallDetail({ kind: "failed", state: "unknown", detail: "failed", output: "" }, 2, ""),
+    ).toBeNull();
     // 3 x 10m exceeds the 15m exec ceiling, so the kill is an ordinary timeout.
     expect(stallTimeoutMs(10)).toBe(15 * 60_000);
     expect(stallDetail(timedOut, 10, "")).toBeNull();

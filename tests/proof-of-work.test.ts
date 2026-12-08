@@ -44,6 +44,14 @@ describe("proof-of-work lib", () => {
     expect(formatReport([{ gate: "test", status: "fail" }])).toContain("NOT review-ready");
   });
 
+  test("probe names determine whether failures block", () => {
+    const failedTest = { gate: "test", status: "fail", advisory: true } as const;
+    const failedProbe = { gate: "deslop", status: "fail" } as const;
+    expect(allGreen([failedTest])).toBe(false);
+    expect(allGreen([failedProbe])).toBe(true);
+    expect(formatReport([failedTest, failedProbe])).toContain("✗ test\n  ℹ deslop (advisory)");
+  });
+
   test("detectReactDoctor: true only when react-doctor is a dependency", () => {
     expect(detectReactDoctor({ "react-doctor": "0.2.16", react: "19" })).toBe(true);
     expect(detectReactDoctor({ react: "19", "react-dom": "19" })).toBe(false);
@@ -54,17 +62,17 @@ describe("proof-of-work lib", () => {
     expect(
       allGreen([
         { gate: "typecheck", status: "pass" },
-        { gate: "react-doctor", status: "skip", advisory: true },
+        { gate: "react-doctor", status: "skip" },
       ]),
     ).toBe(true);
     // even a non-pass advisory status is non-blocking
-    expect(allGreen([{ gate: "react-doctor", status: "fail", advisory: true }])).toBe(true);
+    expect(allGreen([{ gate: "react-doctor", status: "fail" }])).toBe(true);
   });
 
   test("formatReport: advisory entries render with ℹ and an (advisory) tag", () => {
     const report = formatReport([
       { gate: "typecheck", status: "pass" },
-      { gate: "react-doctor", status: "pass", detail: "score 87/100", advisory: true },
+      { gate: "react-doctor", status: "pass", detail: "score 87/100" },
     ]);
     expect(report).toContain("ℹ react-doctor — score 87/100 (advisory)");
     expect(report).toContain("review-ready ✓");
@@ -93,7 +101,7 @@ describe("proof-of-work lib", () => {
   test("deslop advisory: rendered with (advisory), never blocks the verdict", () => {
     const results = [
       { gate: "typecheck" as const, status: "pass" as const },
-      { gate: "deslop" as const, status: "pass" as const, detail: "12 findings", advisory: true },
+      { gate: "deslop" as const, status: "pass" as const, detail: "12 findings" },
     ];
     expect(allGreen(results)).toBe(true);
     expect(formatReport(results)).toContain("ℹ deslop — 12 findings (advisory)");

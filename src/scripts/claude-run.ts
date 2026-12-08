@@ -64,7 +64,7 @@ switch (subcommand) {
       prompt: buildReviewPrompt(parsed.scope),
       model: model.model,
     });
-    if (result.ok) {
+    if (result.kind === "succeeded") {
       console.log(sanitizeOutput(result.output));
       process.exit(0);
     }
@@ -92,7 +92,7 @@ switch (subcommand) {
       process.exit(2);
     }
     const result = await runClaudePrint({ prompt: question, model: model.model });
-    if (result.ok) {
+    if (result.kind === "succeeded") {
       console.log(sanitizeOutput(result.output));
       process.exit(0);
     }
