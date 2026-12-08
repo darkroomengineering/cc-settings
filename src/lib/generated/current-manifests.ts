@@ -182,6 +182,11 @@ export const CLAUDE_MANIFEST_RECORDS: readonly ClaudeManifestRecord[] = [
     },
     light: { added: [], removed: [] },
   },
+  {
+    version: 71,
+    full: { added: ["src/scripts/worktrees-stale.ts"], removed: ["src/scripts/disk-floor.ts"] },
+    light: { added: ["src/scripts/worktrees-stale.ts"], removed: ["src/scripts/disk-floor.ts"] },
+  },
 ];
 
 export const CODEX_RUNTIME_MANIFEST_RECORDS: readonly RuntimeManifestRecord[] = [
@@ -269,5 +274,10 @@ export const CODEX_RUNTIME_MANIFEST_RECORDS: readonly RuntimeManifestRecord[] = 
       "skills/case-study/references/faux-ui.md",
     ],
     removed: [],
+  },
+  {
+    version: 55,
+    added: ["src/scripts/worktrees-stale.ts"],
+    removed: ["src/scripts/disk-floor.ts"],
   },
 ];

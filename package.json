@@ -49,7 +49,8 @@
 		"tokens": "bun src/scripts/token-report.ts",
 		"hooks:report": "bun src/scripts/hook-report.ts",
 		"hooks:bench": "bun src/scripts/hook-bench.ts",
-		"needs-me": "bun src/scripts/needs-me.ts"
+		"needs-me": "bun src/scripts/needs-me.ts",
+		"worktrees:stale": "bun --no-env-file src/scripts/worktrees-stale.ts"
 	},
 	"dependencies": {
 		"typescript": "6.0.3",

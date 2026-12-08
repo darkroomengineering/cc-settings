@@ -122,6 +122,7 @@ The dispatcher reads stdin once and groups synchronous hooks into one process pe
 | `PreModelSwitch` | `.*fable.*\|.*mythos.*` | None | No | 5 s | `src/hooks/model-switch-guard.ts` | None | Asks for confirmation on Fable or Mythos switches near the quota limit. |
 | `SessionStart` | None | None | No | 3 s | `src/hooks/verify-hooks.ts` | None | Checks the installed hook fingerprint and reports safety-net overrides. |
 | `SessionStart` | None | None | No | Default | `src/scripts/session-start.ts` | None | Reports memory and Git push setup and warms the TLDR index. |
+| `SessionStart` | None | None | No | 2 s | `src/scripts/worktrees-stale.ts` `--session-start` | None | Hints when stale worktrees exceed 5 GiB apparent size. |
 | `SessionStart` | None | None | No | 3 s | `src/hooks/agent-priority.ts` `priority` | None | Sets the Claude Code process nice value to at least 10. |
 | `SessionStart` | None | None | Yes | 3 s | `src/hooks/codex-verify.ts` | None | Checks Codex CLI login for the statusline badge. |
 | `SessionStart` | `resume\|fork` | None | No | 3 s | `src/hooks/cache-cold.ts` | None | Warns of a large cache write when a session resumes or forks. |
@@ -134,6 +135,10 @@ The dispatcher reads stdin once and groups synchronous hooks into one process pe
 | `UserPromptSubmit` | None | `src/hooks/escalate-model.ts` | Suggests switching to a Fable subagent after repeated failures. |
 
 <!-- END AUTOGEN:hooks SessionStart SessionStart:resume|fork UserPromptSubmit PreModelSwitch:.*fable.*|.*mythos.* -->
+
+SessionStart shows a hint when its cached scan for the current repository found more than 5 GiB of apparent size. A background scan refreshes missing or expired results for a later session. The cache lasts 15 minutes and the background scan has a 30-second budget. From this checkout, run `bun run worktrees:stale` for a full report, or pass `--root ~/Developer` to discover repositories up to four directories deep. The installed script can also run directly with `bun --no-env-file --config="$HOME/.claude/src/bunfig.toml" "$HOME/.claude/src/scripts/worktrees-stale.ts"` from another repo.
+
+The check uses local Git refs. It looks for merged branches, missing same-name remote tracking branches, detached or prunable worktrees, and commits older than 14 days (override with `--days N`). The scan requires `lsof` to check process working directories. It protects dirty, busy, locked, and git-cow spare worktrees, along with worktrees that contain another checkout. Build output sizes are included in the apparent total. APFS clones can share blocks, so actual space recovered can be smaller. Add `--json` for byte counts or `--remove` to remove the listed worktrees with Git and delete their merged branches.
 
 On resume, Claude Code supplies `prompt_cache_likely_expired`, `context_tokens`, `seconds_since_last_response`, and `estimated_cache_write_usd`. The resume hook uses that estimate and leaves a marker to deduplicate the first prompt warning. The prompt hook estimates from the newest main-thread assistant entry in a bounded transcript tail. Slash commands skip that warning so `/clear` and `/handoff` can run without a redundant notice.
 

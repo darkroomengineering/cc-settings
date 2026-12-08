@@ -828,7 +828,6 @@ describe("install E2E — uninstall ownership", () => {
             "src/scripts/browser-signin.ts",
             "src/scripts/claude-run.ts",
             "src/scripts/codex-skill-budget.ts",
-            "src/scripts/disk-floor.ts",
             "src/scripts/drive.ts",
             "src/scripts/emit-manifests.ts",
             "src/scripts/gen-hooks-doc.ts",
@@ -841,6 +840,7 @@ describe("install E2E — uninstall ownership", () => {
             "src/scripts/pr-retro.ts",
             "src/scripts/process-lease.ts",
             "src/scripts/token-report.ts",
+            "src/scripts/worktrees-stale.ts",
           ].sort(),
         );
         for (const path of newlyManaged) delete sentinel.managed_files[path];
