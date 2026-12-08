@@ -97,13 +97,14 @@ describe("Codex installer lifecycle", () => {
       await rm(paths.configPath);
       await writeFile(paths.globalInstructionsPath, "concurrent\n");
       await chmod(paths.globalInstructionsPath, 0o640);
+      const expectedMode = (await stat(paths.globalInstructionsPath)).mode & 0o777;
       const drift = await captureCodexExplicitStateDrift(paths, baseline);
       await writeFile(paths.configPath, "rolled back\n");
       await rm(paths.globalInstructionsPath);
       await restoreCodexExplicitStateDrift(paths, drift);
       expect(existsSync(paths.configPath)).toBe(false);
       expect(await readFile(paths.globalInstructionsPath, "utf8")).toBe("concurrent\n");
-      expect((await stat(paths.globalInstructionsPath)).mode & 0o777).toBe(0o640);
+      expect((await stat(paths.globalInstructionsPath)).mode & 0o777).toBe(expectedMode);
       await mkdir(paths.configPath);
       await expect(captureCodexExplicitState(paths)).rejects.toThrow("is not a regular file");
     } finally {

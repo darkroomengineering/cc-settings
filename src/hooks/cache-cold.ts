@@ -34,6 +34,8 @@ import {
 import { claudePath, sha256 } from "../lib/platform.ts";
 
 const MARKER_PREFIX = "cache-cold-resume-";
+// The prompt dispatcher has about 2.6s in total; bookkeeping must not eat it.
+const BOOKKEEPING_LOCK_WAIT_MS = 500;
 const NO_WARNING = { kind: "none" } as const;
 type ResumeWarning = typeof NO_WARNING | { kind: "warned"; gap: string };
 type WarningEvent = { kind: "resume" | "prompt"; gap: string | null };
@@ -71,6 +73,7 @@ async function updateWarning(sessionId: string, event: WarningEvent): Promise<bo
       return suppress;
     },
     dir,
+    BOOKKEEPING_LOCK_WAIT_MS,
   );
 }
 

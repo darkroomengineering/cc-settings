@@ -1444,7 +1444,10 @@ export function drive(
               run,
             );
       if (!existsSync(result.product)) throw new Error(`build product is missing; check ${CONFIG}`);
-      update(p, { kind: "finish", buildId, artifact: { ...result, config: target } });
+      const artifact = { ...result, config: target };
+      const published = update(p, { kind: "finish", buildId, artifact });
+      if (published?.kind !== "published" || published.artifact !== artifact)
+        throw new Error(`the build was superseded before it finished; run drive build ${p}`);
       print(result.product);
     } else if (command === "launch") {
       if (macosWithoutBuild) {

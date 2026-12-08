@@ -8,6 +8,8 @@ import { claudePath, isoNow } from "./platform.ts";
 
 export const TELEMETRY_LOG = join(claudePath("logs"), "escalate-telemetry.jsonl");
 const TELEMETRY_LOCK = "escalate-telemetry";
+// The prompt dispatcher has about 2.6s in total; bookkeeping must not eat it.
+const LOCK_WAIT_MS = 500;
 
 export type Advisory = "escalate" | "delegation";
 
@@ -187,10 +189,20 @@ export async function recordAdvisoryFire(event: FiredEvent | DelegationFiredEven
     event.advisory === "delegation"
       ? [delegationPendingStateName(session), { id, at: event.at }]
       : [pendingStateName(session), { id, sig: event.sig, firedAt: Date.now() }];
-  await withStateLock(TELEMETRY_LOCK, async () => {
-    await appendEvent(event);
-    await writeState(name, marker);
-  }).catch(() => {});
+  await withStateLock(
+    TELEMETRY_LOCK,
+    async () => {
+      try {
+        await appendEvent(event);
+      } catch (error) {
+        await writeState(name, {}).catch(() => {});
+        throw error;
+      }
+      await writeState(name, marker);
+    },
+    undefined,
+    LOCK_WAIT_MS,
+  ).catch(() => {});
 }
 
 function reduceAdvisory(
@@ -212,12 +224,17 @@ export async function recordAdvisoryActed(
     kind === "delegation" ? delegationPendingStateName(session) : pendingStateName(session);
   const observed = await readPending(name, kind);
   if (!observed) return;
-  const marker = await withStateLock(TELEMETRY_LOCK, async () => {
-    const result = reduceAdvisory(await readPending(name, kind), observed, now);
-    if (result.kind === "unchanged") return null;
-    await writeState(name, {});
-    return result.marker;
-  }).catch(() => null);
+  const marker = await withStateLock(
+    TELEMETRY_LOCK,
+    async () => {
+      const result = reduceAdvisory(await readPending(name, kind), observed, now);
+      if (result.kind === "unchanged") return null;
+      await writeState(name, {});
+      return result.marker;
+    },
+    undefined,
+    LOCK_WAIT_MS,
+  ).catch(() => null);
   if (!marker) return;
 
   const window = marker.kind === "delegation" ? DELEGATION_ACTED_WINDOW_MS : ACTED_WINDOW_MS;

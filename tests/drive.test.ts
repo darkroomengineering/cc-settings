@@ -747,7 +747,7 @@ test.each(["simulator", "physical"] as const)(
     const product = join(products, "Camera.app");
     const selected = kind === "physical" ? phoneUdid : udid.replace(/.$/, "1");
     mkdirSync(product, { recursive: true });
-    expect(
+    const build = () =>
       cli(["build", "ios"], (argv) => {
         if (argv.includes("build")) {
           cli(["device", "ios", selected], iosInventory(["Booted", "Shutdown"]));
@@ -764,8 +764,9 @@ test.each(["simulator", "physical"] as const)(
               },
             ])
           : "";
-      }),
-    ).toEqual([product]);
+      });
+    if (kind === "physical") expect(build).toThrow("superseded");
+    else expect(build()).toEqual([product]);
 
     const state = JSON.parse(readFileSync(driveStatePath(cwd, home), "utf8"));
     expect(state.ios.device).toMatchObject({ kind, udid: selected });
@@ -793,10 +794,12 @@ test("an older build cannot publish over a newer build receipt", () => {
       },
     ]);
 
-  cli(["build", "ios"], (argv) => {
-    if (argv.includes("build")) cli(["build", "ios"], () => settings("Newer.app"));
-    return settings("Older.app");
-  });
+  expect(() =>
+    cli(["build", "ios"], (argv) => {
+      if (argv.includes("build")) cli(["build", "ios"], () => settings("Newer.app"));
+      return settings("Older.app");
+    }),
+  ).toThrow("superseded");
 
   const state = JSON.parse(readFileSync(driveStatePath(cwd, home), "utf8"));
   expect(state.ios.artifact.product).toBe(newer);
