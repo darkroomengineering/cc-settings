@@ -189,8 +189,23 @@ export interface FingerprintRecord {
   hash: string;
   installedAt: string;
   hooksCount: number;
-  pluginsHash?: string;
-  pluginEntries?: PluginEntrySnapshot;
+  plugins:
+    | { kind: "hashed"; hash: string; entries?: PluginEntrySnapshot }
+    | { kind: "unhashed"; diagnosticEntries?: PluginEntrySnapshot };
+}
+
+function fingerprintRecord({
+  pluginsHash,
+  pluginEntries,
+  ...fields
+}: z.infer<typeof FingerprintRecordSchema>): FingerprintRecord {
+  return {
+    ...fields,
+    plugins:
+      pluginsHash === undefined
+        ? { kind: "unhashed", diagnosticEntries: pluginEntries }
+        : { kind: "hashed", hash: pluginsHash, entries: pluginEntries },
+  };
 }
 
 export async function readFingerprint(claudeDir?: string): Promise<FingerprintRecord | null> {
@@ -198,12 +213,13 @@ export async function readFingerprint(claudeDir?: string): Promise<FingerprintRe
   // echoed into the session-start warning banner, so they must be validated
   // strings, not trusted as-cast. Missing/unreadable/malformed all degrade to
   // null (treated as "no fingerprint yet") — see readValidatedState/readState.
-  return readValidatedState(
+  const record = await readValidatedState(
     FINGERPRINT_FILENAME,
     FingerprintRecordSchema,
     null,
     claudeDir ?? CLAUDE_DIR,
   );
+  return record === null ? null : fingerprintRecord(record);
 }
 
 export async function writeFingerprint(
@@ -218,7 +234,7 @@ export async function writeFingerprint(
   const hooksCount = [...iterCommandHooks(settings)].length;
   const hash = hashHooks(settings);
 
-  const record: FingerprintRecord = {
+  const record = {
     hash,
     installedAt: new Date().toISOString(),
     hooksCount,
@@ -226,97 +242,90 @@ export async function writeFingerprint(
     pluginEntries: snapshotPluginEntries(settings),
   };
   await atomicWriteJson(path, record);
-  return record;
+  return fingerprintRecord(record);
 }
 
-// Verify result for the SessionStart hook — caller decides what to print.
-export interface VerifyResult {
-  status: "match" | "mismatch" | "missing-fingerprint" | "missing-settings";
-  expected: string | null;
-  actual: string | null;
-  installedAt: string | null;
-  /** Which fingerprinted parts differ from the install-time record. */
-  changed: Array<"hooks" | "plugins">;
-  /** False when the stored record predates plugin-key fingerprinting. */
-  pluginsCovered: boolean;
-  /** The record lacks `pluginsHash` although the install is recent enough to
-   *  have written it. */
-  pluginHashStripped: boolean;
-  /** Plugin-key entries differing from the team contribution (capped). */
-  pluginDiff: string[];
+type Coverage = "legacy" | "covered";
+
+type FingerprintChanges =
+  | { changed: ["hooks"]; coverage: Coverage }
+  | {
+      changed: ["plugins"] | ["hooks", "plugins"];
+      coverage: "covered" | "stripped";
+      pluginDiff: string[];
+    };
+
+export type FingerprintCheck =
+  | { status: "missing-settings" }
+  | { status: "missing-fingerprint" }
+  | { status: "match"; coverage: Coverage }
+  | { status: "unreadable"; expected: FingerprintRecord }
+  | ({
+      status: "mismatch";
+      expected: string;
+      actual: string;
+    } & FingerprintChanges);
+
+type SettingsRead = { kind: "unreadable" } | { kind: "read"; value: unknown };
+
+async function readSettings(path: string): Promise<SettingsRead> {
+  try {
+    const value: unknown = JSON.parse(await readFile(path, "utf8"));
+    return { kind: "read", value };
+  } catch {
+    return { kind: "unreadable" };
+  }
 }
 
 export async function verifyAgainstSettings(
   settingsPath?: string,
   claudeDir?: string,
-): Promise<VerifyResult> {
+): Promise<FingerprintCheck> {
   const dir = claudeDir ?? CLAUDE_DIR;
   const sPath = settingsPath ?? join(dir, "settings.json");
-  if (!existsSync(sPath)) {
-    return {
-      status: "missing-settings",
-      expected: null,
-      actual: null,
-      installedAt: null,
-      changed: [],
-      pluginsCovered: false,
-      pluginHashStripped: false,
-      pluginDiff: [],
-    };
-  }
+  if (!existsSync(sPath)) return { status: "missing-settings" };
   const record = await readFingerprint(dir);
-  if (!record) {
-    return {
-      status: "missing-fingerprint",
-      expected: null,
-      actual: null,
-      installedAt: null,
-      changed: [],
-      pluginsCovered: false,
-      pluginHashStripped: false,
-      pluginDiff: [],
-    };
-  }
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(await readFile(sPath, "utf8"));
-  } catch {
-    // Malformed JSON is a separate problem — surface as mismatch so the user
-    // notices something is off and investigates.
+  if (!record) return { status: "missing-fingerprint" };
+  return classifyFingerprint(record, await readSettings(sPath), dir);
+}
+
+async function classifyFingerprint(
+  expected: FingerprintRecord,
+  settings: SettingsRead,
+  dir: string,
+): Promise<FingerprintCheck> {
+  if (settings.kind === "unreadable") return { status: "unreadable", expected };
+
+  const { plugins } = expected;
+  const actual = hashHooks(settings.value);
+  const hooksChanged = actual !== expected.hash;
+  const installed = plugins.kind === "unhashed" ? await readInstalledVersion(dir) : null;
+  const coverage =
+    plugins.kind === "hashed"
+      ? "covered"
+      : installed !== null && versionAtLeast(installed, PLUGIN_FINGERPRINT_SINCE)
+        ? "stripped"
+        : "legacy";
+  if (
+    coverage === "stripped" ||
+    (plugins.kind === "hashed" && hashPluginKeys(settings.value) !== plugins.hash)
+  ) {
     return {
       status: "mismatch",
-      expected: record.hash,
-      actual: null,
-      installedAt: record.installedAt,
-      changed: ["hooks", "plugins"],
-      pluginsCovered: record.pluginsHash !== undefined,
-      pluginHashStripped: false,
-      pluginDiff: [],
+      expected: expected.hash,
+      actual,
+      coverage: coverage === "stripped" ? "stripped" : "covered",
+      changed: hooksChanged ? ["hooks", "plugins"] : ["plugins"],
+      pluginDiff: await diffPluginEntries(
+        settings.value,
+        dir,
+        plugins.kind === "hashed" ? plugins.entries : plugins.diagnosticEntries,
+      ),
     };
   }
-  const actual = hashHooks(parsed);
-  const changed: Array<"hooks" | "plugins"> = [];
-  if (actual !== record.hash) changed.push("hooks");
-  let pluginHashStripped = false;
-  if (record.pluginsHash !== undefined) {
-    if (hashPluginKeys(parsed) !== record.pluginsHash) changed.push("plugins");
-  } else {
-    const installed = await readInstalledVersion(dir);
-    pluginHashStripped = installed !== null && versionAtLeast(installed, PLUGIN_FINGERPRINT_SINCE);
-    if (pluginHashStripped) changed.push("plugins");
-  }
-  return {
-    status: changed.length === 0 ? "match" : "mismatch",
-    expected: record.hash,
-    actual,
-    installedAt: record.installedAt,
-    changed,
-    pluginsCovered: record.pluginsHash !== undefined,
-    pluginHashStripped,
-    pluginDiff: changed.includes("plugins")
-      ? await diffPluginEntries(parsed, dir, record.pluginEntries)
-      : [],
-  };
+  return hooksChanged
+    ? { status: "mismatch", expected: expected.hash, actual, coverage, changed: ["hooks"] }
+    : { status: "match", coverage };
 }
 
 // --- Installed-src content manifest ----------------------------------------
@@ -444,13 +453,15 @@ export async function readSrcManifest(claudeDir?: string): Promise<SrcManifestRe
   );
 }
 
-export interface SrcVerifyResult {
-  status: "ok" | "missing" | "mismatch";
+interface SrcManifestDifferences {
+  status: "checked";
   /** Manifested files whose content changed — or disappeared — since install. */
   changed: string[];
   /** Runtime files on disk under ~/.claude/src that the install never wrote. */
   unmanifested: string[];
 }
+
+type SrcVerifyResult = { status: "missing" } | SrcManifestDifferences;
 
 /** Re-hash the installed src tree against the manifest. "missing" = no
  *  manifest yet (pre-manifest install) — callers treat that as a soft state,
@@ -458,7 +469,7 @@ export interface SrcVerifyResult {
 export async function verifySrcManifest(claudeDir?: string): Promise<SrcVerifyResult> {
   const dir = claudeDir ?? CLAUDE_DIR;
   const manifest = await readSrcManifest(dir);
-  if (!manifest) return { status: "missing", changed: [], unmanifested: [] };
+  if (!manifest) return { status: "missing" };
 
   const srcDir = join(dir, "src");
   const onDisk = existsSync(srcDir) ? await walkIntegrityFiles(srcDir) : [];
@@ -470,9 +481,5 @@ export async function verifySrcManifest(claudeDir?: string): Promise<SrcVerifyRe
   }
   const unmanifested = onDisk.filter((rel) => !(rel in manifest.files));
 
-  return {
-    status: changed.length === 0 && unmanifested.length === 0 ? "ok" : "mismatch",
-    changed,
-    unmanifested,
-  };
+  return { status: "checked", changed, unmanifested };
 }
