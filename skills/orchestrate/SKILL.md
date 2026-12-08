@@ -165,7 +165,7 @@ To undo a bad phase, use Claude Code's built-in `/rewind` (conversation and file
 
 ### Verification Stack
 
-Every checkpoint commit must pass Levels 1-3 first. Full verification (Levels 1-5) at task completion. See `hooks/verification-check.md` for the complete 5-level stack, per-agent requirements, and failure handling.
+Every checkpoint commit must pass Levels 1-3 first. Full verification (Levels 1-5) at task completion. See [the verification check](references/verification-check.md) for the complete 5-level stack, per-agent requirements, and failure handling.
 
 ### Workflow
 

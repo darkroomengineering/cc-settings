@@ -39,7 +39,6 @@ const CLAUDE_FULL_ROOT_FILES = ["AGENTS.md"];
 const CLAUDE_FULL_TREES = [
   "agents/",
   "docs/",
-  "hooks/",
   "output-styles/",
   "profiles/",
   "rules/",
@@ -53,12 +52,13 @@ const CODEX_ROOT_FILES = [
   ".claude-plugin/marketplace.json",
   ".mcp.json",
   "bun.lock",
+  "codex/hooks.json",
   "mcp.json",
   "package.json",
   "plugin.json",
   "tsconfig.json",
 ];
-const CODEX_TREES = ["hooks/", "skills/", "src/"];
+const CODEX_TREES = ["skills/", "src/"];
 // The platform audit and native verification workflows read these profiles and rules.
 const CODEX_EXTRAS = [
   "profiles/android.md",

@@ -139,7 +139,7 @@ describe("Codex installer lifecycle", () => {
           "export const secret = true\n",
         ),
         writeFile(join(source, "skills", "fix", "user-note.txt"), "private note\n"),
-        writeFile(join(source, "hooks", "user-created.json"), "{}\n"),
+        writeFile(join(source, "codex", "user-created.json"), "{}\n"),
         mkdir(join(source, "skills", "x", "tmp"), { recursive: true }).then(() =>
           writeFile(join(source, "skills", "x", "tmp", "junk"), "nope\n"),
         ),
@@ -154,6 +154,7 @@ describe("Codex installer lifecycle", () => {
         ".tldr",
         "PLAN.md",
         "docs",
+        "hooks",
         ".git",
       ]) {
         expect(existsSync(join(installed, excluded)), `${excluded} must not be copied`).toBe(false);
@@ -162,7 +163,7 @@ describe("Codex installer lifecycle", () => {
         "plugin.json",
         "mcp.json",
         ".mcp.json",
-        "hooks",
+        "codex",
         "skills",
         "src",
       ] as const) {
@@ -177,7 +178,7 @@ describe("Codex installer lifecycle", () => {
         "src/lib/user-created.ts",
         "src/scripts/user-created.ts",
         "skills/fix/user-note.txt",
-        "hooks/user-created.json",
+        "codex/user-created.json",
         "skills/x/tmp/junk",
       ]) {
         expect(existsSync(join(installed, excluded)), `${excluded} must not be copied`).toBe(false);
@@ -187,7 +188,7 @@ describe("Codex installer lifecycle", () => {
         "plugin.json",
         "mcp.json",
         ".mcp.json",
-        "hooks/hooks.json",
+        "codex/hooks.json",
         "skills/fix/SKILL.md",
         "src/lib/codex-install.ts",
         "src/scripts/codex-hook.ts",
@@ -211,7 +212,7 @@ describe("Codex installer lifecycle", () => {
       "plugin.json",
       "mcp.json",
       ".mcp.json",
-      "hooks/hooks.json",
+      "codex/hooks.json",
     ].flatMap((artifact) => [
       [artifact, "codex"],
       [artifact, "both"],
@@ -1097,7 +1098,7 @@ describe("Codex installer lifecycle", () => {
 
   test("the static runtime manifest closes every transitive relative TypeScript import", async () => {
     const manifest = new Set(RUNTIME_SOURCE_FILES);
-    const entrypointText = `${await readFile(join(REPO, "hooks", "hooks.json"), "utf8")}\n${await readFile(join(REPO, "package.json"), "utf8")}`;
+    const entrypointText = `${await readFile(join(REPO, "codex", "hooks.json"), "utf8")}\n${await readFile(join(REPO, "package.json"), "utf8")}`;
     const pending = [
       "src/scripts/codex-hook.ts",
       ...new Set(entrypointText.match(/src\/[a-z0-9_./-]+\.ts/g) ?? []),
@@ -1128,7 +1129,7 @@ describe("Codex installer lifecycle", () => {
       "plugin.json",
       "mcp.json",
       ".mcp.json",
-      "hooks/hooks.json",
+      "codex/hooks.json",
       "package.json",
       "bun.lock",
     ]) {

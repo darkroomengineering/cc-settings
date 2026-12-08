@@ -67,7 +67,7 @@ plugin provides:
 - Codex UI metadata.
 
 The plugin loads from the root `plugin.json` and `mcp.json`. Codex runs no hooks from a plugin in
-that format, so the installer writes the Codex-compatible lifecycle hooks to
+that format, so the installer reads `codex/hooks.json` and writes the lifecycle hooks to
 `$CODEX_HOME/hooks.json` as user-level hooks, with absolute paths into `darkroom/source`. On macOS
 and Linux the command runs Bun by the installer's own full path, because a Codex app opened from the
 Dock has no Bun on `PATH`; `commandWindows` keeps bare `bun`, since Codex may run it in PowerShell. The

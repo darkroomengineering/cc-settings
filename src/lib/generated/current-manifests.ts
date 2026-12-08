@@ -187,6 +187,14 @@ export const CLAUDE_MANIFEST_RECORDS: readonly ClaudeManifestRecord[] = [
     full: { added: ["src/scripts/worktrees-stale.ts"], removed: ["src/scripts/disk-floor.ts"] },
     light: { added: ["src/scripts/worktrees-stale.ts"], removed: ["src/scripts/disk-floor.ts"] },
   },
+  {
+    version: 72,
+    full: {
+      added: ["docs/hooks-guide.md", "skills/orchestrate/references/verification-check.md"],
+      removed: ["hooks/README.md", "hooks/hooks.json", "hooks/verification-check.md"],
+    },
+    light: { added: [], removed: [] },
+  },
 ];
 
 export const CODEX_RUNTIME_MANIFEST_RECORDS: readonly RuntimeManifestRecord[] = [
@@ -279,5 +287,10 @@ export const CODEX_RUNTIME_MANIFEST_RECORDS: readonly RuntimeManifestRecord[] = 
     version: 55,
     added: ["src/scripts/worktrees-stale.ts"],
     removed: ["src/scripts/disk-floor.ts"],
+  },
+  {
+    version: 56,
+    added: ["codex/hooks.json", "skills/orchestrate/references/verification-check.md"],
+    removed: ["hooks/README.md", "hooks/hooks.json", "hooks/verification-check.md"],
   },
 ];

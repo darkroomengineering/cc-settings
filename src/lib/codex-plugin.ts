@@ -322,10 +322,10 @@ const QUOTED_PLACEHOLDER = /"(?:\$PLUGIN_ROOT|%PLUGIN_ROOT%)[^"]*"/g;
 function rewriteHookCommand(command: string, managedSource: string, runtime: string): string {
   const placeholders = command.match(PLACEHOLDER)?.length ?? 0;
   if ((command.match(QUOTED_PLACEHOLDER)?.length ?? 0) !== placeholders) {
-    throw new Error(`hooks/hooks.json must quote PLUGIN_ROOT: ${command}`);
+    throw new Error(`codex/hooks.json must quote PLUGIN_ROOT: ${command}`);
   }
   if (!command.startsWith("bun ")) {
-    throw new Error(`hooks/hooks.json commands must run bun: ${command}`);
+    throw new Error(`codex/hooks.json commands must run bun: ${command}`);
   }
   return `${runtime} --no-env-file --config="${managedSource}/src/bunfig.toml" ${command.slice("bun ".length)}`
     .replaceAll("$PLUGIN_ROOT", managedSource)
@@ -352,7 +352,7 @@ function rewriteHookCommands(value: unknown, managedSource: string, bunPath: str
   return rewritten;
 }
 
-/** Turn the plugin's `hooks/hooks.json` template into the user-level file.
+/** Turn the plugin's `codex/hooks.json` template into the user-level file.
  *  `bunPath` is the Bun executable the `command` field runs; the installer runs
  *  under Bun, so its own executable is the default. */
 export function serializeUserHooks(
@@ -368,11 +368,11 @@ export function serializeUserHooks(
   }
   const parsed: unknown = JSON.parse(template);
   if (!isPlainObject(parsed) || !isPlainObject(parsed.hooks)) {
-    throw new Error("hooks/hooks.json must contain a hooks object");
+    throw new Error("codex/hooks.json must contain a hooks object");
   }
   const output = `${JSON.stringify(rewriteHookCommands(parsed, managedSource, bunPath), null, 2)}\n`;
   if (output.includes("PLUGIN_ROOT")) {
-    throw new Error("hooks/hooks.json uses PLUGIN_ROOT outside a command field");
+    throw new Error("codex/hooks.json uses PLUGIN_ROOT outside a command field");
   }
   return output;
 }
@@ -536,7 +536,7 @@ export async function assertManagedHooksMergeable(paths: CodexInstallPaths): Pro
 export async function writeUserHooks(sourceDir: string, paths: CodexInstallPaths): Promise<void> {
   const template: unknown = JSON.parse(
     serializeUserHooks(
-      await readFile(join(sourceDir, "hooks", "hooks.json"), "utf8"),
+      await readFile(join(sourceDir, "codex", "hooks.json"), "utf8"),
       paths.managedSource,
     ),
   );

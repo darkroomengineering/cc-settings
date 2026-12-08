@@ -5,7 +5,7 @@ Claude Code has a **native hooks system** that executes shell scripts at specifi
 All hooks are **automatically installed** by the setup script. No manual configuration needed.
 
 For the canonical event count, configuration format, matchers, and debugging:
-**See [docs/hooks-reference.md](../docs/hooks-reference.md)**
+**See [the hooks reference](./hooks-reference.md)**
 
 ## Configured Hooks
 
@@ -36,4 +36,4 @@ The following markdown files describe **behavioral guidelines** referenced by sk
 
 | File | Referenced By |
 |------|--------------|
-| `verification-check.md` | `skills/orchestrate/` (phased execution variant) |
+| [Verification check](../skills/orchestrate/references/verification-check.md) | `skills/orchestrate/` (phased execution variant) |

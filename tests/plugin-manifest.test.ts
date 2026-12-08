@@ -265,8 +265,12 @@ describe("Codex plugin manifest", () => {
 });
 
 describe("Codex hook package", () => {
+  test("the Claude plugin root has no auto-loaded hook directory", () => {
+    expect(existsSync(join(ROOT, "hooks"))).toBe(false);
+  });
+
   test("uses only portable events, fields, paths, and bounded shutdown work", async () => {
-    const manifest = await readJson("hooks/hooks.json");
+    const manifest = await readJson("codex/hooks.json");
     const hooks = manifest.hooks as Record<
       string,
       Array<{

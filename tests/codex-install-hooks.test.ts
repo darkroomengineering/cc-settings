@@ -38,7 +38,7 @@ describe("Codex installer lifecycle", () => {
     ): Promise<{ managed_hook_entries_hash?: string; managed_hooks_hash?: string }> =>
       JSON.parse(await readFile(join(codexHome, ".cc-settings-version"), "utf8"));
     const retimeoutHook = async (source: string): Promise<void> => {
-      const path = join(source, "hooks", "hooks.json");
+      const path = join(source, "codex", "hooks.json");
       await writeFile(
         path,
         (await readFile(path, "utf8")).replace('"timeout": 5,', '"timeout": 6,'),
@@ -51,7 +51,7 @@ describe("Codex installer lifecycle", () => {
         expectSuccess(await runCodex(home));
         const codexHome = join(home, ".codex");
         const written = await readFile(join(codexHome, "hooks.json"), "utf8");
-        const template = await readFile(join(REPO, "hooks", "hooks.json"), "utf8");
+        const template = await readFile(join(REPO, "codex", "hooks.json"), "utf8");
         const expected = handlersOf(template);
         const actual = handlersOf(written);
 
@@ -208,7 +208,7 @@ describe("Codex installer lifecycle", () => {
         expect(staleLeft).toEqual([]);
         expect(merged.hooks.PreToolUse?.[0]).toEqual(foreign);
         const template = JSON.parse(
-          await readFile(join(REPO, "hooks", "hooks.json"), "utf8"),
+          await readFile(join(REPO, "codex", "hooks.json"), "utf8"),
         ) as HooksDoc;
         expect(ownedCount(merged)).toBe(Object.values(template.hooks).flat().length);
 
@@ -530,7 +530,7 @@ describe("Codex installer lifecycle", () => {
         expect(text).not.toContain("C:\\\\old");
         expect(merged.hooks.PreToolUse?.[0]).toEqual(foreign);
         const template = JSON.parse(
-          await readFile(join(REPO, "hooks", "hooks.json"), "utf8"),
+          await readFile(join(REPO, "codex", "hooks.json"), "utf8"),
         ) as HooksDoc;
         expect(ownedCount(merged)).toBe(Object.values(template.hooks).flat().length);
 

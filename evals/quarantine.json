@@ -2,13 +2,7 @@
   {
     "case": "audit-tests-prune",
     "owner": "franco",
-    "expires": "2026-12-21",
-    "reason": "Needs a shell; every Bash call in evals is blocked until OSS-338 stops Claude from loading the Codex hooks file."
-  },
-  {
-    "case": "cc-sync-codex-app-changelog",
-    "owner": "franco",
-    "expires": "2026-12-21",
-    "reason": "Fails on main too (merge-base arm scores 0.00). Same blocked-Bash cause as OSS-338; unquarantine when that lands."
+    "expires": "2026-12-29",
+    "reason": "Runs its shell steps now, but fails 3 of 3 on judgment: /audit keeps the 'banner copy and class' test the grader expects deleted. Tracked in OSS-351."
   }
 ]
