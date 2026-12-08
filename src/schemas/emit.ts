@@ -17,6 +17,7 @@ import { PersonalOverridesSchema } from "./personal-overrides.ts";
 import { ProfileFrontmatter } from "./profile.ts";
 import { Settings } from "./settings.ts";
 import { SkillFrontmatter } from "./skill.ts";
+import { SyncTargetsSchema } from "./sync-targets.ts";
 
 const ROOT = resolve(import.meta.dir, "..", "..");
 export const OUT = resolve(ROOT, "schemas");
@@ -71,6 +72,12 @@ export const targets: Target[] = [
     schema: KnowledgeFrontmatter,
     id: `${SCHEMA_BASE}/knowledge.schema.json`,
     title: "Darkroom knowledge note frontmatter",
+  },
+  {
+    file: "sync-targets.schema.json",
+    schema: SyncTargetsSchema,
+    id: `${SCHEMA_BASE}/sync-targets.schema.json`,
+    title: "cc-settings sync targets",
   },
 ];
 

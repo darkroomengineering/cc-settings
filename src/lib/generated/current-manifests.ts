@@ -195,6 +195,25 @@ export const CLAUDE_MANIFEST_RECORDS: readonly ClaudeManifestRecord[] = [
     },
     light: { added: [], removed: [] },
   },
+  {
+    version: 73,
+    full: {
+      added: [
+        "src/hooks/sync-reminder.ts",
+        "src/lib/sync-targets.ts",
+        "src/schemas/sync-targets.ts",
+      ],
+      removed: [],
+    },
+    light: {
+      added: [
+        "src/hooks/sync-reminder.ts",
+        "src/lib/sync-targets.ts",
+        "src/schemas/sync-targets.ts",
+      ],
+      removed: [],
+    },
+  },
 ];
 
 export const CODEX_RUNTIME_MANIFEST_RECORDS: readonly RuntimeManifestRecord[] = [
@@ -293,4 +312,5 @@ export const CODEX_RUNTIME_MANIFEST_RECORDS: readonly RuntimeManifestRecord[] = 
     added: ["codex/hooks.json", "skills/orchestrate/references/verification-check.md"],
     removed: ["hooks/README.md", "hooks/hooks.json", "hooks/verification-check.md"],
   },
+  { version: 57, added: ["src/lib/sync-targets.ts", "src/schemas/sync-targets.ts"], removed: [] },
 ];
