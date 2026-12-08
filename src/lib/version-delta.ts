@@ -416,19 +416,24 @@ export async function buildVersionDelta(
 // version AND the repo path it was installed from. After `git pull` bumps the
 // version in the repo's .claude-plugin/plugin.json (kept in lockstep with
 // src/setup.ts's VERSION) but before the user re-runs setup.sh, installed <
-// packaged — the install is stale. SessionStart computes
-// this once and caches it; the statusline renders a nudge from the cached flag
-// (hot-path safe).
+// packaged — the install is stale. SessionStart caches the version pair so
+// the statusline can compare it without reading the repo.
 //
 // Every reader fails soft (returns null / not-stale): a missing sentinel, a
 // sentinel without repo_path (installed before this feature), a deleted clone,
 // or malformed input all resolve to "no nudge".
 
-export interface DriftResult {
-  stale: boolean;
-  installed: string | null;
-  packaged: string | null;
-}
+const VERSION_TRIPLET = /^\d+\.\d+\.\d+$/;
+const DriftVersionSchema = z
+  .string()
+  .regex(VERSION_TRIPLET)
+  .refine((version) => Bun.semver.satisfies(version, "*"))
+  .nullish();
+
+export const VersionDriftSchema = z.object({
+  installed: DriftVersionSchema,
+  packaged: DriftVersionSchema,
+});
 
 /** Read the repo's packaged version from <repoPath>/.claude-plugin/plugin.json.
  *  This mirrors src/setup.ts's VERSION constant — CI enforces the two are equal
@@ -466,7 +471,7 @@ function parseManifestVersion(text: string): string | null {
     const parsed = JSON.parse(text) as { version?: unknown };
     // Require a well-formed X.Y.Z — compareVersion/computeDrift assume it, and a
     // malformed value would otherwise drive a bogus drift verdict.
-    return typeof parsed.version === "string" && /^\d+\.\d+\.\d+$/.test(parsed.version)
+    return typeof parsed.version === "string" && VERSION_TRIPLET.test(parsed.version)
       ? parsed.version
       : null;
   } catch {
@@ -475,9 +480,8 @@ function parseManifestVersion(text: string): string | null {
 }
 
 /** Stale when both versions are known and packaged is strictly newer. */
-export function computeDrift(installed: string | null, packaged: string | null): DriftResult {
-  const stale = installed !== null && packaged !== null && compareVersion(packaged, installed) > 0;
-  return { stale, installed, packaged };
+export function computeDrift(installed: string | null, packaged: string | null): boolean {
+  return installed !== null && packaged !== null && compareVersion(packaged, installed) > 0;
 }
 
 // --- Session install-version map (restart-pending banner) -------------------

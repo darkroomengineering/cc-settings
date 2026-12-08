@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import {
   computeDrift,
   readDefaultBranchVersion,
@@ -16,27 +16,80 @@ async function tmp(): Promise<string> {
   return mkdtemp(join(tmpdir(), "ccver-"));
 }
 
+describe("statusline version drift cache", () => {
+  test.each([
+    { packaged: "11.12.0", stale: true, banner: false },
+    { packaged: "11.11.0", stale: true, banner: false },
+    { packaged: null, stale: true, banner: false },
+    { packaged: "invalid", stale: true, banner: false },
+    { packaged: "9999999999999999999999999.2.3", stale: true, banner: false },
+    { packaged: "11.13.0", stale: false, banner: true },
+    { packaged: "11.13.0", stale: undefined, banner: true },
+    { packaged: "11.13.0", stale: true, live: "11.13.0", banner: false },
+  ])(
+    "derives the banner from cached versions and the live sentinel ($packaged, $stale, $live)",
+    async ({ packaged, stale, live = "11.12.0", banner }) => {
+      const home = await tmp();
+      try {
+        const claude = join(home, ".claude");
+        const cache = join(claude, "tmp");
+        await mkdir(cache, { recursive: true });
+        await writeFile(join(claude, ".cc-settings-version"), JSON.stringify({ version: live }));
+        await writeFile(
+          join(cache, "version-drift.json"),
+          JSON.stringify({ installed: "11.12.0", packaged, stale }),
+        );
+        const proc = Bun.spawn(
+          [process.execPath, resolve(import.meta.dir, "../src/hooks/statusline.ts")],
+          {
+            cwd: home,
+            env: {
+              ...process.env,
+              HOME: home,
+              USERPROFILE: home,
+              CC_SETTINGS_HOME: claude,
+              NO_COLOR: "1",
+            },
+            stdin: new Blob([
+              JSON.stringify({
+                model: { display_name: "Drift test" },
+                workspace: { current_dir: home },
+              }),
+            ]),
+            stdout: "pipe",
+            stderr: "pipe",
+          },
+        );
+        const [output, stderr, exit] = await Promise.all([
+          new Response(proc.stdout).text(),
+          new Response(proc.stderr).text(),
+          proc.exited,
+        ]);
+        expect(exit, stderr).toBe(0);
+        expect(output).toContain("Drift test");
+        expect(output.includes("⬆ cc v11.12.0 stale")).toBe(banner);
+      } finally {
+        await rm(home, { recursive: true, force: true });
+      }
+    },
+    30_000,
+  );
+});
+
 describe("computeDrift", () => {
   test("stale when packaged newer", () => {
-    expect(computeDrift("11.12.0", "11.13.0").stale).toBe(true);
+    expect(computeDrift("11.12.0", "11.13.0")).toBe(true);
   });
   test("not stale when equal", () => {
-    expect(computeDrift("11.12.0", "11.12.0").stale).toBe(false);
+    expect(computeDrift("11.12.0", "11.12.0")).toBe(false);
   });
   test("not stale when packaged older (downgrade/rollback)", () => {
-    expect(computeDrift("11.13.0", "11.12.0").stale).toBe(false);
+    expect(computeDrift("11.13.0", "11.12.0")).toBe(false);
   });
   test("not stale when either side unknown", () => {
-    expect(computeDrift(null, "11.13.0").stale).toBe(false);
-    expect(computeDrift("11.12.0", null).stale).toBe(false);
-    expect(computeDrift(null, null).stale).toBe(false);
-  });
-  test("carries both versions through", () => {
-    expect(computeDrift("11.12.0", "11.13.0")).toEqual({
-      stale: true,
-      installed: "11.12.0",
-      packaged: "11.13.0",
-    });
+    expect(computeDrift(null, "11.13.0")).toBe(false);
+    expect(computeDrift("11.12.0", null)).toBe(false);
+    expect(computeDrift(null, null)).toBe(false);
   });
 });
 
@@ -316,7 +369,7 @@ describe("readDefaultBranchVersion", () => {
 
       expect(await readPackagedVersion(checkout)).toBe("1.1.0");
       expect(await readDefaultBranchVersion(checkout)).toBe("1.0.0");
-      expect(computeDrift("1.0.0", await readDefaultBranchVersion(checkout)).stale).toBe(false);
+      expect(computeDrift("1.0.0", await readDefaultBranchVersion(checkout))).toBe(false);
 
       // Without origin/HEAD it still resolves origin/main.
       await git(checkout, "remote", "set-head", "origin", "-d");
@@ -354,11 +407,9 @@ describe("end-to-end", () => {
       );
       const { version, repoPath } = await readSentinelInfo(claudeDir);
       const packaged = await readPackagedVersion(repoPath);
-      expect(computeDrift(version, packaged)).toEqual({
-        stale: true,
-        installed: "11.12.0",
-        packaged: "11.13.0",
-      });
+      expect(version).toBe("11.12.0");
+      expect(packaged).toBe("11.13.0");
+      expect(computeDrift(version, packaged)).toBe(true);
     } finally {
       await rm(claudeDir, { recursive: true, force: true });
       await rm(repoDir, { recursive: true, force: true });

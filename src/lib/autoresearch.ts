@@ -611,10 +611,10 @@ export interface DecideInput {
 
 export interface Decision {
   status: RoundStatus;
-  keep: boolean;
   reason: string;
 }
 
+const KEPT_STATUSES = new Set(["kept", "simplified"]);
 const f2 = (n: number) => n.toFixed(2);
 
 /** First match wins: blocker, correctness, safety, then (under the bar)
@@ -624,18 +624,17 @@ const f2 = (n: number) => n.toFixed(2);
 export function decide(input: DecideInput): Decision {
   const decision = applyRule(input);
   const unverified = input.measurement.unverified;
-  if (!decision.keep || unverified === 0) return decision;
+  if (!KEPT_STATUSES.has(decision.status) || unverified === 0) return decision;
   return {
     status: "inconclusive",
-    keep: false,
     reason: `would be ${decision.status}, but ${unverified} sample(s) have no BLOCKER verdict`,
   };
 }
 
 function applyRule(input: DecideInput): Decision {
   const { measurement: m, best, floors, noise, minImprovement } = input;
-  const veto = (reason: string): Decision => ({ status: "vetoed", keep: false, reason });
-  if (m.allCrashed) return { status: "crash", keep: false, reason: "every sample crashed" };
+  const veto = (reason: string): Decision => ({ status: "vetoed", reason });
+  if (m.allCrashed) return { status: "crash", reason: "every sample crashed" };
   if (m.blockers > 0) return veto(`blocker in ${m.blockers} sample(s)`);
   if (m.correctness < floors.correctness - GUARDRAIL_BAND - EPS) {
     return veto(`correctness ${f2(m.correctness)} below floor ${f2(floors.correctness)} - 0.1`);
@@ -655,20 +654,17 @@ function applyRule(input: DecideInput): Decision {
     ) {
       return {
         status: "simplified",
-        keep: true,
         reason: `body words cut, score within noise ${f2(noise)}, held-out held`,
       };
     }
     if (withinNoise) {
       return {
         status: "inconclusive",
-        keep: false,
         reason: `|${f2(m.score)} - ${f2(best.score)}| within noise ${f2(noise)}`,
       };
     }
     return {
       status: "reverted",
-      keep: false,
       reason: `${f2(m.score)} under bar ${f2(best.score + minImprovement)}`,
     };
   }
@@ -676,11 +672,10 @@ function applyRule(input: DecideInput): Decision {
   if (!generalizes) {
     return {
       status: "overfit",
-      keep: false,
       reason: `held-out ${f2(m.heldout)} not above best ${f2(best.heldout)}`,
     };
   }
-  return { status: "kept", keep: true, reason: `score ${f2(best.score)} -> ${f2(m.score)}` };
+  return { status: "kept", reason: `score ${f2(best.score)} -> ${f2(m.score)}` };
 }
 
 // ---------------------------------------------------------------------------
@@ -803,7 +798,6 @@ export interface RunState {
 }
 
 const BASELINE_STATUSES = new Set(["baseline", "rebaseline"]);
-const KEPT_STATUSES = new Set(["kept", "simplified"]);
 
 /** Rebuilds the loop state from results.tsv (Resuming): the latest baseline or
  *  rebaseline row sets the bar, the floors and the sample count, and the last
@@ -1528,7 +1522,7 @@ async function evaluateRound(
   }
   const m = measure(train, held, items);
   const decision: Decision = budget.exhausted
-    ? { status: "crash", keep: false, reason: budgetMessage(budget) }
+    ? { status: "crash", reason: budgetMessage(budget) }
     : decide({
         measurement: m,
         best: { score: state.bestScore, heldout: state.bestHeldout },
@@ -1538,7 +1532,8 @@ async function evaluateRound(
         type: opts.type,
         words,
       });
-  const rollbackError = decision.keep ? null : rollBack(deps.git, pin);
+  const keep = KEPT_STATUSES.has(decision.status);
+  const rollbackError = keep ? null : rollBack(deps.git, pin);
 
   const notes = [`type ${opts.type}`, decision.reason];
   if (words.before !== words.after) notes.push(`words ${words.before} -> ${words.after}`);
@@ -1565,7 +1560,7 @@ async function evaluateRound(
   await writeDashboard(deps, opts.skill, rows, config.checklist, model);
   const next = deriveState(rows);
   const best = typeof next === "string" ? state : next;
-  const gitLine = decision.keep
+  const gitLine = keep
     ? `Commit ${short(pin.head)} kept`
     : rollbackError === null
       ? `Commit ${short(pin.head)} rolled back: ${pin.branch} is at ${short(pin.parent)} (git reset --keep)`
