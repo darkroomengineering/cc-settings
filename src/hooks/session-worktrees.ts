@@ -1,14 +1,28 @@
 #!/usr/bin/env bun
-import { appendFile, mkdir, readFile, realpath, stat, unlink } from "node:fs/promises";
+import { appendFile, readFile, realpath, rename, stat, unlink } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { isAbsolute, join, relative, sep } from "node:path";
-import { type HookIO, isPlainObject, processIO, runHook } from "../lib/hook-runtime.ts";
+import {
+  type HookIO,
+  isPlainObject,
+  processIO,
+  runHook,
+  withStateLock,
+} from "../lib/hook-runtime.ts";
 import { claudePath, sha256, whichCommand } from "../lib/platform.ts";
 
 const TOGGLE = "CC_SESSION_WORKTREE_CLEANUP_ENABLED";
 
-function stateFile(sessionId: string): string {
-  return join(claudePath("tmp"), `session-worktrees-${sha256(sessionId)}.jsonl`);
+const RECORD_LOCK = "worktree-ledgers";
+
+type Cleanup = { kind: "recording" | "claimed" | "deferred"; file: string } | { kind: "complete" };
+
+async function ifPresent<T>(operation: () => Promise<T>): Promise<T | undefined> {
+  try {
+    return await operation();
+  } catch (error) {
+    if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) throw error;
+  }
 }
 
 function log(error: unknown): void {
@@ -55,6 +69,7 @@ export async function linkedWorktree(path: string): Promise<string | null> {
     proc.exited,
   ]);
   if (exit !== 0) {
+    if (proc.signalCode) throw new Error(`Git worktree lookup interrupted (${proc.signalCode})`);
     if (stderr.trim()) log(stderr.trim());
     return null;
   }
@@ -72,20 +87,15 @@ async function record(file: string, path: unknown): Promise<void> {
   if (typeof path !== "string") return;
   const root = await linkedWorktree(path);
   if (!root) return;
-  await mkdir(claudePath("tmp"), { recursive: true });
-  // One append per root preserves records from simultaneous Agent completions.
-  await appendFile(file, `${JSON.stringify(root)}\n`);
+  await withStateLock(
+    RECORD_LOCK,
+    () => appendFile(file, `${JSON.stringify(root)}\n`),
+    claudePath("tmp"),
+  );
 }
 
 async function recordedPaths(file: string): Promise<string[]> {
-  let text: string;
-  try {
-    text = await readFile(file, "utf8");
-  } catch (error) {
-    if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) log(error);
-    return [];
-  }
-  await unlink(file);
+  const text = await readFile(file, "utf8");
   const paths = new Set<string>();
   for (const line of text.split("\n")) {
     if (!line) continue;
@@ -98,14 +108,9 @@ async function recordedPaths(file: string): Promise<string[]> {
   }
   const roots = await Promise.all(
     [...paths].map(async (path) => {
-      try {
-        const root = await linkedWorktree(path);
-        // Revalidate roots so a main checkout never becomes a cleanup scope.
-        return root === path ? root : null;
-      } catch (error) {
-        log(error);
-        return null;
-      }
+      const root = await ifPresent(() => linkedWorktree(path));
+      // Revalidate roots so a main checkout never becomes a cleanup scope.
+      return root === path ? root : null;
     }),
   );
   return roots.filter((root) => root !== null);
@@ -127,11 +132,10 @@ async function cleanupCwd(paths: string[]): Promise<string> {
   throw new Error("No working directory outside the cleanup paths");
 }
 
-async function clean(file: string): Promise<void> {
-  const paths = await recordedPaths(file);
-  if (paths.length === 0) return;
+async function clean(paths: string[]): Promise<"handled" | "retry"> {
+  if (paths.length === 0) return "handled";
   const programa = findPrograma();
-  if (!programa) return;
+  if (!programa) return "retry";
   const cwd = await cleanupCwd(paths);
   // Programa checks every process, including this hook, for a cwd inside a target.
   process.chdir(cwd);
@@ -150,22 +154,61 @@ async function clean(file: string): Promise<void> {
   ]);
   if (exit !== 0) {
     log(`Programa cleanup skipped (exit ${exit}): ${stderr.trim()}`);
-    return;
+    return "retry";
   }
   // The scoped-clean contract does not specify JSON fields; verify removal on disk.
   JSON.parse(stdout);
   let removed = 0;
   for (const path of paths) {
-    try {
-      await stat(path);
-    } catch (error) {
-      if (error instanceof Error && "code" in error && error.code === "ENOENT") removed++;
-      else log(error);
-    }
+    if (!(await ifPresent(() => stat(path)))) removed++;
   }
   if (removed > 0) {
     console.log(`Removed ${removed} merged worktree${removed === 1 ? "" : "s"}`);
   }
+  return "handled";
+}
+
+async function transitionCleanup(state: Cleanup, discard: boolean): Promise<Cleanup> {
+  if (state.kind === "complete") return state;
+  if (discard) {
+    await ifPresent(() => unlink(state.file));
+    return { kind: "complete" };
+  }
+  if (state.kind === "recording") {
+    const claimed = `${state.file}.claimed`;
+    const found = await ifPresent(async () => {
+      await rename(state.file, claimed);
+      return true;
+    });
+    return found ? { kind: "claimed", file: claimed } : { kind: "complete" };
+  }
+  if ((await clean(await recordedPaths(state.file))) === "retry") {
+    return { kind: "deferred", file: state.file };
+  }
+  await unlink(state.file);
+  return { kind: "complete" };
+}
+
+async function finish(session: string, file: string, discard: boolean): Promise<void> {
+  const dir = claudePath("tmp");
+  const claimed = `${file}.claimed`;
+  if (!(await ifPresent(() => stat(claimed))) && !(await ifPresent(() => stat(file)))) return;
+  await withStateLock(
+    `worktree-cleanup-${session}`,
+    async () => {
+      if (await ifPresent(() => stat(claimed))) {
+        const recovered = await transitionCleanup({ kind: "claimed", file: claimed }, discard);
+        if (recovered.kind === "deferred") return;
+      }
+      const state = await withStateLock(
+        RECORD_LOCK,
+        () => transitionCleanup({ kind: "recording", file }, discard),
+        dir,
+      );
+      await transitionCleanup(state, discard);
+    },
+    dir,
+  );
 }
 
 export async function main(io: HookIO = processIO): Promise<void> {
@@ -176,11 +219,14 @@ export async function main(io: HookIO = processIO): Promise<void> {
     tool_response: unknown;
   }>();
   if (typeof input.session_id !== "string" || !input.session_id) return;
-  const file = stateFile(input.session_id);
+  const session = sha256(input.session_id);
+  const file = claudePath("tmp", `session-worktrees-${session}.jsonl`);
   const ending = input.hook_event_name === "SessionEnd";
   try {
     const enabled = process.env[TOGGLE];
-    if (enabled !== undefined && enabled !== "true" && enabled !== "1") return;
+    const disabled = enabled !== undefined && enabled !== "true" && enabled !== "1";
+    if (ending) await finish(session, file, disabled);
+    if (disabled) return;
     if (
       input.hook_event_name === "PostToolUse" &&
       typeof input.tool_name === "string" &&
@@ -189,15 +235,8 @@ export async function main(io: HookIO = processIO): Promise<void> {
     ) {
       await record(file, input.tool_response.worktreePath);
     }
-    if (ending) await clean(file);
   } catch (error) {
     log(error);
-  } finally {
-    if (ending) {
-      await unlink(file).catch((error: unknown) => {
-        if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) log(error);
-      });
-    }
   }
 }
 

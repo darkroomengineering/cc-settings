@@ -249,25 +249,59 @@ describe("resume and fork (SessionStart)", () => {
   test("the resume warning silences the first prompt, then the transcript check resumes", async () => {
     const home = await mkdtemp(join(dir, "home-"));
     const session_id = "resumed-session";
+    const cold = await transcript([
+      assistant({ agoMs: 2 * HOUR, tokens: 300_000, base: Date.now() }),
+    ]);
     const out = await run(home, {
       hook_event_name: "SessionStart",
       source: "resume",
       session_id,
+      transcript_path: cold,
       ...COLD,
     });
     expect(JSON.parse(out).systemMessage).toContain("412k tokens");
 
-    const cold = await transcript([
-      assistant({ agoMs: 2 * HOUR, tokens: 300_000, base: Date.now() }),
-    ]);
     const prompt = {
       hook_event_name: "UserPromptSubmit",
       session_id,
       prompt: "hi",
       transcript_path: cold,
     };
+    expect(await run(home, { ...prompt, prompt: "/handoff" })).toBe("");
     expect(await run(home, prompt)).toBe("");
     expect(JSON.parse(await run(home, prompt)).systemMessage).toContain("300k tokens");
+  }, 30_000);
+
+  test("a silent later resume clears an unused warning even for the same transcript gap", async () => {
+    const home = await mkdtemp(join(dir, "home-"));
+    const path = await transcript([
+      assistant({ agoMs: 2 * HOUR, tokens: 300_000, base: Date.now() }),
+    ]);
+    const session = { session_id: "resumed-session", transcript_path: path };
+    const resume = { ...session, hook_event_name: "SessionStart", source: "resume" };
+    expect(JSON.parse(await run(home, { ...resume, ...COLD })).systemMessage).toContain("Resumed");
+    expect(await run(home, { ...resume, prompt_cache_likely_expired: false })).toBe("");
+    const prompt = await run(home, {
+      ...session,
+      hook_event_name: "UserPromptSubmit",
+      prompt: "hi",
+    });
+    expect(prompt).toContain("300k tokens");
+  }, 30_000);
+
+  test("an unused resume warning does not silence a newer transcript gap", async () => {
+    const home = await mkdtemp(join(dir, "home-"));
+    const base = Date.now();
+    const path = await transcript([assistant({ agoMs: 4 * HOUR, tokens: 300_000, base })]);
+    const session = { session_id: "resumed-session", transcript_path: path };
+    await run(home, { ...session, hook_event_name: "SessionStart", source: "resume", ...COLD });
+    await writeFile(path, `${assistant({ agoMs: 2 * HOUR, tokens: 320_000, base })}\n`);
+    const prompt = await run(home, {
+      ...session,
+      hook_event_name: "UserPromptSubmit",
+      prompt: "hi",
+    });
+    expect(prompt).toContain("320k tokens");
   }, 30_000);
 
   test("startup, clear and compact never warn; fork does", async () => {

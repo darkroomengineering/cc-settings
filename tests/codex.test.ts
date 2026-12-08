@@ -51,7 +51,7 @@ async function verdictScenario(
     await writeFile(fake, `#!/bin/sh\nif [ "$1" = "login" ]; then exit 0; fi\n${codexExec(dir)}`);
     await chmod(fake, 0o755);
     const script = `
-      import { readCodexVerdict, reconcile, runCodexExec } from ${JSON.stringify(resolve(import.meta.dir, "../src/lib/codex.ts"))};
+      import { readCodexVerdict, reconcile, refreshCodexVerdict, runCodexExec, writeCodexVerdict } from ${JSON.stringify(resolve(import.meta.dir, "../src/lib/codex.ts"))};
       import { writeState } from ${JSON.stringify(resolve(import.meta.dir, "../src/lib/hook-runtime.ts"))};
       const started = ${JSON.stringify(join(dir, "started"))};
       const release = ${JSON.stringify(release)};
@@ -94,6 +94,45 @@ async function verdictScenario(
 }
 
 describe("persisted Codex verdict transitions", () => {
+  test(
+    "a cheap probe cannot publish over a rate limit recorded during its write",
+    async () => {
+      const result = await verdictScenario(`
+      const { spyOn } = await import("bun:test");
+      const { Database } = await import("bun:sqlite");
+      const fs = await import("node:fs/promises");
+      const writeFile = fs.writeFile;
+      const run = Database.prototype.run;
+      const releaseProbe = Promise.withResolvers();
+      let authoritative;
+
+      spyOn(Database.prototype, "run").mockImplementation(function (...args) {
+        try {
+          return run.apply(this, args);
+        } catch (error) {
+          if (error.code === "SQLITE_BUSY") releaseProbe.resolve();
+          throw error;
+        }
+      });
+      spyOn(fs, "writeFile").mockImplementation(async (path, data, ...args) => {
+        if (typeof data === "string" && data.includes('"state":"available"') && !authoritative) {
+          authoritative = writeCodexVerdict({
+            state: "rate-limited", checkedAt: new Date().toISOString(),
+          }).finally(releaseProbe.resolve);
+          await releaseProbe.promise;
+        }
+        return writeFile(path, data, ...args);
+      });
+
+      await refreshCodexVerdict();
+      await authoritative;
+      console.log(JSON.stringify((await readCodexVerdict()).state));
+    `);
+      expect(result).toBe("rate-limited");
+    },
+    SPAWNING_TEST_TIMEOUT_MS,
+  );
+
   test("a legacy rate-limited verdict with sticky false still blocks within its TTL", async () => {
     const result = await verdictScenario(`
       await writeState("codex-verdict.json", {

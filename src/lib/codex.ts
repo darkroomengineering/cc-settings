@@ -12,7 +12,7 @@
 // quota are only observable by attempting a call, so L2 is call-based by necessity.
 
 import { z } from "zod";
-import { readState, writeState } from "./hook-runtime.ts";
+import { readState, withStateLock, writeState } from "./hook-runtime.ts";
 import { hasCommand } from "./platform.ts";
 import {
   collectText,
@@ -197,7 +197,7 @@ export async function readCodexVerdict(): Promise<CodexVerdict> {
 }
 
 export async function writeCodexVerdict(v: CodexVerdict): Promise<void> {
-  await writeState(VERDICT_FILE, v);
+  await publishVerdict({ kind: "definitive", verdict: v });
 }
 
 function ageMs(iso: string): number {
@@ -218,35 +218,30 @@ function isStickyVerdictFresh(v: CodexVerdict): boolean {
  *  When live is "available", a still-fresh sticky negative wins, because
  *  login-status cannot see entitlement (no-access) or quota (rate-limited). */
 export function reconcile(live: LiveAvailability, cached: CodexVerdict): CodexVerdict {
-  const now = new Date().toISOString();
-  // Definitive negatives (binary gone / logged out) always win — they override any
-  // stale sticky, because the cache can't express "the user just removed access".
-  if (live === "not-installed" || live === "unauthenticated") {
-    return { state: live, checkedAt: now };
-  }
-  // "available" or inconclusive "unknown": a still-fresh sticky L2 negative wins,
-  // since the cheap check can't observe entitlement (no-access) or quota (rate-limited).
-  if (isStickyVerdictFresh(cached)) return cached;
-  if (live === "available") return { state: "available", checkedAt: now };
-  // Inconclusive L1 with no fresh sticky → let the real exec probe classify it.
-  return { state: "unknown", checkedAt: now };
+  return reduceCodexVerdict(cached, { kind: "probe", state: live });
 }
 
-/** Persist a reconciled verdict, guarding the cross-process read-check-write race:
- *  a non-sticky "available"/"unknown" verdict is computed from a *cheap* or
- *  *inconclusive* signal that can't see entitlement or quota, so it must not clobber
- *  a newer fresh sticky L2 negative (rate-limited / no-access) that a concurrent
- *  `runCodexExec` may have written after we read the cache. Definitive negatives and
- *  real L2 verdicts always win. Re-reads immediately before writing to shrink the
- *  TOCTOU window (there is no cross-process file lock). Returns the verdict that
- *  ended up authoritative so callers reflect a concurrent L2 result. */
-async function commitReconciled(v: CodexVerdict): Promise<CodexVerdict> {
-  if (v.state === "available" || v.state === "unknown") {
+type VerdictObservation =
+  | { kind: "probe"; state: LiveAvailability }
+  | { kind: "inconclusive-execution"; checkedAt: string }
+  | { kind: "definitive"; verdict: CodexVerdict };
+
+function reduceCodexVerdict(current: CodexVerdict, observation: VerdictObservation): CodexVerdict {
+  if (observation.kind === "definitive") return observation.verdict;
+  const state = observation.kind === "probe" ? observation.state : "available";
+  const checkedAt = observation.kind === "probe" ? new Date().toISOString() : observation.checkedAt;
+  return (state === "available" || state === "unknown") && isStickyVerdictFresh(current)
+    ? current
+    : { state, checkedAt };
+}
+
+async function publishVerdict(observation: VerdictObservation): Promise<CodexVerdict> {
+  return withStateLock(VERDICT_FILE, async () => {
     const current = await readCodexVerdict();
-    if (isStickyVerdictFresh(current)) return current;
-  }
-  await writeCodexVerdict(v);
-  return v;
+    const next = reduceCodexVerdict(current, observation);
+    if (next !== current) await writeState(VERDICT_FILE, next);
+    return next;
+  });
 }
 
 /** Run the cheap check, reconcile with the cache, persist, and return the verdict.
@@ -261,7 +256,7 @@ export async function refreshCodexVerdict(): Promise<CodexVerdict> {
     return cached;
   }
   const live = await checkCodexAvailability();
-  return commitReconciled(reconcile(live, cached));
+  return publishVerdict({ kind: "probe", state: live });
 }
 
 // ── L2: classify a real call's failure ─────────────────────────────────────────
@@ -449,7 +444,7 @@ export async function runCodexExec(opts: CodexRunOptions): Promise<CodexRunResul
       );
     }
     // Any other launch failure is a one-off: don't sticky-disable the bridge.
-    await commitReconciled({ state: "available", checkedAt: now2 });
+    await publishVerdict({ kind: "inconclusive-execution", checkedAt: now2 });
     return {
       kind: "failed",
       output: "",
@@ -471,7 +466,7 @@ export async function runCodexExec(opts: CodexRunOptions): Promise<CodexRunResul
   // the kill) is surfaced so the caller has context. Timeouts are not sticky-cached
   // — the bridge stays open.
   if (timedOut || signalCode !== null || (exit !== 0 && elapsed >= timeout)) {
-    await commitReconciled({ state: "available", checkedAt: now });
+    await publishVerdict({ kind: "inconclusive-execution", checkedAt: now });
     const minutes = Math.round(timeout / 60_000);
     return {
       kind: "timed-out",
@@ -485,7 +480,7 @@ export async function runCodexExec(opts: CodexRunOptions): Promise<CodexRunResul
   // cache reading "available" but report the failure to the caller. Guarded so it
   // can't clobber a fresher sticky L2 verdict a concurrent exec just wrote.
   if (cls.state === "unknown") {
-    await commitReconciled({ state: "available", checkedAt: now });
+    await publishVerdict({ kind: "inconclusive-execution", checkedAt: now });
   } else if (opts.model) {
     // A pinned model (e.g. CODEX_REVIEW_MODEL) can 403/quota out on its own —
     // that's model-specific, not "the account has no Codex access" or "the
