@@ -27,6 +27,7 @@ export const Release = z.object({
   hooks: OwnedSettings,
   mcp: OwnedSettings,
   permissions: OwnedSettings,
+  statusLine: OwnedSettings.optional(),
 });
 export type Release = z.infer<typeof Release>;
 export type OwnedSettings = z.infer<typeof OwnedSettings>;

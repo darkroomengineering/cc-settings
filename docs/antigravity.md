@@ -36,13 +36,16 @@ and its dependencies live in `~/.gemini/config/cc-settings-runtime`.
 Setup skips a global skill folder, agent, rule, or JSON entry when its destination belongs to
 the user. A user-owned `darkroom` plugin or fallback runtime directory stops installation.
 
-### CLI permissions
+### CLI permissions and status line
 
-Setup merges supported command denies into `permissions.deny` in
-`~/.gemini/antigravity-cli/settings.json` and records the entries it adds. Simple POSIX command
-prefixes have an Antigravity equivalent. The installer skips complex globs, exact command rules,
-file rules, and Windows command rules because their matches can differ. The desktop app and
-IDE manage permission settings independently. [Antigravity permissions](https://antigravity.google/docs/permissions/)
+Setup merges supported command denies into `permissions.deny` and installs the shared status line
+command under `statusLine` in `~/.gemini/antigravity-cli/settings.json`, recording the entries it
+adds. Simple POSIX command prefixes have an Antigravity equivalent. The installer skips complex
+globs, exact command rules, file rules, and Windows command rules because their matches can differ.
+The status line renders model, directory/git status, context window bar, turn cache hit ratio,
+needs-me counts, cc-settings staleness, and Codex bridge state; toggle it with `/statusline`. The
+desktop app and IDE manage settings independently.
+[Antigravity permissions](https://antigravity.google/docs/permissions/)
 
 ## Use the harness
 

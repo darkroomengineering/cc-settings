@@ -11,6 +11,7 @@ export const ANTIGRAVITY_HOOK_TARGETS = {
 } as const;
 
 export const ANTIGRAVITY_HOOK_ADAPTER = "src/scripts/antigravity-hook.ts";
+export const ANTIGRAVITY_STATUSLINE_SCRIPT = "src/hooks/statusline.ts";
 export type AntigravityHookTarget = keyof typeof ANTIGRAVITY_HOOK_TARGETS;
 
 export const ANTIGRAVITY_HOOK_GROUPS = {
@@ -79,5 +80,22 @@ export function antigravityHookDefinition(runtimeRoot: string) {
       { matcher: "^write_file$", hooks: [command("test-protect", 5)] },
       { matcher: "^invoke_subagent$", hooks: [command("spawn-cap", 5)] },
     ],
+  };
+}
+
+/** Antigravity CLI `statusLine` entry pointing at the installed statusline hook. */
+export function antigravityStatusLineDefinition(runtimeRoot: string) {
+  if (!isAbsolute(runtimeRoot)) {
+    throw new Error(`Antigravity statusline root must be absolute: ${runtimeRoot}`);
+  }
+  return {
+    type: "command" as const,
+    command: shellCommand([
+      process.execPath,
+      "--no-env-file",
+      `--config=${join(runtimeRoot, "src", "bunfig.toml")}`,
+      join(runtimeRoot, ANTIGRAVITY_STATUSLINE_SCRIPT),
+      "--host=antigravity",
+    ]),
   };
 }

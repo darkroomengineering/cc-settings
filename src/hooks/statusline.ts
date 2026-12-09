@@ -9,7 +9,9 @@
 // statusline (model/cwd only) and exits 0, never a blank line.
 
 import { existsSync } from "node:fs";
+import { readFile } from "node:fs/promises";
 import { basename } from "node:path";
+import { antigravityPaths } from "../lib/antigravity-state.ts";
 import { readCodexVerdict } from "../lib/codex.ts";
 import { RAW_SEQUENCES } from "../lib/colors.ts";
 
@@ -53,6 +55,7 @@ import {
 import {
   computeDrift,
   readInstalledVersion,
+  readPackagedVersion,
   refreshSessionInstallMap,
   SESSION_INSTALL_STATE,
   SessionInstallMapSchema,
@@ -64,15 +67,27 @@ import {
 // resume; the write in this file is a first-render FALLBACK for sessions that
 // never got a SessionStart refresh.
 
+const IS_ANTIGRAVITY = process.argv.includes("--host=antigravity");
+
 type Payload = {
   session_id?: string;
+  conversation_id?: string;
   transcript_path?: string;
-  model?: { display_name?: string };
-  workspace?: { current_dir?: string };
+  cwd?: string;
+  model?: { id?: string; display_name?: string };
+  workspace?: { current_dir?: string; project_dir?: string };
   context_window?: {
     used_percentage?: number;
+    remaining_percentage?: number;
     total_input_tokens?: number;
+    total_output_tokens?: number;
     context_window_size?: number;
+    current_usage?: {
+      input_tokens?: number;
+      output_tokens?: number;
+      cache_read_input_tokens?: number;
+      cache_creation_input_tokens?: number;
+    } | null;
   };
   rate_limits?: {
     five_hour?: {
@@ -207,13 +222,33 @@ function cacheResetValue(value: number | string | undefined): string | undefined
 let model = "";
 let dirName = "";
 
+async function readAntigravitySentinel(): Promise<{
+  version: string;
+  repoPath: string | null;
+} | null> {
+  try {
+    const raw = JSON.parse(await readFile(antigravityPaths().sentinel, "utf8")) as {
+      version?: unknown;
+      repo_path?: unknown;
+    };
+    if (typeof raw?.version !== "string" || !/^\d+\.\d+\.\d+$/.test(raw.version)) return null;
+    return {
+      version: raw.version,
+      repoPath:
+        typeof raw.repo_path === "string" && raw.repo_path.length > 0 ? raw.repo_path : null,
+    };
+  } catch {
+    return null;
+  }
+}
+
 async function main(): Promise<void> {
   const input = await readHookInput<Payload>();
 
-  model = input.model?.display_name ?? "";
-  const currentDir = input.workspace?.current_dir ?? "";
+  model = input.model?.display_name ?? input.model?.id ?? "";
+  const currentDir = input.workspace?.current_dir ?? input.cwd ?? "";
   dirName = currentDir ? basename(currentDir) : "";
-  const sessionId = input.session_id;
+  const sessionId = input.session_id ?? input.conversation_id;
 
   const git = currentDir ? await buildGitStatus(currentDir) : { segment: null, inRepo: false };
   const gitStatus = git.segment;
@@ -239,7 +274,7 @@ async function main(): Promise<void> {
   // which only reads those three top-level keys and ignores `sessions`.
   // Gated on sessionId, same as the SESSION_MODEL_STATE/SESSION_INSTALL_STATE
   // writes below — a payload without one can't be keyed per-session.
-  if (input.rate_limits && sessionId) {
+  if (!IS_ANTIGRAVITY && input.rate_limits && sessionId) {
     try {
       const sessionEntry: SessionRateLimits = {
         five_hour: input.rate_limits.five_hour
@@ -297,10 +332,11 @@ async function main(): Promise<void> {
     used_percentage: used,
     total_input_tokens,
     context_window_size,
+    current_usage,
   } = input.context_window ?? {};
   if (typeof used === "number") {
     const usedInt = Math.round(used);
-    const filled = Math.floor(usedInt / 10);
+    const filled = Math.max(0, Math.min(10, Math.floor(usedInt / 10)));
     const empty = 10 - filled;
     const bar = "█".repeat(filled) + "░".repeat(empty);
     const tokenRatio =
@@ -329,7 +365,7 @@ async function main(): Promise<void> {
   // when quota is exhausted and Codex is available to absorb the work.
   const codexVerdict = await readCodexVerdict();
 
-  if (!IN_PROGRAMA) {
+  if (!IS_ANTIGRAVITY && !IN_PROGRAMA) {
     const rateUsed = input.rate_limits?.five_hour?.used_percentage;
     if (rateUsed !== undefined) {
       const rInt = Math.round(rateUsed);
@@ -374,87 +410,142 @@ async function main(): Promise<void> {
     const coldSuffix =
       cache.warm === false ? `${palette.dim} cold${cause ? ` ${cause}` : ""}${palette.reset}` : "";
     parts.push(`${color}♻${pct}%${palette.reset}${coldSuffix}`);
+  } else if (
+    current_usage &&
+    typeof current_usage.cache_read_input_tokens === "number" &&
+    current_usage.cache_read_input_tokens > 0
+  ) {
+    const uncached =
+      typeof current_usage.input_tokens === "number" ? current_usage.input_tokens : 0;
+    const created =
+      typeof current_usage.cache_creation_input_tokens === "number"
+        ? current_usage.cache_creation_input_tokens
+        : 0;
+    const totalTurnInput = uncached + current_usage.cache_read_input_tokens + created;
+    if (totalTurnInput > 0) {
+      const ratio = Math.min(1, current_usage.cache_read_input_tokens / totalTurnInput);
+      const pct = Math.round(ratio * 100);
+      const color = ratio >= 0.8 ? palette.green : ratio >= 0.5 ? palette.yellow : palette.red;
+      parts.push(`${color}♻${pct}%${palette.reset}`);
+    }
   }
 
   // Review-queue backpressure: agents spawned since the last commit, awaiting
   // your review (written by tool-cadence.ts). Suppressed at 0 — yellow
   // under the threshold, red at/over CC_MAX_UNREVIEWED.
-  const reviewQueue = parseReviewQueueState(await readState<unknown>("review-queue.json", null));
-  if (reviewQueue.kind === "pending") {
-    const color = reviewQueue.awaiting >= maxUnreviewed() ? palette.red : palette.yellow;
-    const age = ageMs(reviewQueue, Date.now());
-    const ageLabel = age > 0 ? ` (${formatAge(age)})` : "";
-    parts.push(`${color}⚠ ${reviewQueue.awaiting} review${ageLabel}${palette.reset}`);
+  if (!IS_ANTIGRAVITY) {
+    const reviewQueue = parseReviewQueueState(await readState<unknown>("review-queue.json", null));
+    if (reviewQueue.kind === "pending") {
+      const color = reviewQueue.awaiting >= maxUnreviewed() ? palette.red : palette.yellow;
+      const age = ageMs(reviewQueue, Date.now());
+      const ageLabel = age > 0 ? ` (${formatAge(age)})` : "";
+      parts.push(`${color}⚠ ${reviewQueue.awaiting} review${ageLabel}${palette.reset}`);
+    }
   }
 
   const needsMe = formatNeedsMeSegment(await needsMeCountsPending);
   if (needsMe) parts.push(`${palette.dim}${needsMe}${palette.reset}`);
 
-  // cc-settings install staleness — surfaced only when the cached SessionStart
-  // drift check found the repo's packaged version ahead of what's installed.
-  // Suppressed otherwise (like the review queue), so it costs nothing when current.
-  // The cache is only rewritten at SessionStart, so an install mid-session would
-  // leave it flagging the old version; drop it once the sentinel has moved on.
-  const installedNow = await readInstalledVersion(claudePath());
-  const { installed, packaged } = await readValidatedState(
-    "version-drift.json",
-    VersionDriftSchema,
-    {},
-  );
-  if (
-    installed &&
-    (!installedNow || installedNow === installed) &&
-    computeDrift(installed, packaged ?? null)
-  ) {
-    parts.push(`${palette.yellow}⬆ cc v${installed}${palette.dim} stale${palette.reset}`);
-  }
-
-  // Restart-pending: the installer wrote a newer version sentinel AFTER this
-  // session started. Settings/hooks/MCP/CLAUDE.md are snapshotted at launch,
-  // so the running session is still on the old config — surface it here
-  // (`claude -c` resumes the conversation on the new install). Inverse of the
-  // ⬆ stale check above, which flags an install BEHIND the repo.
-  // sessionId was hoisted near the top of main() — reused here.
-  if (sessionId && installedNow) {
-    const sessionVersions = await readValidatedState(
-      SESSION_INSTALL_STATE,
-      SessionInstallMapSchema,
+  if (IS_ANTIGRAVITY) {
+    const release = await readAntigravitySentinel();
+    if (release) {
+      const packaged = await readPackagedVersion(release.repoPath);
+      if (computeDrift(release.version, packaged)) {
+        parts.push(`${palette.yellow}⬆ cc v${release.version}${palette.dim} stale${palette.reset}`);
+      }
+      if (sessionId) {
+        const stateDir = antigravityPaths().state;
+        const sessionVersions = await readValidatedState(
+          SESSION_INSTALL_STATE,
+          SessionInstallMapSchema,
+          {},
+          stateDir,
+        );
+        const seen = sessionVersions[sessionId];
+        if (!seen) {
+          await writeState(
+            SESSION_INSTALL_STATE,
+            refreshSessionInstallMap(sessionVersions, sessionId, release.version, Date.now()),
+            stateDir,
+          ).catch(() => {});
+        } else if (seen.v !== release.version) {
+          parts.push(
+            `${palette.green}⟳ v${release.version} installed — restart Antigravity to apply${palette.reset}`,
+          );
+        }
+      }
+    }
+  } else {
+    // cc-settings install staleness — surfaced only when the cached SessionStart
+    // drift check found the repo's packaged version ahead of what's installed.
+    // Suppressed otherwise (like the review queue), so it costs nothing when current.
+    // The cache is only rewritten at SessionStart, so an install mid-session would
+    // leave it flagging the old version; drop it once the sentinel has moved on.
+    const installedNow = await readInstalledVersion(claudePath());
+    const { installed, packaged } = await readValidatedState(
+      "version-drift.json",
+      VersionDriftSchema,
       {},
     );
-    const seen = sessionVersions[sessionId];
-    if (!seen) {
-      // Fallback recorder only — session-start.ts refreshes this entry on
-      // every launch AND resume (same session_id survives a resume), which is
-      // what lets the banner clear after a restart.
-      // A failed state write (unwritable/full tmp) must cost this segment only,
-      // never the whole render — without the catch it would bubble to main()'s
-      // outer catch and degrade the statusline to model/cwd on every render.
-      await writeState(
-        SESSION_INSTALL_STATE,
-        refreshSessionInstallMap(sessionVersions, sessionId, installedNow, Date.now()),
-      ).catch(() => {});
-    } else if (seen.v !== installedNow) {
-      parts.push(
-        `${palette.green}⟳ v${installedNow} installed — restart Claude to apply${palette.reset}`,
-      );
+    if (
+      installed &&
+      (!installedNow || installedNow === installed) &&
+      computeDrift(installed, packaged ?? null)
+    ) {
+      parts.push(`${palette.yellow}⬆ cc v${installed}${palette.dim} stale${palette.reset}`);
     }
-  }
 
-  // Session model map — lets escalate-model.ts (UserPromptSubmit) know whether
-  // the session is already on Fable 5 before recommending it as the
-  // escalation target. Write-on-change only: a no-op read + comparison on
-  // every render, a write only when this session's entry is missing or the
-  // model actually changed (a mid-session model switch), never on every
-  // render of an unchanged model.
-  if (sessionId && model) {
-    const sessionModels = await readValidatedState(SESSION_MODEL_STATE, SessionModelMapSchema, {});
-    const seenModel = sessionModels[sessionId];
-    if (!seenModel || seenModel.m !== model) {
-      // Same rationale as the SESSION_INSTALL_STATE catch above.
-      await writeState(
+    // Restart-pending: the installer wrote a newer version sentinel AFTER this
+    // session started. Settings/hooks/MCP/CLAUDE.md are snapshotted at launch,
+    // so the running session is still on the old config — surface it here
+    // (`claude -c` resumes the conversation on the new install). Inverse of the
+    // ⬆ stale check above, which flags an install BEHIND the repo.
+    // sessionId was hoisted near the top of main() — reused here.
+    if (sessionId && installedNow) {
+      const sessionVersions = await readValidatedState(
+        SESSION_INSTALL_STATE,
+        SessionInstallMapSchema,
+        {},
+      );
+      const seen = sessionVersions[sessionId];
+      if (!seen) {
+        // Fallback recorder only — session-start.ts refreshes this entry on
+        // every launch AND resume (same session_id survives a resume), which is
+        // what lets the banner clear after a restart.
+        // A failed state write (unwritable/full tmp) must cost this segment only,
+        // never the whole render — without the catch it would bubble to main()'s
+        // outer catch and degrade the statusline to model/cwd on every render.
+        await writeState(
+          SESSION_INSTALL_STATE,
+          refreshSessionInstallMap(sessionVersions, sessionId, installedNow, Date.now()),
+        ).catch(() => {});
+      } else if (seen.v !== installedNow) {
+        parts.push(
+          `${palette.green}⟳ v${installedNow} installed — restart Claude to apply${palette.reset}`,
+        );
+      }
+    }
+
+    // Session model map — lets escalate-model.ts (UserPromptSubmit) know whether
+    // the session is already on Fable 5 before recommending it as the
+    // escalation target. Write-on-change only: a no-op read + comparison on
+    // every render, a write only when this session's entry is missing or the
+    // model actually changed (a mid-session model switch), never on every
+    // render of an unchanged model.
+    if (sessionId && model) {
+      const sessionModels = await readValidatedState(
         SESSION_MODEL_STATE,
-        refreshSessionModelMap(sessionModels, sessionId, model, Date.now()),
-      ).catch(() => {});
+        SessionModelMapSchema,
+        {},
+      );
+      const seenModel = sessionModels[sessionId];
+      if (!seenModel || seenModel.m !== model) {
+        // Same rationale as the SESSION_INSTALL_STATE catch above.
+        await writeState(
+          SESSION_MODEL_STATE,
+          refreshSessionModelMap(sessionModels, sessionId, model, Date.now()),
+        ).catch(() => {});
+      }
     }
   }
 
@@ -480,7 +571,7 @@ try {
   // struck before model/dirName were populated (e.g. Bun.stdin.text() itself
   // threw), fall back to a static label instead of an empty line.
   const parts = [model, dirName].filter((p) => p.length > 0);
-  const line = parts.length > 0 ? parts.join(dimSep) : "claude";
+  const line = parts.length > 0 ? parts.join(dimSep) : IS_ANTIGRAVITY ? "antigravity" : "claude";
   process.stdout.write(`${line}\n`);
   process.exit(0);
 }
