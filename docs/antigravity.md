@@ -63,7 +63,6 @@ Authenticate with Figma when prompted.
 | Antigravity event | Darkroom behavior |
 |---|---|
 | `PreToolUse` | Safety Net checks terminal commands. Test Guard checks terminal commands and native edits or writes. The edit guard validates single replacements. Config Guard checks shell writes to Antigravity configuration, Visual Proof checks GitHub submission commands, and Spawn Cap checks repeated subagent invocations. |
-| `PreInvocation` | Adds delegation guidance for qualifying requests before the model invocation. |
 
 Antigravity exposes `SessionStart`, `PreToolUse`, `PostToolUse`, `PreInvocation`,
 `PostInvocation`, and `Stop`. The adapter reports a tool denial as a successful command
@@ -97,3 +96,6 @@ shared backup across the three products. Uninstall removes the cc-settings-owned
 and leaves backups available for rollback. If a managed path has been edited, setup stops on the
 conflict and preserves the edit. Keep `agy` available for lifecycle operations that change a plugin
 installation, including rollback and uninstall.
+
+The Antigravity CLI version and app/IDE changelog date this repo was last triaged against live in
+`upstream/antigravity-manifest.json`.

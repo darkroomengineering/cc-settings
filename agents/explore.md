@@ -6,6 +6,7 @@ description: |
   Read-only codebase research: where things live, how they work, what a change would touch, plus library docs lookup. Delegate before making changes, for blast-radius questions, or when the answer needs file:line evidence.
   RETURNS: file locations, architecture and dependency maps, and evidence-based answers with file:line citations.
 tools: [Read, Grep, Glob, Bash, WebFetch, mcp__tldr__arch, mcp__tldr__context, mcp__tldr__impact]
+omitClaudeMd: true
 maxTurns: 30
 permissionMode: plan
 effort: medium

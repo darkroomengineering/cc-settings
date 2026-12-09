@@ -1,6 +1,7 @@
 ---
 name: browser
 model: inherit
+omitClaudeMd: true
 description: |
   Reads signed-in or third-party web pages (dashboards, Search Console, analytics, production sites) in its own Chrome, or in browsee on a Mac without Google Chrome, and reports what it read.
   Spawn it without the Agent tool's `name`: a named spawn runs as a teammate, and teammates do not get this agent's Chrome server.

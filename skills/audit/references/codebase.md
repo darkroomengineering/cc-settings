@@ -100,6 +100,7 @@ Walk the largest files first, then the modules with the most outbound dependenci
 7. **Treat unnecessary sequential orchestration and non-atomic updates as design smells.** Serialized-for-no-reason work and updates that can leave state half-applied — flag both without over-indexing on micro-optimizations.
 8. **Dependencies must be current and well-used.** Flag deprecated majors, superseded usage patterns, role-duplicating deps, disproportionate footprints, and deps a platform primitive could replace.
 9. **Implicit state machines.** Run the sweep and per-machine record from Mode: State on every surface you read; a reachable impossible state is a correctness finding, the rest go under structure with the union that replaces them. In Full mode, skip this item when State mode is selected.
+10. **Judgment that belongs in deterministic gates.** Flag invariants enforced only by prose, comments, or code review that the codebase can enforce itself: refinement types, import-boundary/dependency-direction rules, unused-export checks, AST codemods for legacy patterns, runtime assertions, or (for high-stakes concurrency/protocol invariants) TLA+/Z3 models or deterministic simulation tests.
 
 **Behavior lens — hunt categories:**
 
@@ -110,18 +111,11 @@ Walk the largest files first, then the modules with the most outbound dependenci
 5. **Missing functionality** — what a reasonable user expects (validation, idempotency, cleanup, observability, cancellation, timeouts) but is absent.
 6. **Boundary and safety** — leaky abstractions, invariants in the wrong layer, unvalidated input crossing a boundary; injection, path traversal, unbounded growth, resource leaks, missing authz, exposed secrets — only where real.
 7. **Documentation** — README/docstrings/comments that are wrong, stale, or contradict the code; undocumented public behavior/params/errors/side effects; examples that wouldn't run.
-8. **Developer experience** — can a newcomer build, run, test, and debug from the docs alone? Confusing errors, silent misconfig, setup footguns.
+8. **Developer experience and feedback loop** — can a newcomer or agent build, run, test, and debug from the docs alone? Flag slow or flaky test loops, non-hermetic builds, missing CI gates, confusing errors, silent misconfig, and setup footguns.
 
-#### Phase 2b — Claude-only cross-model structural pass (when the Codex bridge is available)
+#### Phase 2b — Independent structural pass
 
-Standalone Codex skips this phase. In Claude, run the shared cross-model
-procedure (`./audit-contract.md` §1) with this mode's audit prompt:
-
-```bash
-bun "$HOME/.claude/src/scripts/codex-run.ts" ask "Audit this repository for structural problems: files over ~1000 lines, thin wrappers that don't earn their keep, logic leaked across boundaries, and duplicated abstractions. Walk the largest files and the modules with the most outbound dependencies first. Report the highest-leverage 'code judo' restructurings — ones that delete whole branches rather than rearrange them — ordered by conviction."
-```
-
-Fold Codex's findings into Phase 3 per the contract: convergence = high-conviction, divergence noted not dropped, gated and fails open.
+Use the shared procedure (`./audit-contract.md` §1) to challenge the largest structural findings and identify simpler alternatives. Include evidence about oversized files, thin wrappers, misplaced logic, or duplicated abstractions where it bears on the question. In Full mode, use the combined pass on the merged findings.
 
 #### Phase 2c — team-knowledge reconciliation (when the corpus is reachable)
 

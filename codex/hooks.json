@@ -15,19 +15,6 @@
         ]
       }
     ],
-    "UserPromptSubmit": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "bun \"$PLUGIN_ROOT/src/scripts/codex-hook.ts\" \"src/hooks/delegation-detector.ts\"",
-            "commandWindows": "bun \"%PLUGIN_ROOT%/src/scripts/codex-hook.ts\" \"src/hooks/delegation-detector.ts\"",
-            "timeout": 3,
-            "statusMessage": "Checking delegation scope"
-          }
-        ]
-      }
-    ],
     "PreCompact": [
       {
         "hooks": [

@@ -20,9 +20,8 @@ export async function main(io: HookIO = processIO): Promise<void> {
   // reads Bun.stdin to EOF; a UserPromptSubmit payload carries the whole prompt,
   // which on a long paste exceeds the pipe buffer. Exiting without draining
   // would leave Claude Code blocked on its write. Looks unused — is not.
-  // (delegation-detector.ts is the sibling UserPromptSubmit hook that does
-  // consume the value; this one only needs the read's side effect when run as
-  // its own process. Under dispatch.ts the dispatcher has already read it.)
+  // This only needs the read's side effect when run as its own process.
+  // Under dispatch.ts the dispatcher has already read the payload.
   await io.hookInput<{ prompt: string }>({ prompt: "PROMPT" });
 
   const now = Date.now();
@@ -41,7 +40,9 @@ export async function main(io: HookIO = processIO): Promise<void> {
   const prev = await readQuotaSteerState();
 
   if (band === "normal") {
-    await writeQuotaSteerState({ band, lastEmit: prev?.lastEmit ?? 0 });
+    if (prev?.band !== "normal") {
+      await writeQuotaSteerState({ band, lastEmit: prev?.lastEmit ?? 0 });
+    }
     return;
   }
 

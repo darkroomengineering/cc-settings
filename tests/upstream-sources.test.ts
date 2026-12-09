@@ -5,14 +5,17 @@ import { describe, expect, test } from "bun:test";
 import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import {
+  AntigravityManifest,
   commitDriftFromCompare,
   commitDriftFromList,
   DETAIL_BODY_CHARS,
   DETAIL_COMMITS,
   DETAIL_RELEASE_BODIES,
+  filterAntigravityChangelogEntries,
   formatSourceDetails,
   formatSourceDrift,
   hasSourceDrift,
+  parseAntigravityChangelog,
   releaseDrift,
   SOURCE_PAGE_SIZE,
   type Source,
@@ -453,5 +456,71 @@ describe("scanVerdict", () => {
     expect(out).toContain("drift detected:");
     expect(out).toContain("  outside sources: 1 changed");
     expect(out).toContain("incomplete: 1 source unreachable (owner/name)");
+  });
+});
+
+describe("upstream/antigravity-manifest.json", () => {
+  const manifest = AntigravityManifest.parse(
+    JSON.parse(readFileSync(resolve(REPO, "upstream", "antigravity-manifest.json"), "utf8")),
+  );
+
+  test("parses against the schema with knownConfigSurfaces", () => {
+    expect(manifest.cliVersion).toMatch(/^\d+\.\d+\.\d+$/);
+    expect(manifest.knownConfigSurfaces.length).toBeGreaterThan(0);
+  });
+});
+
+describe("parseAntigravityChangelog", () => {
+  const html = `
+    <h2 class="rn-panel-heading">Antigravity App</h2>
+    <article class="rn-row release-entry" id="rel-hub-2.39.0" data-release-time="1796688000000">
+      <a href="/releases?tab=hub&amp;version=2.39.0" class="rn-version-tag">v2.39.0</a>
+      <h3 class="rn-headline">Plugin &amp; hooks update</h3>
+      <div class="rn-summary"><p>Adds <code>Agent Plugins 1.1.0</code>.</p></div>
+      <ul class="rn-list"><li class="rn-item">First improvement.</li><li class="rn-item">Second fix.</li></ul>
+    </article>
+    <h2 class="rn-panel-heading">Antigravity CLI</h2>
+    <article class="rn-row release-entry" id="rel-cli-1.5.16" data-release-time="1795478400000">
+      <a class="rn-version-tag">v1.5.16</a>
+      <h3 class="rn-headline">CLI entry tracked via GitHub instead</h3>
+    </article>
+    <h2 class="rn-panel-heading">Antigravity IDE</h2>
+    <article class="rn-row release-entry" id="rel-ide-2.10.0" data-release-time="1796342400000">
+      <a class="rn-version-tag">v2.10.0</a>
+      <h3 class="rn-headline">IDE release</h3>
+      <div class="rn-summary"><p>IDE summary.</p></div>
+      <ul class="rn-list"><li class="rn-item">IDE item.</li></ul>
+    </article>
+  `;
+
+  test("extracts App and IDE entries and skips CLI panel", () => {
+    const entries = parseAntigravityChangelog(html);
+    expect(entries).toEqual([
+      {
+        panel: "Antigravity App",
+        date: "2026-12-08",
+        id: "rel-hub-2.39.0",
+        version: "v2.39.0",
+        headline: "Plugin & hooks update",
+        summary: "Adds Agent Plugins 1.1.0 .",
+        items: ["First improvement.", "Second fix."],
+      },
+      {
+        panel: "Antigravity IDE",
+        date: "2026-12-04",
+        id: "rel-ide-2.10.0",
+        version: "v2.10.0",
+        headline: "IDE release",
+        summary: "IDE summary.",
+        items: ["IDE item."],
+      },
+    ]);
+  });
+
+  test("returns null when a tracked panel is missing so markup drift is reported incomplete", () => {
+    const entries = parseAntigravityChangelog(html);
+    expect(filterAntigravityChangelogEntries(entries, "2026-12-08")).toEqual([]);
+    expect(filterAntigravityChangelogEntries(entries.slice(0, 1), "2026-12-08")).toBeNull();
+    expect(filterAntigravityChangelogEntries([], "2026-12-08")).toBeNull();
   });
 });

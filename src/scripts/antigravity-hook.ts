@@ -1,23 +1,16 @@
 #!/usr/bin/env bun
 
-import { createHash } from "node:crypto";
-import { statSync } from "node:fs";
-import { mkdir, writeFile } from "node:fs/promises";
+import { statSync, writeSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
-import { ANTIGRAVITY_HOOK_TARGETS, type AntigravityHookTarget } from "../lib/antigravity-hooks.ts";
-import {
-  installedHookPaths,
-  parseHookObject,
-  spawnInstalledHook,
-} from "../lib/installed-hook-runner.ts";
+import { pathToFileURL } from "node:url";
+import type { AntigravityHookGroup, AntigravityHookTarget } from "../lib/antigravity-hooks.ts";
+import type { HookIO } from "../lib/hook-runtime.ts";
+import { installedHookPaths, parseHookObject } from "../lib/installed-hook-runner.ts";
 import { isPlainObject } from "../lib/merge-keyed.ts";
-
-type Event = "PreToolUse" | "PreInvocation";
 
 interface HookInput {
   session_id?: string;
-  prompt?: string;
   cwd: string;
   tool_name?: "Agent" | "Bash" | "Edit" | "Write";
   tool_input?: Record<string, string | number | boolean>;
@@ -49,15 +42,11 @@ function normalizedInputs(
   payload: Record<string, unknown>,
   target: AntigravityHookTarget,
 ): HookInput[] {
-  const event = payload.hookEventName;
+  if (payload.hookEventName !== "PreToolUse") return [];
   const base = {
     session_id: stringField(payload.conversationId),
     cwd: "",
   };
-  if (event === "PreInvocation" && target === "delegation-detector") {
-    return [{ ...base, prompt: stringField(payload.lastUserInput) }];
-  }
-  if (event !== "PreToolUse" || target === "delegation-detector") return [];
 
   const call = payload.toolCall;
   if (!isPlainObject(call) || !isPlainObject(call.args)) return [];
@@ -138,94 +127,151 @@ function normalizedInputs(
   });
 }
 
-function preToolResult(code: number, output: Record<string, unknown>): ToolDecision | undefined {
-  if (code === 2 && output.decision === "block" && typeof output.reason === "string") {
-    return { decision: "deny", reason: output.reason };
-  }
-  const specific = output.hookSpecificOutput;
-  if (
-    code === 0 &&
-    isPlainObject(specific) &&
-    specific.permissionDecision === "ask" &&
-    typeof specific.permissionDecisionReason === "string"
-  ) {
-    return { decision: "ask", reason: specific.permissionDecisionReason };
-  }
-  return undefined;
+function isAntigravityConfig(path: string): boolean {
+  const parts = path.split(/[/\\]+/);
+  const file = parts.at(-1);
+  return (
+    file === "mcp_config.json" ||
+    (file === "hooks.json" &&
+      parts.some((part) =>
+        [".agents", ".agent", "_agents", "_agent", ".gemini", "plugins"].includes(part),
+      )) ||
+    (file === "plugin.json" &&
+      parts.some((part) => ["plugins", ".antigravity-plugin", ".gemini-plugin"].includes(part)))
+  );
 }
 
-async function invocationResult(
-  code: number,
-  output: Record<string, unknown>,
-  dataDir: string,
-  sessionId: string | undefined,
-) {
-  const specific = output.hookSpecificOutput;
-  if (code === 0 && isPlainObject(specific) && typeof specific.additionalContext === "string") {
-    const message = specific.additionalContext;
-    if (sessionId) {
-      const key = createHash("sha256")
-        .update(JSON.stringify([sessionId, message]))
-        .digest("hex");
-      await mkdir(dataDir, { recursive: true }).catch(() => {});
-      try {
-        await writeFile(join(dataDir, `delegation-injection-${key}`), "", { flag: "wx" });
-      } catch (cause) {
-        if ((cause as NodeJS.ErrnoException).code === "EEXIST") return {};
-      }
-    }
-    return { injectSteps: [{ systemMessage: { systemMessage: message } }] };
+interface HookModule {
+  main: (io: HookIO, protectedConfig?: (path: string) => boolean) => Promise<void>;
+}
+
+async function loadHandler(
+  pluginRoot: string,
+  target: AntigravityHookTarget,
+  relativeScript: string,
+): Promise<(io: HookIO) => Promise<void>> {
+  const mod = (await import(
+    pathToFileURL(join(pluginRoot, relativeScript)).href
+  )) as Partial<HookModule>;
+  if (typeof mod.main !== "function") {
+    throw new Error(`${relativeScript} does not export main`);
   }
-  return {};
+  const run = mod.main;
+  return target === "config-guard" ? (io) => run(io, isAntigravityConfig) : (io) => run(io);
+}
+
+async function within(work: Promise<void>, ms: number): Promise<void> {
+  work.catch(() => {});
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const expired = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`timed out after ${ms}ms`)), ms);
+  });
+  try {
+    await Promise.race([work, expired]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 async function main() {
-  const target = process.argv[2];
-  if (!target || !Object.hasOwn(ANTIGRAVITY_HOOK_TARGETS, target)) {
-    throw new Error("unknown Antigravity hook target");
-  }
-  const name = target as AntigravityHookTarget;
-  const payload = parseHookObject(await Bun.stdin.text());
-  const inputs = normalizedInputs(payload, name);
-  if (inputs.length === 0) return {};
-  const dataDir = join(homedir(), ".gemini", "config", "cc-settings-data");
-  const paths = installedHookPaths("antigravity-hook.ts", dataDir);
-  const event = payload.hookEventName as Event;
-  const deadline = performance.now() + (event === "PreInvocation" ? 2400 : 4400);
-  let decision: ToolDecision | undefined;
-  for (const input of inputs) {
-    const remaining = Math.floor(deadline - performance.now());
-    if (remaining < 1) break;
-    const child = spawnInstalledHook(
-      paths,
-      ANTIGRAVITY_HOOK_TARGETS[name],
-      name === "config-guard" ? ["antigravity"] : [],
-      JSON.stringify(input),
-      input,
-      {
-        stdout: "pipe",
-        cwd: input.cwd || undefined,
-        timeout: remaining,
-        killSignal: "SIGKILL",
-      },
-    );
-    const [code, raw] = await Promise.all([child.exited, new Response(child.stdout).text()]);
-    if (!raw.trim()) continue;
-    const output = parseHookObject(raw);
-    if (event === "PreInvocation") {
-      return invocationResult(code, output, dataDir, input.session_id);
+  const rawArgs = process.argv.slice(2);
+  if (rawArgs.length === 0) throw new Error("unknown Antigravity hook target");
+
+  // Set CC_SETTINGS_HOME before loading platform.ts (via antigravity-hooks.ts,
+  // hook-runtime.ts, or any hook module), since platform.ts captures RUNTIME_DIR
+  // at module evaluation time.
+  const fallbackData = join(homedir(), ".gemini", "config", "cc-settings-data");
+  const paths = installedHookPaths("antigravity-hook.ts", fallbackData);
+  process.env.CC_SETTINGS_HOME = paths.dataDir;
+  process.env.CC_SETTINGS_SOURCE = paths.pluginRoot;
+
+  const [{ ANTIGRAVITY_HOOK_GROUPS, ANTIGRAVITY_HOOK_TARGETS }, { captureIO, HookBlocked }] =
+    await Promise.all([import("../lib/antigravity-hooks.ts"), import("../lib/hook-runtime.ts")]);
+
+  const targets: AntigravityHookTarget[] = [];
+  const seen = new Set<AntigravityHookTarget>();
+  const addTarget = (target: AntigravityHookTarget) => {
+    if (!seen.has(target)) {
+      seen.add(target);
+      targets.push(target);
     }
-    const result = preToolResult(code, output);
-    if (result?.decision === "deny") return result;
-    decision ??= result;
+  };
+  for (const arg of rawArgs) {
+    if (Object.hasOwn(ANTIGRAVITY_HOOK_GROUPS, arg)) {
+      for (const target of ANTIGRAVITY_HOOK_GROUPS[arg as AntigravityHookGroup]) addTarget(target);
+    } else if (Object.hasOwn(ANTIGRAVITY_HOOK_TARGETS, arg)) {
+      addTarget(arg as AntigravityHookTarget);
+    } else {
+      throw new Error("unknown Antigravity hook target");
+    }
   }
-  return decision ?? {};
+
+  const payload = parseHookObject(await Bun.stdin.text());
+  const deadline = performance.now() + 4400;
+  const asks: string[] = [];
+
+  const originalCwd = process.cwd();
+  for (const [targetIndex, target] of targets.entries()) {
+    const inputs = normalizedInputs(payload, target);
+    if (inputs.length === 0) continue;
+    let handler: ((io: HookIO) => Promise<void>) | undefined;
+    try {
+      handler = await loadHandler(paths.pluginRoot, target, ANTIGRAVITY_HOOK_TARGETS[target]);
+    } catch (cause) {
+      console.error(
+        `[antigravity-hook] ${target}: ${cause instanceof Error ? cause.message : String(cause)}`,
+      );
+      continue;
+    }
+    const remainingTargets = targets.length - targetIndex;
+    for (const input of inputs) {
+      const remaining = Math.floor(deadline - performance.now());
+      if (remaining < 1) break;
+      const slice = Math.max(100, Math.floor(remaining / remainingTargets));
+      const budget = Math.min(remaining, slice);
+      const io = captureIO(JSON.stringify(input));
+      const switched = Boolean(input.cwd && input.cwd !== process.cwd());
+      if (switched) {
+        try {
+          process.chdir(input.cwd);
+        } catch {
+          // keep originalCwd if directory disappeared between stat and chdir
+        }
+      }
+      try {
+        await within(handler(io), budget);
+      } catch (cause) {
+        io.close();
+        if (cause instanceof HookBlocked) {
+          return { decision: "deny", reason: cause.reason } satisfies ToolDecision;
+        }
+        console.error(
+          `[antigravity-hook] ${target}: ${cause instanceof Error ? cause.message : String(cause)}`,
+        );
+      } finally {
+        if (switched) {
+          try {
+            process.chdir(originalCwd);
+          } catch {
+            // ignore restore errors on exit
+          }
+        }
+      }
+      if (io.asks.length > 0) asks.push(...io.asks);
+    }
+  }
+
+  if (asks.length > 0) {
+    return { decision: "ask", reason: asks.join("\n") } satisfies ToolDecision;
+  }
+  return {};
 }
 
 // Antigravity reads `{}` as a deny with an empty reason, so "no decision" prints nothing.
 try {
   const result = await main();
-  if (Object.keys(result).length > 0) console.log(JSON.stringify(result));
+  if (Object.keys(result).length > 0) writeSync(1, `${JSON.stringify(result)}\n`);
 } catch (cause) {
   console.error(`[antigravity-hook] ${cause instanceof Error ? cause.message : String(cause)}`);
 }
+process.exit(0);

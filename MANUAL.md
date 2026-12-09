@@ -175,14 +175,10 @@ more agents are not useful when the work cannot be reviewed coherently.
 
 Commit for a reversible mid-task snapshot (Claude Code's built-in `/rewind` also rolls back
 conversation and file edits). Use `handoff` to transfer decisions, files,
-failures, and next actions to another session. The canonical lifecycle is:
-
-| Context use | Action |
-|---|---|
-| Below ~120K tokens | Work normally |
-| ~120-150K | Commit finished work; compact or prepare a handoff |
-| ~150-200K | Stop expanding scope and run `handoff` |
-| 200K+ | Run `handoff` immediately — past 200K input every request bills at the long-context premium |
+failures, and next actions when another session needs to take over. In Claude Code,
+~150K tokens is a prompt to compact a crowded context. At ~200K, check model-specific
+pricing and usage limits. Continue unfinished work through compaction when the model
+and remaining budget permit.
 
 ### Restrict edit scope
 
@@ -205,7 +201,7 @@ separate repository-maintenance mode.
 ### Move a project's CLAUDE.md into AGENTS.md
 
 Since Claude Code 2.1.277 a project with no `CLAUDE.md` gets its `AGENTS.md` read as project
-instructions, and Codex and Cursor already read that file. When a project still has a `CLAUDE.md`,
+instructions, and Codex, Antigravity, and Cursor already read that file. When a project still has a `CLAUDE.md`,
 the session banner says so; say "migrate to agents.md" for `cc` migrate mode, which shows a rename
 or merge plan, applies it after approval, and tells you how to verify the native read.
 

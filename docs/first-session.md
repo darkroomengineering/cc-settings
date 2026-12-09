@@ -81,20 +81,14 @@ Claude's native `/code-review` reviews a diff without the Darkroom checklist. Us
 
 ## 5. Protect long sessions
 
-The active Claude guidance treats ~200K tokens as the working ceiling even on a 1M-window model —
-input past 200K bills at the long-context premium and drains usage limits fastest. Save state
-before the window becomes crowded.
-
-| Context use | Action |
-|---|---|
-| Below ~120K tokens | Work normally |
-| ~120-150K | Commit finished work; compact or prepare a handoff |
-| ~150-200K | Stop expanding scope and run `/handoff` |
-| 200K+ | Run `/handoff` immediately |
+In Claude Code, use ~150K tokens as a prompt to compact if context is crowded.
+At ~200K, check the active model's context and usage limits and account for any
+long-context premium. Continue the same task through compaction when the session
+has enough budget.
 
 Commit for a reversible mid-task snapshot (Claude Code's built-in `/rewind` also rolls back
-conversation and file edits). Use `handoff` to transfer the whole session to a later session. In
-Codex, pin the skill with `$handoff`.
+conversation and file edits). Use `handoff` when another session needs to take over
+or a limit prevents this one from continuing. In Codex, pin the skill with `$handoff`.
 
 ## 6. If the first task does not behave as expected
 

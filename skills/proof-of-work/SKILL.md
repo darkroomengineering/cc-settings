@@ -28,6 +28,8 @@ This is the portable installed runner — it works in any repo. (`bun run proof`
 
 Projects can opt into **advisory** probes by depending on the tool — the gate then runs the project's pinned binary: **react-doctor** (React render/quality score, telemetry off) and/or **deslop** (framework-agnostic cross-file dead-code count). Advisory results are reported but never flip the verdict — deterministic signals alongside the hard gates, not blockers. Silent for projects that don't depend on them.
 
+In a Nulla repo (`AGENTS.md` names Nulla), follow Nulla's `README.md` and run the repo's own zero-framework build, typecheck, lint, and test commands; skip `react-doctor` and framework-specific checks.
+
 For browser UI changes, attach a screenshot as visual proof. Use Browsee MCP in the calling session when connected and appropriate. The Claude `tester` agent can use its pinned Chrome DevTools MCP for isolated browser runs.
 
 ### App verification skill
@@ -44,7 +46,7 @@ readiness signal, a doctor check, a feature map with one entry per key flow
 - **It does not exist:** say so, and offer to generate one. With a yes, fill
   `references/verify-app-template.md` from the project's `package.json`
   scripts and its routes (`app/**/page.tsx` for Next.js, `app/routes` for
-  React Router), write it to `.claude/skills/verify-app/SKILL.md`, and run it
+  React Router, or the repo's entry pages in Nulla), write it to `.claude/skills/verify-app/SKILL.md`, and run it
   once before relying on it. Until then, fall back to the screenshot.
 - **Upkeep:** when a diff adds or changes a route or a key flow, update the
   feature map in the same PR and drive the changed entry once. A map that lags
@@ -58,27 +60,17 @@ unconfirmed until a run passes them. Say which flows ran and which did not.
 
 When the user is working on the Mac, run and capture a native macOS app on a virtual display with the `offscreen` tool, never by driving the user's real cursor, keyboard, or focus. Read `references/offscreen.md` first; it gives the tool's installed path.
 
-## Standalone Codex semantic probe
+## Standalone Codex
 
-Follow the [native agent workflow](../README.md#native-agent-workflow) to create a fresh read-only `reviewer`.
-Treat findings as advisory beside the mechanical verdict and skip the Claude
-bridge branch below.
+Follow the [native agent workflow](../README.md#native-agent-workflow) when using native agents.
 
 For browser proof, follow the [Codex MCP guidance](../README.md#mcp-servers) and use Browsee as described above when
 it fits the task. Use native screenshot tooling when appropriate and report
 what remains unverified.
 
-## Advisory: cross-model semantic probe (when the Codex bridge is available)
+## Independent review
 
-The mechanical battery proves the diff is *self-consistent* — it compiles, tests pass, lint is clean. It cannot prove the diff is *correct*: a bug that typechecks and passes the tests you wrote sails straight through. When the Codex bridge is available, add a semantic probe from a different model family on top of the mechanical gate:
-
-```bash
-bun "$HOME/.claude/src/scripts/codex-run.ts" review
-```
-
-Treat it exactly like react-doctor and deslop: **advisory — reported alongside the verdict, never flips it.** A green mechanical gate stays review-ready even if Codex raises a finding; surface the finding for the human to weigh, don't block on it. The bridge is gated and fails open — silent when Codex isn't installed, authed, or has quota.
-
-Keep it **out of the proof runner itself.** That gate is cheapest-first and runs constantly; a remote model call would make every proof slow. Run it as the one cross-model review per PR, `/land`, or direct push to the default branch (see `CLAUDE-FULL.md` "Claude and Codex routing"), or when the user asks. Do not repeat it on each diff-producing task, and skip it if a Codex review already covered this diff.
+Proof records the result of the mechanical checks. Run the [independent review route](../../AGENTS.md#code-review-rules) on the finished diff if the user asks, the change needs a risk review, or this run also serves as the landing review. Reuse an eligible review of the same patch. Report its provider, findings, and coverage alongside the mechanical results, including when the provider route is unavailable. Keep model calls out of the proof runner. Required review and CI gates still apply.
 
 ## The contract
 

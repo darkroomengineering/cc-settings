@@ -23,7 +23,6 @@ A TypeSafe key enables sending session content to `api.typesafe.ai`, a third par
 
 | Sender | What leaves the machine | Gated by `CC_TYPESAFE_PROJECT` |
 |---|---|---|
-| `delegation-detector.ts` | The text of each prompt you type | Yes |
 | `drift-fuse@cc-settings` | The task prompt, edited file paths, Bash command heads and the head of the answer, for each scored turn | Yes |
 | `fast-jev-compaction@fast-jev-compaction` | Conversation data, including messages and tool history, when a session compacts | No |
 
@@ -33,7 +32,7 @@ Opt a project in through its `.claude/settings.json` or `.claude/settings.local.
 { "env": { "CC_TYPESAFE_PROJECT": "1" } }
 ```
 
-Claude Code exposes the merged settings to plugins and passes these variables to hook processes. The value must be exactly `1`. Setting it in the shell or `~/.claude/settings.json` opts every project in. Without project opt-in, delegation detection uses its local regex and drift scoring stays off.
+Claude Code exposes the merged settings to plugins and passes these variables to hook processes. The value must be exactly `1`. Setting it in the shell or `~/.claude/settings.json` opts every project in. Drift scoring stays off without project opt-in.
 
 The upstream compaction plugin reads the key independently. To keep its requests out of a project, disable it in that project's `.claude/settings.json`:
 
@@ -49,7 +48,7 @@ The plugin sends user and assistant messages and an abbreviated tool history to 
 
 ## Tool Input
 
-Claude Code passes tool parameters under `tool_input` in the JSON payload on stdin. Use `readToolInput()` from `src/lib/hook-runtime.ts` for `tool_input.command` on Bash and `tool_input.file_path` on Edit or Write. The Codex shim also supplies `TOOL_INPUT` and `TOOL_INPUT_<key>` as fallbacks for hooks without a valid stdin payload.
+Claude Code passes tool parameters under `tool_input` in the JSON payload on stdin. Use `readToolInput()` from `src/lib/hook-runtime.ts` for `tool_input.command` on Bash and `tool_input.file_path` on Edit or Write. The Codex shim and Antigravity hook adapter also supply `TOOL_INPUT` and `TOOL_INPUT_<key>` as fallbacks for hooks without a valid stdin payload.
 
 To use effort in a hook, read `effort.level` from the payload. Shell subprocesses also receive `CLAUDE_EFFORT`.
 
@@ -102,7 +101,7 @@ The dispatcher reads stdin once and groups synchronous hooks into one process pe
 
 | Event | Handlers, in order |
 |---|---|
-| `UserPromptSubmit` | `cache-cold`, `delegation-detector`, `quota-steer`, `escalate-model` |
+| `UserPromptSubmit` | `cache-cold`, `quota-steer`, `escalate-model` |
 | `PreToolUse` | `safety-net`, `freeze-guard`, `test-protect`, `spawn-cap`, `visual-proof`, `config-guard`, `linear-gate`, `sync-reminder`, `pre-edit-validate`, `knowledge-hint` |
 | `PostToolUse` | `session-worktrees`, `post-edit`, `tool-cadence`, `promote-memory`, `escalate-acted` |
 
@@ -130,7 +129,6 @@ The dispatcher reads stdin once and groups synchronous hooks into one process pe
 | Event | Handler matcher | Handler source | Purpose |
 |---|---|---|---|
 | `UserPromptSubmit` | None | `src/hooks/cache-cold.ts` | Warns before a prompt resends a large, uncached context. |
-| `UserPromptSubmit` | None | `src/hooks/delegation-detector.ts` | Flags prompts likely to need delegation. |
 | `UserPromptSubmit` | None | `src/hooks/quota-steer.ts` | Suggests model routing based on rate-limit usage. |
 | `UserPromptSubmit` | None | `src/hooks/escalate-model.ts` | Suggests switching to a Fable subagent after repeated failures. |
 

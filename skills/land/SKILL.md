@@ -8,13 +8,13 @@ context: fork
 
 ## Standalone Codex
 
-Follow the [native agent workflow](../README.md#native-agent-workflow) to create a fresh reviewer.
+Follow the [native agent workflow](../README.md#native-agent-workflow) when using native agents.
 
 Run `git branch --show-current`, `git status --porcelain`, and `git log --oneline -5`
 explicitly. Use `git diff --name-only`, direct import searches, and test-name
 searches to choose affected tests.
 
-You are in **Maestro orchestration mode**. Execute the shipping checklist in order.
+Execute the shipping checklist in order.
 
 ## Claude current state
 - Branch: !`git branch --show-current 2>/dev/null || echo "unknown"`
@@ -50,6 +50,8 @@ Inspect the validated manifest: if `scripts.build` is a nonempty string, run:
 ```bash
 bun run build
 ```
+
+Use Darky Body when the target and workflow support it. Check inherited organization runner groups and Actions variables before ruling it out, and follow the project's dispatch cadence. Run focused local debugging as needed. For a full local build, record the runner or environment blocker.
 If the configured build fails, fix it; do not proceed until clean. If `build` is
 absent, record **N/A — no build script** and continue with the applicable
 typecheck, test, and lint gates. An empty, whitespace-only, or non-string build
@@ -107,23 +109,9 @@ If issues found: fix them before proceeding to review.
 
 If `.claude/sync-targets.json` exists at the repo root, check the PR diff against it. When the diff touches a source but misses its target, use `when` and `how` to update the target in this PR or explain in the PR body why the update does not apply.
 
-Spawn `reviewer` agent:
-```
-Agent(reviewer, "Review all staged changes for quality, TypeScript strictness, a11y, and performance issues.")
-```
+Use the [independent review route](../../AGENTS.md#code-review-rules) for one review of the complete patch to be published. Use `--staged` when the staged patch is the whole change or `--base <branch>` for a complete committed branch. When the patch spans existing commits and staged changes, finish committing it in Step 7 and review the branch in Step 8 before pushing. Honor required pre-commit review gates separately.
 
-**Standalone Codex branch:** follow the native lifecycle above and use a fresh
-read-only `reviewer`. Skip the Claude bridge branch below.
-
-When the Codex bridge is available, run the one cross-model review for this PR **in parallel** — a different model family catches what Claude self-review misses, and this is right before a commit lands, the cheapest place to catch a Critical. Skip it if a Codex review already covered this diff:
-
-```
-Agent(codex-verifier, "Cross-model review of the staged diff. Report findings by severity.")
-```
-
-If Claude and Codex disagree on a Critical/HIGH finding, surface it to the user as a gate **before** Step 7 — don't auto-commit through a cross-model disagreement. The bridge is gated and fails open: if Codex is unavailable, proceed with the Claude review alone.
-
-If the `codex-verifier` spawn fails, or it reports that Bash was stripped (forked skill contexts), run `bun "$HOME/.claude/src/scripts/codex-run.ts" review` directly instead — never skip the cross-model pass.
+Reuse an earlier review when its provider was eligible and its saved patch matches the finished diff. Compare the actual staged or branch patch, using an exact diff hash when available. Rerun for material changes or incomplete coverage. Check findings against the code and available evidence. Resolve confirmed blockers and surface unresolved Critical/HIGH disagreements before committing reviewed changes or pushing. Report the provider and scope reviewed. If the provider route is unavailable, report that the independent pass was unavailable and inspect the diff locally. Required security, repository, and CI gates still apply.
 
 ### Step 7: Commit (Bisectable)
 
@@ -163,6 +151,8 @@ If a commit would break either check in isolation, merge it with the next commit
 **Commit messages:** Each gets a conventional prefix (`feat:`, `fix:`, `refactor:`, `test:`, `chore:`, `docs:`).
 
 ### Step 8: Push and PR
+
+Complete the Step 6 review here if it needed the final commits. Resolve any confirmed blockers before pushing.
 
 No git remote (`git remote` prints nothing) means a local-only run: skip every push and PR step and report the commits.
 
@@ -254,7 +244,7 @@ Invoked as `/land merge` or when the ask is "review/fix CI then merge then clean
 
 1. Capture the head you're validating: `gh pr view --json headRefOid,reviewDecision,mergeable`. Everything below is checked against THIS `headRefOid`.
 2. Run Step 9 (required set, one blocking watch, verdict). If red, run its CI-fix loop until green. A CI fix that pushes a new commit moves the head: re-capture `headRefOid` and re-check against it.
-3. Confirm review state from step 1: if `reviewDecision` is CHANGES_REQUESTED or `mergeable` is CONFLICTING, stop and report — do not merge through either.
+3. Confirm review state from step 1: if `reviewDecision` is CHANGES_REQUESTED or `mergeable` is CONFLICTING, stop and report — do not merge through either. Apply the Step 6 review policy to the captured head and current PR base. Reuse findings on the identical patch and refresh coverage after a material CI fix. For a fresh bridge review, use a checkout verified to match the captured head and review against the current PR base ref. Stop before merge if a confirmed blocker remains.
 4. **Re-validate immediately before merging** — `gh pr view --json headRefOid,reviewDecision,mergeable`. All three can drift while the CI loop ran (a new push moves `headRefOid`; a late review flips `reviewDecision` to CHANGES_REQUESTED; a base-branch change flips `mergeable`) — the head moving is not the only race. If `headRefOid` differs from the SHA you validated, STOP and re-run checks against the new head; if `reviewDecision`/`mergeable` regressed, STOP and report. Don't merge stale-green. (A post-*merge* SHA check can't catch a moved head: a squash commit does not contain the PR head as an ancestor, so the guard has to run *before* merge. See the `gh-merge-race` learning.)
 5. Merge with the repo's preferred strategy (`gh pr merge --squash --delete-branch --match-head-commit SHA` unless repo convention says otherwise; `--match-head-commit` makes GitHub refuse the merge if the head moved after your check). If the repo disallows auto-merge, never wait on `--auto`; merge directly once Step 9 is green. Branch protection / a merge queue, if enabled, is the atomic final gate.
 6. Cleanup: `git checkout main && git pull`, delete the local branch, prune remotes (`git remote prune origin`). Leave only main unless other branches have open PRs.
@@ -267,7 +257,7 @@ Return:
 - **Build status**: Pass/Fail/N/A (N/A requires the reason: no build script)
 - **Test status**: Pass/Fail (with count)
 - **Lint status**: Pass/Fail
-- **Review status**: Approved/Needs Changes
+- **Review status**: Approved/Needs Changes, plus the independent provider and reviewed scope or why that pass was unavailable
 - **Commits created**: Count and summary of each
 - **PR link**: URL if created
 - **Linear issue**: ID and link, marked created or existing; or skipped, with the reason

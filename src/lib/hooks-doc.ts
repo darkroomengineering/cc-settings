@@ -275,7 +275,6 @@ export const HOOK_DESCRIPTIONS: Record<string, string> = {
   "SessionStart codex-verify": "Checks Codex CLI login for the statusline badge.",
   "SessionStart cache-cold": "Warns of a large cache write when a session resumes or forks.",
   "UserPromptSubmit cache-cold": "Warns before a prompt resends a large, uncached context.",
-  "UserPromptSubmit delegation-detector": "Flags prompts likely to need delegation.",
   "UserPromptSubmit quota-steer": "Suggests model routing based on rate-limit usage.",
   "UserPromptSubmit escalate-model":
     "Suggests switching to a Fable subagent after repeated failures.",

@@ -1,7 +1,5 @@
 // The per-project TypeSafe opt-in and the install-time disclosure. A key alone
-// must never send: the project sets CC_TYPESAFE_PROJECT=1 first. The senders'
-// own end-to-end gate tests live in delegation-detector.test.ts (hook process,
-// local Jev server) and drift-fuse.test.ts (fake engine).
+// must never send project-gated data. Drift scoring tests live in drift-fuse.test.ts.
 
 import { afterEach, describe, expect, test } from "bun:test";
 import { TYPESAFE_DISCLOSURE } from "../src/lib/claude-install-settings.ts";
@@ -45,7 +43,6 @@ describe("TYPESAFE_DISCLOSURE", () => {
 
   test("names the recipient, every sender and the opt-in", () => {
     expect(text).toContain("api.typesafe.ai");
-    expect(text).toContain("delegation-detector");
     expect(text).toContain("drift-fuse");
     expect(text).toContain("fast-jev-compaction");
     expect(text).toContain(TYPESAFE_OPT_IN_VAR);

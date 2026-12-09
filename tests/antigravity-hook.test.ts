@@ -3,14 +3,14 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import {
-  type AntigravityHookTarget,
+  type AntigravityHookArg,
   antigravityHookDefinition,
 } from "../src/lib/antigravity-hooks.ts";
 
 const REPO = resolve(import.meta.dir, "..");
 
 async function runHook(
-  target: AntigravityHookTarget,
+  target: AntigravityHookArg,
   payload: unknown,
   extraEnv: Record<string, string> = {},
 ) {
@@ -95,13 +95,6 @@ test.each(["", join(REPO, "package.json", "unavailable")])(
       decision: "deny",
       reason: expect.stringContaining("[Safety Net]"),
     });
-    const delegation = await runHook("delegation-detector", {
-      conversationId: "workspace-free-guidance",
-      hookEventName: "PreInvocation",
-      lastUserInput: "Make this multi-file change.",
-      cwd,
-    });
-    expect(delegation.result).toHaveProperty("injectSteps");
   },
 );
 
@@ -266,53 +259,67 @@ test("counts every requested subagent and asks when a batch crosses a threshold"
   }
 });
 
-test("injects the delegation advisory at PreInvocation", async () => {
-  const result = await runHook("delegation-detector", {
-    hookEventName: "PreInvocation",
-    lastUserInput:
-      "Make this multi-file change in src/foo.ts, src/bar.ts, src/baz.ts and src/qux.ts.",
-    conversationId: "test-conversation",
-    cwd: REPO,
-  });
-  expect(result.code).toBe(0);
-  expect(result.result).toEqual({
-    injectSteps: [
-      {
-        systemMessage: { systemMessage: expect.stringContaining("Apply the delegation heuristic") },
-      },
-    ],
-  });
-});
-
-test("injects persistent guidance once per conversation and allows changed guidance", async () => {
-  const home = await mkdtemp(join(tmpdir(), "cc-antigravity-advisory-"));
-  try {
-    const payload = {
-      hookEventName: "PreInvocation",
-      lastUserInput: "Make this multi-file change.",
-      conversationId: "repeat-guidance",
-      cwd: REPO,
-    };
-    const invoke = (input: typeof payload) =>
-      runHook("delegation-detector", input, { HOME: home, USERPROFILE: home });
-    expect((await invoke(payload)).result).toHaveProperty("injectSteps");
-    expect((await invoke(payload)).result).toBeUndefined();
-    expect(
-      (await invoke({ ...payload, lastUserInput: "Fan out across the repo." })).result,
-    ).toHaveProperty("injectSteps");
-    expect(
-      (await invoke({ ...payload, conversationId: "other-conversation" })).result,
-    ).toHaveProperty("injectSteps");
-  } finally {
-    await rm(home, { recursive: true, force: true });
-  }
-});
-
 test("hook commands use the absolute install root, since Antigravity runs them from the project", () => {
   const root = join(tmpdir(), "cc-settings-runtime");
-  const command = antigravityHookDefinition(root).PreToolUse[0]?.hooks[0]?.command;
+  const definition = antigravityHookDefinition(root);
+  const command = definition.PreToolUse[0]?.hooks[0]?.command;
   expect(command).toContain(process.execPath);
   expect(command).toContain(join(root, "src", "scripts", "antigravity-hook.ts"));
   expect(command).toContain(`--config=${join(root, "src", "bunfig.toml")}`);
   expect(() => antigravityHookDefinition(".")).toThrow(/absolute/);
+  for (const entry of definition.PreToolUse) expect(entry.hooks).toHaveLength(1);
+  expect(definition).not.toHaveProperty("PreInvocation");
+});
+
+test("dispatches run-command and edit-file batches in one process with deny beating ask", async () => {
+  const denied = await runHook("run-command", commandPayload("git push --force origin main"));
+  expect(denied.code).toBe(0);
+  expect(denied.result).toEqual({
+    decision: "deny",
+    reason: expect.stringContaining("[Safety Net]"),
+  });
+
+  const asked = await runHook("run-command", commandPayload("echo '{}' > .agents/mcp_config.json"));
+  expect(asked.code).toBe(0);
+  expect(asked.result).toMatchObject({
+    decision: "ask",
+    reason: expect.stringContaining("[Config Guard]"),
+  });
+
+  const denyOverAsk = await runHook(
+    "run-command",
+    commandPayload("echo '{}' > .agents/mcp_config.json && gh pr create --body 'inline'"),
+  );
+  expect(denyOverAsk.code).toBe(0);
+  expect(denyOverAsk.result).toMatchObject({
+    decision: "deny",
+    reason: expect.stringContaining("[GitHub Body]"),
+  });
+
+  const workspace = await mkdtemp(join(tmpdir(), "cc-antigravity-batch-edit-"));
+  try {
+    const file = join(workspace, "sample.test.ts");
+    const content = 'test("example", () => {});';
+    await writeFile(file, content);
+    const edit = (target: string) => ({
+      hookEventName: "PreToolUse",
+      cwd: workspace,
+      toolCall: {
+        name: "edit_file",
+        args: { Path: file, Target: target, Replacement: 'test.skip("example", () => {});' },
+      },
+    });
+    const skipped = await runHook("edit-file", edit(content));
+    expect(skipped.result).toEqual({
+      decision: "ask",
+      reason: expect.stringContaining("[Test Guard]"),
+    });
+    const staleAndSkipped = await runHook("edit-file", edit("stale content"));
+    expect(staleAndSkipped.result).toMatchObject({
+      decision: "deny",
+      reason: expect.stringContaining("[Harness]"),
+    });
+  } finally {
+    await rm(workspace, { recursive: true, force: true });
+  }
 });

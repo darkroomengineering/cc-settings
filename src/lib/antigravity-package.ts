@@ -1,4 +1,4 @@
-import { lstat, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { lstat, mkdir, readFile, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { McpServers } from "../schemas/mcp.ts";
@@ -15,7 +15,7 @@ import {
   MANAGED_AGENT_SOURCE_FILES,
   stringArray,
 } from "./codex-install-state.ts";
-import { copyRuntimeManifest, ensureRuntimeDependencies } from "./codex-runtime.ts";
+import { copyRuntimeManifest } from "./codex-runtime.ts";
 import { RUNTIME_SOURCE_FILES } from "./codex-runtime-manifests.ts";
 import { FRONTMATTER_RE, parseFrontmatter } from "./frontmatter.ts";
 import { readJsonOrNull } from "./json-io.ts";
@@ -141,15 +141,13 @@ export async function buildAntigravityPackage(
   ]);
   const artifacts = [
     ...new Set([
-      ...RUNTIME_SOURCE_FILES.filter((path) =>
-        /^(src\/|skills\/)|^(bun\.lock|package\.json)$/.test(path),
-      ),
+      ...RUNTIME_SOURCE_FILES.filter((path) => /^(src\/|skills\/)/.test(path)),
       ANTIGRAVITY_HOOK_ADAPTER,
       ...Object.values(ANTIGRAVITY_HOOK_TARGETS),
       "src/lib/installed-hook-runner.ts",
     ]),
   ];
-  for (const path of artifacts) await assertRuntimeSourceFile(sourceDir, path);
+  await Promise.all(artifacts.map((path) => assertRuntimeSourceFile(sourceDir, path)));
   await copyRuntimeManifest(sourceDir, destination, artifacts);
   const files = {
     "plugin.json": json({
@@ -175,8 +173,4 @@ export async function buildAntigravityPackage(
       writeFile(join(destination, path), contents, { flag: "wx" }),
     ),
   );
-  await ensureRuntimeDependencies(destination);
-  // The runtime imports these packages as modules. Antigravity's tracked package
-  // footprint has regular files only, so omit the package managers' bin links.
-  await rm(join(destination, "node_modules", ".bin"), { recursive: true, force: true });
 }

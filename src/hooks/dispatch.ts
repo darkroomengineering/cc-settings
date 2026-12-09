@@ -39,7 +39,6 @@
 // script with top-level side effects).
 
 import { writeSync } from "node:fs";
-import { matchesTool } from "../lib/hook-frequency.ts";
 import { captureIO, HookBlocked, type HookIO, parseHookInput } from "../lib/hook-runtime.ts";
 import {
   type DispatchEvent,
@@ -47,6 +46,16 @@ import {
   type HandlerMeta,
   type HandlerName,
 } from "./dispatch-handlers.ts";
+
+/** Claude Code matchers are regexes tested against the whole tool name. */
+function matchesTool(matcher: string | null, tool: string): boolean {
+  if (matcher === null || matcher === "" || matcher === "*") return true;
+  try {
+    return new RegExp(`^(?:${matcher})$`).test(tool);
+  } catch {
+    return false;
+  }
+}
 
 export type { DispatchEvent } from "./dispatch-handlers.ts";
 
@@ -58,7 +67,6 @@ export interface Handler extends HandlerMeta {
 // with no metadata, fails the typecheck.
 const LOADERS: Record<HandlerName, Handler["load"]> = {
   "cache-cold": () => import("./cache-cold.ts"),
-  "delegation-detector": () => import("./delegation-detector.ts"),
   "quota-steer": () => import("./quota-steer.ts"),
   "escalate-model": () => import("./escalate-model.ts"),
   "safety-net": async (allow) => {

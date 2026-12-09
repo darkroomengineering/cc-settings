@@ -30,7 +30,7 @@ you need that exact workflow.
 | Surface | Claude full profile | Codex full profile |
 |---|---|---|
 | Shared standards | `CLAUDE.md`, `AGENTS.md`, rules, and profiles | Managed block in native `AGENTS.md` plus command policy |
-| Shared skills | All 38 under `~/.claude/skills` | All 38 through `darkroom@cc-settings` |
+| Shared skills | All 24 under `~/.claude/skills` | All 24 through `darkroom@cc-settings` |
 | Role agents | All roles, including the Claude-to-Codex `codex-verifier` | Native role agents except `codex-verifier`, plus the Codex-to-Claude `claude-verifier` |
 | Delegation tiers | Opus 5.5 session, Fable 5.2 advisor and planner; Opus 5.5 for `maestro` and `security-reviewer`, Sonnet 5.5 for read-only fan-out and `implementer`, the session model for `tester` and `deslopper` | One session model; native agents inherit it |
 | Hooks | Full Claude hook set from composed settings | Compatible plugin subset; user reviews trust through `/hooks` |

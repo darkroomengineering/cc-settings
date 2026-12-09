@@ -6,6 +6,7 @@ description: |
   RETURNS: the issue ID and URL, and each change it made.
 disallowedTools: [Edit, Write, NotebookEdit, Agent]
 background: true
+omitClaudeMd: true
 maxTurns: 20
 effort: low
 color: blue

@@ -8,6 +8,8 @@ paths:
 
 > Composition over props drilling.
 
+In a Nulla repo (`AGENTS.md` names Nulla), skip this file and follow Nulla's `README.md`.
+
 ---
 
 ## DO

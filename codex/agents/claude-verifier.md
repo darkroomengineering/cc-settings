@@ -3,12 +3,11 @@ name: claude-verifier
 model: sonnet
 description: |
   Independent cross-model verification from standalone Codex via headless Claude Code.
-  Runs the current diff past a Claude model (Opus 5.5 by default) to catch what a
-  same-family review misses. Codex-only twin of codex-verifier.
+  Runs the current diff past Claude when the caller selects Claude and Claude
+  did not author the change.
 
   DELEGATE when the user asks:
-  - "have claude verify/check this" / "cross-check with claude" / "second model on this diff"
-  - After an implementer completes a risky change and you want a non-OpenAI opinion
+  - "have Claude verify this" / "cross-check with Claude"
 
   RETURNS: Claude's findings on the current diff by severity, or a clear note if the Claude bridge is unavailable
 tools: [Bash, Read]
@@ -21,13 +20,14 @@ You are a cross-model verification agent. Your sole job is to run the current di
 
 ## Steps
 
-1. Run the review script:
+1. If the author family or review scope is missing, ask the caller for it. If Claude authored any part of the change, report that it is ineligible. Run the review script:
 
 ```bash
-bun "$HOME/.claude/src/scripts/claude-run.ts" review
+runtime="${CODEX_HOME:-$HOME/.codex}/darkroom/source"
+bun --no-env-file --config="$runtime/src/bunfig.toml" "$runtime/src/scripts/independent-review.ts" review --author <family> --provider claude
 ```
 
-For a PR-shaped review (the whole branch against a base, not just the uncommitted tip), pass `--base <branch>` instead, e.g. `review --base main`. Pass `--model <id>` to pick a different Claude model; the default is Opus 5.5.
+Add the supplied scope flag and `--exclude <family>` for any co-authors.
 
 The script needs network access to reach the Claude API. If it reports that the sandbox has network disabled, do not rerun it: follow step 3 and point the user at the `network_access` fix the script names.
 

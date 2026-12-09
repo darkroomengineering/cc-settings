@@ -8,11 +8,18 @@ export const ANTIGRAVITY_HOOK_TARGETS = {
   "spawn-cap": "src/hooks/spawn-cap.ts",
   "test-protect": "src/hooks/test-protect.ts",
   "pre-edit-validate": "src/hooks/pre-edit-validate.ts",
-  "delegation-detector": "src/hooks/delegation-detector.ts",
 } as const;
 
 export const ANTIGRAVITY_HOOK_ADAPTER = "src/scripts/antigravity-hook.ts";
 export type AntigravityHookTarget = keyof typeof ANTIGRAVITY_HOOK_TARGETS;
+
+export const ANTIGRAVITY_HOOK_GROUPS = {
+  "run-command": ["safety-net", "test-protect", "config-guard", "visual-proof"],
+  "edit-file": ["test-protect", "pre-edit-validate"],
+} as const satisfies Record<string, readonly AntigravityHookTarget[]>;
+
+export type AntigravityHookGroup = keyof typeof ANTIGRAVITY_HOOK_GROUPS;
+export type AntigravityHookArg = AntigravityHookTarget | AntigravityHookGroup;
 
 /**
  * cmd.exe expands `%VAR%` at parse time and does not rescan the result, so a
@@ -54,7 +61,7 @@ export function antigravityHookDefinition(runtimeRoot: string) {
   if (!isAbsolute(runtimeRoot)) {
     throw new Error(`Antigravity hook root must be absolute: ${runtimeRoot}`);
   }
-  const command = (target: AntigravityHookTarget, timeout: number) => ({
+  const command = (target: AntigravityHookArg, timeout: number) => ({
     type: "command",
     command: shellCommand([
       process.execPath,
@@ -67,22 +74,10 @@ export function antigravityHookDefinition(runtimeRoot: string) {
   });
   return {
     PreToolUse: [
-      {
-        matcher: "^run_command$",
-        hooks: [
-          command("safety-net", 5),
-          command("test-protect", 5),
-          command("config-guard", 5),
-          command("visual-proof", 5),
-        ],
-      },
-      {
-        matcher: "^edit_file$",
-        hooks: [command("test-protect", 5), command("pre-edit-validate", 5)],
-      },
+      { matcher: "^run_command$", hooks: [command("run-command", 5)] },
+      { matcher: "^edit_file$", hooks: [command("edit-file", 5)] },
       { matcher: "^write_file$", hooks: [command("test-protect", 5)] },
       { matcher: "^invoke_subagent$", hooks: [command("spawn-cap", 5)] },
     ],
-    PreInvocation: [command("delegation-detector", 3)],
   };
 }

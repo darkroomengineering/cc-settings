@@ -38,7 +38,7 @@ Start with [the repository README](../README.md) to install and learn the daily 
 | [Architecture reference](./architecture-reference.md) | Maintainers | Reference | Repository components and runtime boundaries |
 | [Thread types](./thread-types.md) | Maintainers and orchestrators | Reference | Base, parallel, chained, fusion, and long-running task shapes |
 | [Parallel batch detection](./parallel-batch-detection.md) | Orchestrators | Reference | How dependency levels determine parallel batches |
-| [Functional DAG](./functional-dag.md) | Planners and reviewers | Canonical | The required dependency diagram for plans |
+| [Functional DAG](./functional-dag.md) | Planners and reviewers | Canonical | The diagram for plans with material dependencies or parallel work |
 | [Enhanced TODOs](./enhanced-todos.md) | Maintainers | Reference | Durable task annotation conventions |
 
 ## Maintain cc-settings

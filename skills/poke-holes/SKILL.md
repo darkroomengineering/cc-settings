@@ -36,23 +36,14 @@ Finder over-reports by design — this is the **superset** of all possible issue
 
 #### Standalone Codex panel
 
-Use three separate native agents instead of the Claude bridge: spawn a fresh
+Use three separate native agents: spawn a fresh
 issue-finder, wait until it finishes, pass its report to a separate disprover,
 then wait until that agent finishes before spawning the judge with both reports.
-Follow the lifecycle above for each role. Skip the Claude cross-model finder
-below.
+Follow the lifecycle above for each role.
 
-#### Cross-model finder (when the Codex bridge is available)
+#### Independent findings
 
-All three agents here are Claude — one model family with shared blind spots, which is the exact self-preferential bias this skill exists to fight. When the Codex bridge is available, add a **non-Claude voice** to the panel by running, in parallel with Agent 1:
-
-```
-Agent(codex-verifier, "Independently find issues in the current diff. Report findings by severity.")
-```
-
-Merge Codex's findings into the finder superset *before* the Adversary stage, so the Adversary challenges the union of both families' issues. (This fits when the verification target is the current diff — the usual post-implementation case. For arbitrary non-diff code, fall back to the all-Claude panel.) The bridge is gated and fails open: if Codex is unavailable, continue with the all-Claude panel — never block on it.
-
-If the `codex-verifier` spawn fails, or it reports that Bash was stripped (forked skill contexts), run `bun "$HOME/.claude/src/scripts/codex-run.ts" review` directly instead — never skip the cross-model pass.
+When the target is a finished diff, use the [independent review route](../../AGENTS.md#code-review-rules) alongside the Finder or reuse an eligible review of the same patch. Give those findings to the Adversary with the Finder's report. Record the provider and patch scope for landing. If no eligible provider is available, report it and continue the panel. For targets without a diff, use the panel.
 
 ### Agent 2: Adversary
 
@@ -111,7 +102,7 @@ Adversary report:
 ## Workflow
 
 1. **Identify scope** — what code/changes need verification
-2. **Run Finder** — collect all potential issues (add the Codex cross-model finder in parallel when the bridge is available)
+2. **Run Finder** — collect potential issues and include the independent findings when available
 3. **Run Adversary** — challenge finder's output
 4. **Run Referee** — judge both outputs
 5. **Report** — present final verdicts in the Output Format below, including its Verdict line

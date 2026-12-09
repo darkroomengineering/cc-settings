@@ -9,7 +9,7 @@ agent: reviewer
 
 ## Standalone Codex host setup
 
-Follow the [native agent workflow](../README.md#native-agent-workflow). Keep the main pass read-only or create a fresh `reviewer`.
+Follow the [native agent workflow](../README.md#native-agent-workflow) when using native agents. Keep the pass read-only.
 
 Run `git branch --show-current`, `git diff --staged --stat`, and `git diff --stat` explicitly.
 
@@ -35,25 +35,17 @@ git diff path/to/file
 
 Past ~200 changed lines, present the walkthrough as a **reading diff** (the real diff, abridged, never a prose-only summary), following the "Reading diffs" protocol in `/review-batch`.
 
-## Standalone Codex review
+## Independent review
 
-Adjudicate the fresh reviewer's findings against the diff and skip the Claude bridge branch below.
+Use the [independent review route](../../AGENTS.md#code-review-rules) if the user asks for an independent pass or the finished change warrants one. Determine which family produced the patch before selecting the provider. If authorship is unknown and the working session did not produce the patch, check what is known and disclose the missing provenance. Reuse an eligible pass on the same diff. If the route is unavailable, report that and continue the local checklist review. Apply the checklist to verify findings and cover checks specific to this repository.
 
-## Cross-model review (when the Codex bridge is available)
-
-This skill runs as the Claude `reviewer` agent, often Claude reviewing a diff Claude just wrote, the self-preferential-bias case. The one cross-model Codex review per PR, `/land`, or direct push (see `CLAUDE-FULL.md` "Claude and Codex routing") covers that case. Run it here only when the user asks or no Codex review has run for this PR (the reviewer has `Bash`, so call the bridge directly):
-
-```bash
-bun "$HOME/.claude/src/scripts/codex-run.ts" review
-```
-
-Codex reads the same diff and returns HIGH / MEDIUM / LOW findings. **Adjudicate every finding before it drives a fix** — Codex produces false positives and stale findings, so its output is a set of claims, not a verdict. Tag each one:
+Adjudicate each external finding before acting on it:
 
 - **confirmed** — you reproduced or traced it in the diff. Only confirmed findings drive a fix or land as Critical.
 - **rejected** — a false positive or stale claim; note the one-line reason you rejected it.
 - **unverified** — you couldn't check it cheaply; surface it as a Suggestion for a human, don't act on it.
 
-Then fold the confirmed findings into the verdict below — map HIGH→Critical, MEDIUM→Warning, LOW→Suggestion. Agreement with your own review raises confidence. The bridge is gated and fails open: if Codex is unavailable, proceed with the Claude review alone.
+Fold confirmed findings into the review verdict using the evidence and severity criteria below. Include the provider and reviewed scope so `/land` can reuse the result.
 
 ## Output Format
 

@@ -1,8 +1,1 @@
-[
-  {
-    "case": "land-linear-issue",
-    "owner": "franco",
-    "expires": "2026-12-29",
-    "reason": "Fails 3 of 3 on main too: the land skill's preamble runs git branch --show-current, the eval sandbox denies Bash, and the skill never loads. Tracked in OSS-357."
-  }
-]
+[]

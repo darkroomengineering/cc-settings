@@ -1,6 +1,6 @@
 ---
 name: build
-description: Build a feature, page, or integration end-to-end with a GO/NO-GO gate. Triggers "build a feature", "implement feature", "add feature", "build integration". Components go to /component.
+description: Build a feature, page, or integration end-to-end. Triggers "build a feature", "implement feature", "add feature", "build integration". Components go to /component.
 context: fork
 ---
 
@@ -9,43 +9,19 @@ context: fork
 ## Standalone Codex
 
 Follow the [Codex documentation lookup](../README.md#documentation-lookup).
-Read `~/.claude/profiles/native-apps.md` at `$CODEX_HOME/darkroom/source/profiles/native-apps.md` (`CODEX_HOME` defaults to `~/.codex`).
+For native UI, find `profiles/native-apps.md` under `$CODEX_HOME/darkroom/source` (`CODEX_HOME` defaults to `~/.codex`).
 
-## Phase 1: Research (GO/NO-GO Gate)
+## Define the outcome
 
-Before any implementation, complete this research phase:
+Identify the acceptance criteria, project conventions, and verification commands before editing. For a ticket, read its acceptance criteria, scope, open questions, and linked kickoff. Resolve questions from the repo where possible. Ask the user when an answer would change the feature, its data contract, or another material outcome. Report concrete blockers with the evidence.
 
-1. **Detect stack** — read `package.json`. `next` dep → satus / Next.js; `react-router` dep → novus / React Router. Note any starter signal (`name` field, `darkroom.starter` marker).
-2. **Understand requirements** — parse what the user actually needs. When the work is a ticket (a Linear or GitHub issue, often a `/stories` ticket), read it in full: its Acceptance criteria are the done list, its Out of scope is a boundary, and its Open questions with no default make the verdict ASK. Read the kickoff it links for the standard Verify commands and the data contract. In Claude Code, when building an agent, bot, assistant, or autonomous job inside a product, read `~/.claude/profiles/durable-agents.md` before implementation. When building UI for a native app on iOS, macOS, Windows, or Android, read `~/.claude/profiles/native-apps.md` and the app's character sheet before implementation.
-3. **Explore codebase** — find existing patterns, similar implementations. Fetch the team-knowledge index and read any note whose title matches the libraries and integrations this feature touches; the fetch command is in docs/knowledge-system.md (fail-open — skip if `gh` is unavailable).
-4. **Fetch docs** — use Context7 in Claude or when configured in Codex; otherwise use the standalone fallback above. Never code from memory.
-5. **Check versions** — read the version the lockfile pins for each library the feature touches, and research that version (AGENTS.md "External Libraries"). `bun info <package>` shows the latest, which matters only for a package you are adding.
-6. **Assess feasibility** — can this be done cleanly within existing architecture?
-7. **Cold-reader check.** Write what you will build as a short spec (behavior, scope, decisions made). You wrote it, so you cannot see the gaps your own context fills. Spawn a general-purpose subagent with `model: "sonnet"` (standalone Codex: a fresh read-only `spawn_agent` worker), not `explore`, whose initial prompt maps the repo and would fill the gaps itself. Paste only the spec text into the prompt below and give it no file paths. List its questions in the verdict. Answer each from the codebase and fold the answer into the spec; a question only the user can answer makes the verdict ASK.
+Check root `AGENTS.md` and the repository's own commands. In Nulla projects, follow Nulla's `README.md`. For web starters, check `package.json` for `next` or `react-router` and for the satus or novus marker. Reuse existing patterns and consult the pinned library documentation where needed. Read relevant team knowledge when it is available. For a product agent or autonomous job in Claude Code, read `~/.claude/profiles/durable-agents.md`. For native UI, read the native-app profile and the app's character sheet.
 
-   ```
-   You are a senior engineer handed this spec to build. You cannot talk to its author and must not open any files.
+A cold reader can reveal gaps when a guess would be expensive to unwind. Give a fresh read-only agent only the short spec (behavior, scope, decisions) and ask which guesses would materially change what gets built. Resolve those questions before the affected work proceeds.
 
-   <spec>
+## Plan proportionately
 
-   List only the questions you would need answered before building it: places where you would have to guess and a wrong guess would change what gets built. For each, give the question and what changes with the answer. Rank them by importance. Skip anything the spec leaves to the builder, anything you could reasonably decide yourself, and wording nits. If nothing important is left, say "nothing important left".
-   ```
-
-**GO/ASK/NO-GO Verdict**: After research, state one of:
-- **GO** — requirements are clear, every cold-reader question is answered in the spec, approach is viable, proceed to implementation.
-- **ASK** — requirements have more than one plausible reading. Run clarifying rounds (through the host's question tool, as the standards and host adapter define it; recommendation first) until no fork is left, then re-issue the verdict. If the user named no Linear issue, the first round also asks whether to create one now (recommended: yes); create it per the `land` skill's "Linear issue" step and put its ID in the branch name. Never open a round only for this: `/land` creates the issue anyway.
-- **NO-GO** — approach has blockers or scope is too large. Report findings and stop.
-
-Do not proceed past this gate without an explicit GO verdict.
-
-## Phase 2: Plan
-
-Create a brief implementation plan, opening with a `## Functional DAG` (recipe-table brace
-diagram — inputs left, operations merging rightward, one terminal verification node; spec:
-`docs/functional-dag.md`), then:
-- Files to create/modify (with stack-correct paths — `lib/hooks/` for satus, `hooks/` for novus, etc.)
-- Key decisions and rationale
-- Dependency order — read off the DAG's columns, not restated by hand
+Name the affected files, consequential choices, and completion checks. Use a [Functional DAG](../../docs/functional-dag.md) when dependencies, rollout order, or parallel ownership need to be visible. A short list is enough for a straightforward sequence.
 
 ### Design red flags
 
@@ -62,15 +38,15 @@ Screen the approach against this table before listing files. The next contributo
 | Reachable internals | Outside code can import a module's private parts | Make that import fail the build |
 | Hand-synced lists | Adding an item means editing several lists | Derive every list from one, or fail the build when they disagree |
 
-## Phase 3: Implement
+## Implement and verify
 
 **Linear.** When the session has a Linear project (a `Linear: team ..., project ...` line at startup, or a mapping found by the `land` skill's "Linear issue" step 2), the work needs an issue before the first commit: use the one the user named, or create it per that step. Start the branch from it (`feat/DR-123-newsletter-form`) so Linear links the PR; `/land` then adds the ID to the PR title and `Fixes DR-123` to the body. No Linear project for the repo: skip this.
 
-Follow standard Maestro workflow: scaffold → implement → test → review.
+Keep cohesive work in one context. Delegate bounded work when it can proceed independently, needs substantial separate context, or benefits from a fresh perspective. Use focused checks during development. Run the repository's applicable checks on the finished change and apply the shared review policy when independent review is warranted.
 
 If `.claude/sync-targets.json` exists at the repo root, check the implementation diff against it. When the diff touches a source but misses its target, use `when` and `how` to update the target in the same PR or explain in the PR body why the update does not apply. If the repo has no mapping and has an obvious settings screen or index, propose a mapping.
 
-Use the right primitives for the stack:
+For satus and novus, use the right primitives for the stack (Nulla repos follow Nulla's `README.md` and native platform primitives):
 
 | Concern | satus (Next.js) | novus (React Router) |
 |---|---|---|
@@ -86,7 +62,7 @@ Use the starter's conventions: CSS modules as `s`, path alias `@/` (satus) or `~
 ## Output
 
 Return a concise summary:
-- **Stack detected**: satus / novus / other (with evidence — e.g. `next ^16.0.0`)
+- **Stack detected**: Nulla / satus / novus / other (with evidence — e.g. `AGENTS.md` Nulla declaration or `next ^16.0.0`)
 - **What was built**: feature description
 - **Files created**: list of new files
 - **Files modified**: list of changed files
@@ -119,17 +95,3 @@ When the work is a ticket (a Linear or GitHub issue), the last block of your fin
 - Every acceptance criterion appears exactly once: under What's implemented, in the Verified by logic, not live bullet (implemented and checked by reading code), or in the Not done bullet (not implemented, or not checked at all). What's implemented lists only criteria you saw working; code that is written but was never run, rendered or tested goes in the Verified by logic, not live bullet. That bullet sits under Notes, never as its own heading, and is required whenever any criterion was not seen working. When nothing was seen working, What's implemented says so.
 - Leave out a Notes bullet that does not apply, never one of the bold labels.
 - The main session posts it: Linear through the `linear` agent's `review-ready` event, GitHub with `gh issue comment`. Do not post it or mark the ticket done.
-
-## Rationalization Counters
-
-If you catch yourself thinking any of the following, STOP — you are skipping the research gate:
-
-| Rationalization | Why It's Wrong |
-|---|---|
-| "I already know how to do this" | The codebase may have existing patterns, wrappers, or conventions you'd miss |
-| "The requirements are obvious" | Obvious requirements have hidden edge cases; the GO/NO-GO gate catches them |
-| "Research would take too long" | Building the wrong thing takes longer than 5 minutes of research |
-| "I'll figure it out as I go" | This leads to mid-implementation pivots that waste context and leave dead code |
-| "It's just a small feature" | Small features in the wrong place create architectural debt |
-| "The user seems impatient" | Shipping broken code is worse than a brief research pause |
-| "Both starters are similar enough" | They diverge on routing, data fetching, mutations, and asset handling. The wrong shape compiles but doesn't fit |

@@ -2,10 +2,9 @@
 
 Detects which tasks can run in parallel by analyzing dependency graphs. Used by maestro and PRD generation.
 
-The human-readable form of the same graph is the Functional DAG every plan opens with
-(`docs/functional-dag.md`) — its columns *are* the topological levels this algorithm
-computes. Draw the DAG, read the batches off its columns, and let this algorithm handle the
-cases too large to eyeball.
+The [Functional DAG](./functional-dag.md) is the human-readable form of the same graph.
+Its columns are the topological levels this algorithm computes. Read parallel batches
+from the columns and use the algorithm when the graph is too large to inspect by hand.
 
 ## Core Algorithm: Kahn's Topological Level Detection
 

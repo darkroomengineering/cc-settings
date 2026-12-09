@@ -111,6 +111,8 @@ test("global install upgrades and rolls back managed files while preserving user
     expect(preview).toContain(join(config, "hooks.json"));
     expect(existsSync(managedRules)).toBe(false);
     await setup();
+    const sentinel = join(home, ".gemini", "cc-settings", "installed.json");
+    expect((await Bun.file(sentinel).json()).repo_path).toBe(resolve(REPO));
     expect(await readFile(skill, "utf8")).toBe("Personal audit");
     expect(await Bun.file(join(config, "hooks.json")).json()).toHaveProperty("darkroom");
     expect(await Bun.file(join(config, "mcp_config.json")).json()).toMatchObject({
@@ -142,10 +144,15 @@ test("global install upgrades and rolls back managed files while preserving user
     ]);
     await writeFile(join(source, "AGENTS.md"), "# Updated standards\n");
     await setup([`--source=${source}`]);
+    expect((await Bun.file(sentinel).json()).repo_path).toBe(resolve(source));
     expect(await readFile(managedRules, "utf8")).toContain("Updated standards");
     await setup(["--rollback"]);
+    expect((await Bun.file(sentinel).json()).repo_path).toBe(resolve(REPO));
     expect(await readFile(managedRules, "utf8")).toBe(original);
 
+    // Older sentinels without repo_path still parse and uninstall cleanly.
+    const { repo_path: _omitted, ...legacyRelease } = await Bun.file(sentinel).json();
+    await writeFile(sentinel, JSON.stringify(legacyRelease));
     await setup(["--uninstall"]);
     expect(existsSync(managedRules)).toBe(false);
     expect(existsSync(join(config, "hooks.json"))).toBe(false);

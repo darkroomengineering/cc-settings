@@ -42,6 +42,11 @@ function usage(): void {
 
 const [, , subcommand, ...rest] = process.argv;
 
+if (process.env.CC_SETTINGS_INDEPENDENT_REVIEW) {
+  console.error("Independent review cannot call another model bridge.");
+  process.exit(2);
+}
+
 if (!subcommand) {
   usage();
   process.exit(2);

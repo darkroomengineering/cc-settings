@@ -1,6 +1,6 @@
 ---
 name: research-sources
-description: Read or search X/Twitter posts, threads and timelines, Reddit, Hacker News, YouTube details and transcripts, public LinkedIn posts and App Store reviews with the rsrc CLI, where web search misses. Triggers "what are people saying on X", "read this tweet", "this Reddit thread", "HN comments", "YouTube transcript", "App Store reviews".
+description: Read or search X/Twitter, Reddit, Hacker News, YouTube transcripts, public LinkedIn, and App Store reviews via the rsrc CLI. Triggers "what are people saying on X", "Reddit thread", "HN comments", "YouTube transcript", "App Store reviews".
 ---
 
 # research-sources (`rsrc`)

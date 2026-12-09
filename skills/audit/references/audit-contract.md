@@ -2,17 +2,11 @@
 
 Single source of truth for the plumbing the `/audit` modes share. Mode-specific hunt categories, prompts, and report templates stay per mode in `SKILL.md`; the sections below are identical by design and must not be re-derived inline. Installed path: `~/.claude/skills/audit/references/audit-contract.md`.
 
-## 1. Cross-model pass (Codex bridge) — gated, fails open
+## 1. Independent advice on audit findings
 
-A whole-repo audit is one model family judging alone, biased toward the abstractions it would have written. When the Codex bridge is available, get an independent read from a different family. There is **no diff** in a whole-repo audit, so use `ask`, not `review`:
+After initial findings exist, use `ask` via the [independent review route](../../../AGENTS.md#code-review-rules) for a second opinion on the prioritized findings. Pass the family that produced them, then supply the mode's question, relevant findings, and just enough evidence to challenge them.
 
-```bash
-bun "$HOME/.claude/src/scripts/codex-run.ts" ask "<the mode's audit prompt>"
-```
-
-Fold Codex's findings into synthesis as a second opinion: where Claude and Codex independently flag the same module, that's **high-conviction**; where they diverge, note the divergence rather than silently dropping it. The bridge is gated and fails open — if Codex is unavailable, proceed with the Claude-only audit.
-
-If you route this through the `codex-verifier` agent and the spawn fails, fall back to the `ask` invocation above directly — never skip the cross-model pass.
+Check the advice against the evidence and disclose disagreements. Record the provider used, or report that the independent pass was unavailable and continue synthesizing the audit.
 
 ## 2. team-knowledge reconciliation — gated, fails open
 

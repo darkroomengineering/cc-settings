@@ -53,18 +53,24 @@ function parseJson(raw: string): unknown {
  *  from destructuring a non-object. A valid-but-empty payload (`{}`) parses fine
  *  and intentionally skips the env fallbacks — well-formed input with missing
  *  fields means "the event really had no fields", not "look elsewhere". */
-export function parseHookInput<T extends Record<string, unknown>>(
-  raw: string,
+function hookInputFromParsed<T extends Record<string, unknown>>(
+  parsed: unknown,
   envFallbacks?: Partial<Record<keyof T & string, string>>,
 ): Partial<T> {
-  const parsed = parseJson(raw);
-  if (isPlainObject(parsed)) return parsed as Partial<T>;
+  if (isPlainObject(parsed)) return { ...parsed } as Partial<T>;
   if (!envFallbacks) return {};
   const out: Record<string, unknown> = {};
   for (const [k, envVar] of Object.entries(envFallbacks)) {
     if (envVar && process.env[envVar]) out[k] = process.env[envVar];
   }
   return out as Partial<T>;
+}
+
+export function parseHookInput<T extends Record<string, unknown>>(
+  raw: string,
+  envFallbacks?: Partial<Record<keyof T & string, string>>,
+): Partial<T> {
+  return hookInputFromParsed(parseJson(raw), envFallbacks);
 }
 
 /** Read the stdin JSON payload through parseHookInput. */
@@ -173,10 +179,9 @@ export function withStateLockSync<T>(name: string, operation: () => T, tmpDir = 
  *  payload is empty, unparseable, or not an object; the Codex shim
  *  (scripts/codex-hook.ts) sets them. Returns {} when neither source has input —
  *  fail-open: missing input must never produce a block. */
-export function parseToolInput<T>(raw: string): Partial<T> {
-  const payload = parseJson(raw);
+function toolInputFromParsed<T>(payload: unknown): Partial<T> {
   if (isPlainObject(payload)) {
-    return (isPlainObject(payload.tool_input) ? payload.tool_input : {}) as Partial<T>;
+    return (isPlainObject(payload.tool_input) ? { ...payload.tool_input } : {}) as Partial<T>;
   }
   const fromEnv = parseJson(process.env.TOOL_INPUT ?? "");
   const out: Record<string, unknown> = isPlainObject(fromEnv) ? { ...fromEnv } : {};
@@ -187,6 +192,10 @@ export function parseToolInput<T>(raw: string): Partial<T> {
     }
   }
   return out as Partial<T>;
+}
+
+export function parseToolInput<T>(raw: string): Partial<T> {
+  return toolInputFromParsed(parseJson(raw));
 }
 
 /** Read the stdin payload's tool input through parseToolInput. */
@@ -295,6 +304,15 @@ export interface CapturedIO extends HookIO {
 /** A HookIO over an already-read payload that collects output instead of printing it. */
 export function captureIO(raw: string): CapturedIO {
   let closed = false;
+  let hasParsed = false;
+  let parsed: unknown;
+  const getParsed = () => {
+    if (!hasParsed) {
+      hasParsed = true;
+      parsed = parseJson(raw);
+    }
+    return parsed;
+  };
   const contexts: string[] = [];
   const asks: string[] = [];
   const notices: string[] = [];
@@ -305,8 +323,8 @@ export function captureIO(raw: string): CapturedIO {
     close: () => {
       closed = true;
     },
-    hookInput: async (envFallbacks) => parseHookInput(raw, envFallbacks),
-    toolInput: async () => parseToolInput(raw),
+    hookInput: async (envFallbacks) => hookInputFromParsed(getParsed(), envFallbacks),
+    toolInput: async () => toolInputFromParsed(getParsed()),
     context: (_hookEventName, text) => {
       if (!closed) contexts.push(text);
     },

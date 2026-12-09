@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { existsSync } from "node:fs";
 import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -52,6 +53,9 @@ test("the package carries the shared skills and agents, rules, hooks and MCP ser
     expect(hooks.darkroom.PreToolUse[0].hooks[0].command).toContain(
       join(destination, "src", "scripts", "antigravity-hook.ts"),
     );
+    expect(existsSync(join(destination, "node_modules"))).toBe(false);
+    expect(existsSync(join(destination, "package.json"))).toBe(false);
+    expect(existsSync(join(destination, "bun.lock"))).toBe(false);
     expect(JSON.parse(await read("mcp_config.json"))).toEqual({
       mcpServers: {
         figma: { serverUrl: "https://mcp.figma.com/mcp" },
