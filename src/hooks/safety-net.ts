@@ -4486,14 +4486,12 @@ function checkSecretPrinters(c: ParsedShellCommand, out: StdoutRoute, cmd: strin
 
   const dash = c.args.indexOf("--");
   const flags = dash === -1 ? c.args : c.args.slice(0, dash);
-  let format = c.env.OP_FORMAT ?? "";
   const positionals: string[] = [];
   for (let i = 0; i < flags.length; i++) {
     const a = flags[i] as string;
     const [flag = "", attached] = a.split(/=(.*)/s);
     if (OP_VALUE_FLAGS.has(flag)) {
-      const value = attached ?? flags[++i] ?? "";
-      if (flag === "--format") format = value;
+      if (attached === undefined) i++;
     } else if (!a.startsWith("-")) {
       positionals.push(a.toLowerCase());
     }
@@ -4507,16 +4505,16 @@ function checkSecretPrinters(c: ParsedShellCommand, out: StdoutRoute, cmd: strin
   if (sub === "inject" && !writesOutFile(flags)) {
     say("op inject without -o", "write the file with op inject -i <template> -o <file>");
   }
-  if (
-    sub === "item" &&
-    verb === "get" &&
-    (format.toLowerCase() === "json" ||
-      flags.some((f) => /^--(?:reveal|otp|fields)(?:=|$)/.test(f)))
-  ) {
+  // Every op item get prints values: a note body and other plain fields show
+  // even without --reveal. Find items with op item list, which prints titles only.
+  if (sub === "item" && verb === "get") {
     say(
-      "op item get with --reveal, --fields, --otp or --format json",
-      "pipe it into the command that needs it, capture it in a variable, or use op run",
+      "op item get",
+      "find items with op item list; pipe a value into the command that needs it, capture it in a variable, or use op run",
     );
+  }
+  if (sub === "document" && verb === "get" && !writesOutFile(flags)) {
+    say("op document get without --out-file", "write it to a file with --out-file <path>");
   }
 }
 

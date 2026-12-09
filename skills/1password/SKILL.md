@@ -9,7 +9,7 @@ description: Load secrets from 1Password into processes without reading them, wi
 
 Never read a secret value into the conversation. A value goes from 1Password straight into the process that uses it. You handle references (`op://<Vault>/<Item>/<field>`), never values.
 
-The Safety Net blocks the commands that would print a value: `op read`, `op inject` without `-o`, `op item get` with `--reveal`, `--fields`, `--otp` or `--format json`, `op run --no-masking`, `printenv` of a secret-looking name, and environment dumps (`env`, `printenv`, `export -p`, `set`) unless a later pipe stage keeps only the names (`env | cut -d= -f1 | grep ANTHROPIC`). It checks the command inside `op run ... -- <cmd>` like any other. When one blocks, use the flow below instead of rewording the command.
+The Safety Net blocks the commands that would print a value: `op read`, `op inject` without `-o`, every `op item get` (a note body prints even without `--reveal`; find items with `op item list`), `op document get` without `--out-file`, `op run --no-masking`, `printenv` of a secret-looking name, and environment dumps (`env`, `printenv`, `export -p`, `set`) unless a later pipe stage keeps only the names (`env | cut -d= -f1 | grep ANTHROPIC`). It checks the command inside `op run ... -- <cmd>` like any other. When one blocks, use the flow below instead of rewording the command.
 
 ## Setup
 
