@@ -52,7 +52,7 @@ describe("agents/linear.md merged event", () => {
   test("an automatic Done with open items goes back to In Review with the revert comment", () => {
     const steps = mergedSteps();
     expect(steps).toMatch(
-      /Open items and the status is Done, with no earlier revert comment: set it to the hold state, In Review/,
+      /Open items and the status is Done, with no such revert comment: set it to the hold state, In Review/,
     );
     expect(steps).toContain(
       "`Merged: <url>. Still open before Done: <the items>. Reverted the GitHub integration's automatic Done.`",
@@ -62,14 +62,17 @@ describe("agents/linear.md merged event", () => {
   test("open items with any other status move to the hold state with the hold comment", () => {
     const steps = mergedSteps();
     expect(steps).toMatch(
-      /Open items and any other status: set it to the hold state when it is not there already/,
+      /Open items and any other status except Canceled or Duplicate: set it to the hold state when it is not there already/,
     );
     expect(steps).toContain("`Merged: <url>. Still open before Done: <the items>`");
+    expect(steps).toMatch(
+      /re-read the status once after commenting; if it is Done now, apply step 5/,
+    );
   });
 
-  test("a person's Done after an earlier revert is left alone, keyed on the revert comment", () => {
+  test("a person's Done after a revert in this review cycle is left alone", () => {
     expect(mergedSteps()).toMatch(
-      /already says `Reverted the GitHub integration's automatic Done`: a person set Done after that revert\. Leave it Done/,
+      /a comment after the latest closing comment already says `Reverted the GitHub integration's automatic Done`: a person set Done after that revert\. Leave it Done/,
     );
   });
 

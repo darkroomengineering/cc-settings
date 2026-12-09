@@ -44,9 +44,9 @@ For `merged`, the GitHub integration often sets Done on merge before you run, so
 1. Read the issue's current status with `get_issue`.
 2. Read the latest closing comment and every comment after it. Items are open when the closing comment lists "Verified by logic, not live" items and no later comment says they were seen working.
 3. No open items: set Done if it is not already, and comment `Merged: <url>`.
-4. Open items, the status is Done, and an earlier comment already says `Reverted the GitHub integration's automatic Done`: a person set Done after that revert. Leave it Done, post nothing, and report it. Check this before any status write.
-5. Open items and the status is Done, with no earlier revert comment: set it to the hold state, In Review (the team's first "started" state when it has no In Review), and comment `Merged: <url>. Still open before Done: <the items>. Reverted the GitHub integration's automatic Done.` Re-read the status once after commenting; if it is Done again, set it back once more and report it.
-6. Open items and any other status: set it to the hold state when it is not there already, and comment `Merged: <url>. Still open before Done: <the items>`.
+4. Open items, the status is Done, and a comment after the latest closing comment already says `Reverted the GitHub integration's automatic Done`: a person set Done after that revert. Leave it Done, post nothing, and report it. Check this before any status write.
+5. Open items and the status is Done, with no such revert comment: set it to the hold state, In Review (the team's first "started" state when it has no In Review), and comment `Merged: <url>. Still open before Done: <the items>. Reverted the GitHub integration's automatic Done.` Re-read the status once after commenting; if it is Done again, set it back once more and report it.
+6. Open items and any other status except Canceled or Duplicate: set it to the hold state when it is not there already, and comment `Merged: <url>. Still open before Done: <the items>`. GitHub may set Done after you run, so re-read the status once after commenting; if it is Done now, apply step 5.
 
 For `review-ready`, never move the issue to Done: a closing comment with "Verified by logic, not live" items means someone still has to see it work.
 
