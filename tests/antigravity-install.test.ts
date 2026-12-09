@@ -123,6 +123,10 @@ test("global install upgrades and rolls back managed files while preserving user
         "command(git push --force)",
       );
     }
+    expect((await Bun.file(settings).json()).statusLine).toMatchObject({
+      type: "command",
+      command: expect.stringContaining("--host=antigravity"),
+    });
 
     const original = await readFile(managedRules, "utf8");
     // Same shipped package can be reinstalled from an updated checkout at the same version.
@@ -334,6 +338,35 @@ test.skipIf(process.platform === "win32")(
   },
   30_000,
 );
+
+test("preserves a user-owned statusLine and detects edits to a managed statusLine", async () => {
+  const { home, cliConfig, setup } = await fixture();
+  try {
+    await mkdir(cliConfig, { recursive: true });
+    const settings = join(cliConfig, "settings.json");
+    const customStatusLine = { type: "command", command: "~/.gemini/my-statusline.sh" };
+    await writeFile(settings, JSON.stringify({ statusLine: customStatusLine }));
+    await setup();
+    expect((await Bun.file(settings).json()).statusLine).toEqual(customStatusLine);
+    await setup(["--uninstall"]);
+    expect(await Bun.file(settings).json()).toEqual({ statusLine: customStatusLine });
+
+    // Remove user statusLine so cc-settings owns it, then edit it and verify uninstall stops.
+    await rm(settings);
+    await setup();
+    const installed = await Bun.file(settings).json();
+    expect(installed.statusLine.command).toContain("--host=antigravity");
+    await writeFile(
+      settings,
+      JSON.stringify({ ...installed, statusLine: { type: "command", command: "edited" } }),
+    );
+    expect(await setup(["--uninstall"], "antigravity", 1)).toContain(
+      "Antigravity managed entry was edited",
+    );
+  } finally {
+    await rm(home, { recursive: true, force: true });
+  }
+});
 
 test("uninstall removes the deny array it added to an existing permissions object", async () => {
   const { home, cliConfig, setup } = await fixture();

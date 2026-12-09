@@ -1,7 +1,7 @@
 import { cp, mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { z } from "zod";
-import { antigravityHookDefinition } from "./antigravity-hooks.ts";
+import { antigravityHookDefinition, antigravityStatusLineDefinition } from "./antigravity-hooks.ts";
 import { assertAntigravityRuleSize, buildAntigravityPackage } from "./antigravity-package.ts";
 import {
   antigravityPermissionDeny,
@@ -23,7 +23,7 @@ import {
 } from "./antigravity-state.ts";
 import { lstatOrNull } from "./codex-install-state.ts";
 import { atomicWriteJson, readJsonOrNull } from "./json-io.ts";
-import { createInstallBackupId, isWindows, whichCommand } from "./platform.ts";
+import { createInstallBackupId, whichCommand } from "./platform.ts";
 
 export function antigravityCliAvailable(): boolean {
   return whichCommand("agy") !== null;
@@ -276,6 +276,7 @@ async function transition(current: Snapshot, desired: Snapshot, restoring: boole
       hooks: next?.hooks.values ?? {},
       mcp: next?.mcp.values ?? {},
       permissions: next?.permissions.values ?? {},
+      statusLine: next?.statusLine?.values ?? {},
     },
     restoring,
   );
@@ -285,6 +286,7 @@ async function transition(current: Snapshot, desired: Snapshot, restoring: boole
     hooks: settings.hooks.owned,
     mcp: settings.mcp.owned,
     permissions: settings.permissions.owned,
+    statusLine: settings.statusLine,
   };
   const enabled = desired.enabled ?? current.enabled;
   const pending = await safeAntigravityPath(PENDING_PATH, "file");
@@ -335,7 +337,7 @@ async function transition(current: Snapshot, desired: Snapshot, restoring: boole
       }
       if (expected) await verifyCopy(unit.destination, expected, "installed file");
     }
-    for (const setting of Object.values(settings)) {
+    for (const setting of [settings.hooks, settings.mcp, settings.permissions]) {
       await setting.apply();
       undo.push(setting.undo);
     }
@@ -467,12 +469,7 @@ export function dryRunAntigravity(): string[] {
         "config/mcp_config.json",
         RUNTIME_PATH,
       ].map((path) => join(root, path));
-  return [
-    ...surfaces,
-    ...(isWindows() ? [] : [join(root, "antigravity-cli/settings.json")]),
-    sentinel,
-    backups,
-  ];
+  return [...surfaces, join(root, "antigravity-cli/settings.json"), sentinel, backups];
 }
 
 export async function installAntigravity(
@@ -550,5 +547,6 @@ async function prepareAntigravityRelease(
     hooks: owned(hooks),
     mcp: owned(mcp),
     permissions: owned(await antigravityPermissionDeny(sourceDir)),
+    statusLine: owned({ statusLine: antigravityStatusLineDefinition(installRoot) }),
   });
 }

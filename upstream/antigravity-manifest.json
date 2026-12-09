@@ -9,7 +9,7 @@
     "skills/*/SKILL.md (shared skills; /skills reload in CLI)",
     "hooks.json (plugin) and ~/.gemini/config/hooks.json (fallback): PreToolUse, PreInvocation, matcher regex, command hooks, JSON decision deny",
     "mcp_config.json (plugin) and ~/.gemini/config/mcp_config.json (fallback): mcpServers (Streamable HTTP serverUrl/headers, stdio command/args/env/cwd)",
-    "~/.gemini/antigravity-cli/settings.json: permissions.deny (command(<prefix>) rules)",
+    "~/.gemini/antigravity-cli/settings.json: permissions.deny (command(<prefix>) rules), statusLine (type, command)",
     "agy CLI plugin commands: agy plugin validate, agy plugin install, agy plugin uninstall, agy plugin list"
   ],
   "notes": [

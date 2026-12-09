@@ -9,8 +9,12 @@ import { isWindows } from "./platform.ts";
 type Json = z.infer<ReturnType<typeof z.json>>;
 const jsonObject = z.record(z.string(), z.json());
 type JsonObject = Record<string, Json>;
-type Surface = "hooks" | "mcp" | "permissions";
-type SharedValues = Record<Surface, JsonObject>;
+interface SharedValues {
+  hooks: JsonObject;
+  mcp: JsonObject;
+  permissions: JsonObject;
+  statusLine: JsonObject;
+}
 
 const sharedPaths = {
   hooks: "config/hooks.json",
@@ -96,7 +100,7 @@ export async function planAntigravitySettingsRecovery(
 }
 
 async function planSettings(
-  surface: Surface,
+  surface: "hooks" | "mcp",
   previous: OwnedSettings | undefined,
   desired: JsonObject,
   restoring: boolean,
@@ -113,21 +117,13 @@ async function planSettings(
   const path = await safeAntigravityPath(sharedPaths[surface], "file");
   const original = await readText(path);
   const document = original === null ? {} : jsonObject.parse(JSON.parse(original));
-  const container =
-    surface === "permissions" ? "permissions" : surface === "mcp" ? "mcpServers" : null;
+  const container = surface === "mcp" ? "mcpServers" : null;
   const nested = container
     ? Object.hasOwn(document, container)
       ? jsonObject.parse(document[container])
       : {}
     : document;
-  const deny =
-    surface === "permissions" && Object.hasOwn(nested, "deny")
-      ? z.array(z.string()).parse(nested.deny)
-      : [];
-  const existing: JsonObject =
-    surface === "permissions"
-      ? Object.fromEntries(deny.map((rule) => [rule, true]))
-      : { ...nested };
+  const existing: JsonObject = { ...nested };
 
   for (const [key, value] of Object.entries(previous?.values ?? {})) {
     if (Object.hasOwn(existing, key) && !Bun.deepEquals(existing[key], value)) {
@@ -149,18 +145,9 @@ async function planSettings(
   const createdFile = previous?.createdFile || original === null;
   const createdContainer =
     previous?.createdContainer || (container !== null && !Object.hasOwn(document, container));
-  const createdDeny =
-    surface === "permissions" && (previous?.createdDeny || !Object.hasOwn(nested, "deny"));
   const updated = { ...existing, ...values };
   let next: JsonObject;
-  if (surface === "permissions") {
-    const remainingDeny = deny.filter((rule) => !Object.hasOwn(previous?.values ?? {}, rule));
-    const nextDeny = [...remainingDeny, ...Object.keys(values)];
-    const permissions: JsonObject = { ...nested, deny: nextDeny };
-    if (!nextDeny.length && createdDeny) delete permissions.deny;
-    next = { ...document, permissions };
-    if (!Object.keys(permissions).length && createdContainer) delete next.permissions;
-  } else if (container) {
+  if (container) {
     next = { ...document, [container]: updated };
     if (!Object.keys(updated).length && createdContainer) delete next[container];
   } else {
@@ -173,10 +160,125 @@ async function planSettings(
       : `${JSON.stringify(next, null, 2)}\n`;
   const mode = original !== null && encoded === null ? (await stat(path)).mode & 0o777 : undefined;
   return {
-    owned: { values, createdFile, createdContainer, ...(createdDeny && { createdDeny }) },
+    owned: { values, createdFile, createdContainer },
     change: original === encoded ? null : { before: original, after: encoded, mode },
     apply: () => replaceSettings(path, original, encoded),
     undo: () => replaceSettings(path, encoded, original, mode),
+  };
+}
+
+async function planCliSettings(
+  previousPermissions: OwnedSettings | undefined,
+  previousStatusLine: OwnedSettings | undefined,
+  desiredPermissions: JsonObject,
+  desiredStatusLine: JsonObject,
+  restoring: boolean,
+): Promise<{ cli: PlannedSettings; statusLine: OwnedSettings }> {
+  const unchanged = async () => {};
+  const emptyOwned: OwnedSettings = { values: {}, createdFile: false, createdContainer: false };
+  if (
+    !Object.keys(desiredPermissions).length &&
+    !Object.keys(previousPermissions?.values ?? {}).length &&
+    !Object.keys(desiredStatusLine).length &&
+    !Object.keys(previousStatusLine?.values ?? {}).length
+  ) {
+    return {
+      cli: { owned: emptyOwned, change: null, apply: unchanged, undo: unchanged },
+      statusLine: emptyOwned,
+    };
+  }
+  const path = await safeAntigravityPath(sharedPaths.permissions, "file");
+  const original = await readText(path);
+  const document = original === null ? {} : jsonObject.parse(JSON.parse(original));
+  const createdFile = Boolean(
+    previousPermissions?.createdFile || previousStatusLine?.createdFile || original === null,
+  );
+
+  // 1. permissions.deny
+  const hasPermWork =
+    Object.keys(desiredPermissions).length > 0 ||
+    Object.keys(previousPermissions?.values ?? {}).length > 0;
+  const nested = Object.hasOwn(document, "permissions")
+    ? jsonObject.parse(document.permissions)
+    : {};
+  const deny = Object.hasOwn(nested, "deny") ? z.array(z.string()).parse(nested.deny) : [];
+  const existingDeny: JsonObject = Object.fromEntries(deny.map((rule) => [rule, true]));
+  for (const [key, value] of Object.entries(previousPermissions?.values ?? {})) {
+    if (Object.hasOwn(existingDeny, key) && !Bun.deepEquals(existingDeny[key], value)) {
+      throw new Error(`Antigravity managed entry was edited: ${path} (${key})`);
+    }
+    delete existingDeny[key];
+  }
+  const permValues: JsonObject = {};
+  for (const [key, value] of Object.entries(desiredPermissions)) {
+    if (Object.hasOwn(existingDeny, key)) {
+      if (restoring) throw new Error(`Antigravity rollback would replace ${path} (${key})`);
+      console.log(`Preserved user Antigravity entry: ${path} (${key})`);
+      continue;
+    }
+    Object.defineProperty(permValues, key, { value, enumerable: true });
+  }
+  const createdContainer = Boolean(
+    previousPermissions?.createdContainer ||
+      (hasPermWork && !Object.hasOwn(document, "permissions")),
+  );
+  const createdDeny = Boolean(
+    previousPermissions?.createdDeny || (hasPermWork && !Object.hasOwn(nested, "deny")),
+  );
+  const next: JsonObject = { ...document };
+  if (hasPermWork) {
+    const remainingDeny = deny.filter(
+      (rule) => !Object.hasOwn(previousPermissions?.values ?? {}, rule),
+    );
+    const nextDeny = [...remainingDeny, ...Object.keys(permValues)];
+    const permissions: JsonObject = { ...nested, deny: nextDeny };
+    if (!nextDeny.length && createdDeny) delete permissions.deny;
+    if (!Object.keys(permissions).length && createdContainer) delete next.permissions;
+    else next.permissions = permissions;
+  }
+
+  // 2. top-level statusLine
+  const ownedStatusLine = previousStatusLine?.values ?? {};
+  for (const [key, value] of Object.entries(ownedStatusLine)) {
+    if (Object.hasOwn(next, key) && !Bun.deepEquals(next[key], value)) {
+      throw new Error(`Antigravity managed entry was edited: ${path} (${key})`);
+    }
+    delete next[key];
+  }
+  const statusLineValues: JsonObject = {};
+  for (const [key, value] of Object.entries(desiredStatusLine)) {
+    if (Object.hasOwn(next, key)) {
+      if (restoring) throw new Error(`Antigravity rollback would replace ${path} (${key})`);
+      console.log(`Preserved user Antigravity entry: ${path} (${key})`);
+      continue;
+    }
+    Object.defineProperty(statusLineValues, key, { value, enumerable: true });
+    next[key] = value;
+  }
+
+  const encoded = Bun.deepEquals(next, document)
+    ? original
+    : createdFile && !Object.keys(next).length
+      ? null
+      : `${JSON.stringify(next, null, 2)}\n`;
+  const mode = original !== null && encoded === null ? (await stat(path)).mode & 0o777 : undefined;
+  return {
+    cli: {
+      owned: {
+        values: permValues,
+        createdFile,
+        createdContainer,
+        ...(createdDeny && { createdDeny }),
+      },
+      change: original === encoded ? null : { before: original, after: encoded, mode },
+      apply: () => replaceSettings(path, original, encoded),
+      undo: () => replaceSettings(path, encoded, original, mode),
+    },
+    statusLine: {
+      values: statusLineValues,
+      createdFile,
+      createdContainer: false,
+    },
   };
 }
 
@@ -185,14 +287,17 @@ export async function planAntigravitySettings(
   desired: SharedValues,
   restoring: boolean,
 ) {
+  const { cli, statusLine } = await planCliSettings(
+    previous?.permissions,
+    previous?.statusLine,
+    desired.permissions,
+    desired.statusLine,
+    restoring,
+  );
   return {
     hooks: await planSettings("hooks", previous?.hooks, desired.hooks, restoring),
     mcp: await planSettings("mcp", previous?.mcp, desired.mcp, restoring),
-    permissions: await planSettings(
-      "permissions",
-      previous?.permissions,
-      desired.permissions,
-      restoring,
-    ),
+    permissions: cli,
+    statusLine,
   };
 }
