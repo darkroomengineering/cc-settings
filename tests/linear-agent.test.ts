@@ -42,25 +42,35 @@ describe("agents/linear.md merged event", () => {
   test("the steps read the current status before deciding", () => {
     const steps = mergedSteps();
     const read = steps.indexOf("current status with `get_issue`");
-    const revert = steps.indexOf("set it back to In Review");
+    const guard = steps.indexOf("a person set Done after that revert");
+    const revert = steps.indexOf("set it to the hold state, In Review");
     expect(read).toBeGreaterThan(-1);
-    expect(revert).toBeGreaterThan(read);
+    expect(guard).toBeGreaterThan(read);
+    expect(revert).toBeGreaterThan(guard);
   });
 
-  test("an automatic Done with open items goes back to In Review with the hold comment", () => {
+  test("an automatic Done with open items goes back to In Review with the revert comment", () => {
     const steps = mergedSteps();
-    expect(steps).toMatch(/Open items and the status is Done: set it back to In Review/);
+    expect(steps).toMatch(
+      /Open items and the status is Done, with no earlier revert comment: set it to the hold state, In Review/,
+    );
     expect(steps).toContain(
       "`Merged: <url>. Still open before Done: <the items>. Reverted the GitHub integration's automatic Done.`",
     );
   });
 
-  test("open items with a status other than Done stay in review with the hold comment", () => {
-    expect(mergedSteps()).toContain("`Merged: <url>. Still open before Done: <the items>`");
+  test("open items with any other status move to the hold state with the hold comment", () => {
+    const steps = mergedSteps();
+    expect(steps).toMatch(
+      /Open items and any other status: set it to the hold state when it is not there already/,
+    );
+    expect(steps).toContain("`Merged: <url>. Still open before Done: <the items>`");
   });
 
-  test("a person's Done after an earlier revert is left alone", () => {
-    expect(mergedSteps()).toMatch(/revert at most once per issue/);
+  test("a person's Done after an earlier revert is left alone, keyed on the revert comment", () => {
+    expect(mergedSteps()).toMatch(
+      /already says `Reverted the GitHub integration's automatic Done`: a person set Done after that revert\. Leave it Done/,
+    );
   });
 
   test("Idempotence allows the merged revert as its one backward move", () => {
