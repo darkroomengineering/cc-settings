@@ -665,6 +665,22 @@ CRLF is treated as a continuation even where Bash splits the line.
   `.env` suffixes. A broader
   `.env.*` deny would also cover `.env.example` because an allow cannot
   override a deny. Other suffixes stay readable through the Read tool.
+- Safety-net blocks `op read`, `op inject` without `-o`, every `op item get`
+  (a note body prints even without `--reveal`), `op document get` without
+  `--out-file`, `op run --no-masking`
+  and `printenv` of a secret-looking name when their output would reach the
+  terminal. Output that goes into a `$(...)` or backtick substitution, a pipe,
+  or a file passes, so a capture that is printed anyway
+  (`echo "$(op read ...)"`, `op read ... | cat`) is not caught, and neither is
+  `echo $TOKEN`. A dump of the whole environment (bare `env`, `printenv`,
+  `export`, `export -p`, `set`) is blocked through a pipe as well, unless a
+  later stage keeps only the names (`cut -d= -f1`, `sed 's/=.*//'`,
+  `awk -F= '{print $1}'`, `grep -o '^[A-Z_]*'`). Those stages work line by
+  line, so the second and later lines of a multi-line value still print;
+  `declare -x` and `typeset` are not checked. `op run [flags] -- CMD` is checked
+  as CMD, so every other rule applies to the wrapped command. `.env.op`
+  files hold `op://` references only, so reading and committing them is
+  allowed; the staged-content scan still checks them.
 - `dotenvx run -- env` can print decrypted values from the child process.
   Safety-net's flat scan for dotenvx and secret readers can also flag text
   that mentions a command without running it, including commit messages.

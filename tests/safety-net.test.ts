@@ -1335,7 +1335,7 @@ describe("TS safety-net — reader programs and patterns are not file operands",
     ],
     [
       "pipeline reader arguments stay with their command",
-      "env | grep -iE 'ANTHROPIC|CLAUDE_CODE' | head -c 300 file.json",
+      "env | cut -d= -f1 | grep -iE 'ANTHROPIC|CLAUDE_CODE' | head -c 300 file.json",
     ],
     ["explicit grep fragment", "grep -e 'process\\.env\\.\\|allowlist' README.md"],
     ["attached grep fragment", "grep -eprocess\\.env README.md"],
@@ -1748,6 +1748,168 @@ describe("TS safety-net — dotenvx commands that keep secrets hidden → ALLOW"
     ["--log-level before run", "dotenvx --log-level debug run -- node app.js"],
     ["sh -c running dotenvx run", "sh -c 'dotenvx run -- node app.js'"],
     ["upper-case run", "DOTENVX run -- node app.js"],
+  ] as const) {
+    test(name, () => expectAllow(cmd));
+  }
+});
+
+describe("TS safety-net — 1Password and env output that reaches the transcript → BLOCK", () => {
+  for (const [name, cmd] of [
+    ["op read", "op read op://Client/App/API_KEY"],
+    ["op read quoted", 'op read "op://Client/app-production-envs/API_KEY"'],
+    ["op read then another command", "op read op://a/b/c ; echo done"],
+    ["op read in an && chain", "cd app && op read op://a/b/c"],
+    ["op read with -n", "op read -n op://a/b/c"],
+    ["op read with a global flag first", "op --account darkroom read op://a/b/c"],
+    ["op read stderr to a file", "op read op://a/b/c 2>/dev/null"],
+    ["op read stdout onto stderr", "op read op://a/b/c >&2"],
+    ["op read to /dev/stdout", "op read op://a/b/c > /dev/stdout"],
+    ["op read in a subshell", "(op read op://a/b/c)"],
+    ["op read in process substitution", "diff <(op read op://a/b/c) local.txt"],
+    ["op read behind sudo", "sudo op read op://a/b/c"],
+    ["op read behind env assignment", "OP_ACCOUNT=x op read op://a/b/c"],
+    ["op read inside bash -c", "bash -c 'op read op://a/b/c'"],
+    ["upper-case op", "OP read op://a/b/c"],
+    ["op item get --reveal", "op item get App --reveal"],
+    ["op item get --fields", "op item get App --fields label=password"],
+    ["op item get --fields=", "op item get App --fields=label=password"],
+    ["op item get --otp", "op item get App --otp"],
+    ["op item get --format json", "op item get App --format json"],
+    ["op item get --format=json", "op item get App --format=json"],
+    ["op item get with a global --format", "op --format json item get App"],
+    ["op item get with OP_FORMAT", "OP_FORMAT=json op item get App"],
+    ["op item get without flags", "op item get App"],
+    ["op item get --format human-readable", "op item get App --format human-readable"],
+    ["op document get to stdout", "op document get Doc"],
+    ["op item get past --vault", "op item --vault Client get App --reveal"],
+    ["op inject to stdout", "op inject -i .env.op"],
+    ["op inject from stdin", "cat template.yml | op inject"],
+    ["op run --no-masking", "op run --no-masking --env-file .env.op -- bun dev"],
+    ["op inject with a joined -i value holding an o", "op inject -iconfig.tpl"],
+    ["op.exe read", "op.exe read op://a/b/c"],
+    ["bare printenv", "printenv"],
+    ["printenv of a token", "printenv GITHUB_TOKEN"],
+    ["printenv of a key", "printenv OPENAI_API_KEY"],
+    ["printenv of a password", "printenv DB_PASSWORD"],
+    ["printenv of a credential among others", "printenv HOME AWS_CREDENTIALS"],
+    ["printenv -0", "printenv -0"],
+    ["bare env", "env"],
+    ["env -u", "env -u FOO"],
+    ["env with only assignments", "env FOO=1"],
+    ["/usr/bin/env", "/usr/bin/env"],
+    ["sudo env", "sudo env"],
+    ["env after a cd", "cd app && env"],
+    ["env piped into grep", "env | grep -iE 'ANTHROPIC|CLAUDE_CODE' | head -c 300 file.json"],
+    ["env piped into wc", "env | wc -l"],
+    ["env piped into sort", "env | sort"],
+    ["printenv piped", "printenv | sort"],
+    ["printenv piped into grep", "printenv | grep TOKEN"],
+    ["bare export", "export"],
+    ["export -p", "export -p"],
+    ["export -p piped", "export -p | grep KEY"],
+    ["bare set", "set"],
+    ["set piped", "set | grep TOKEN"],
+    ["env cut on another field", "env | cut -d= -f2"],
+    ["env cut on another delimiter", "env | cut -d: -f1"],
+    ["env sed that keeps the value", "env | sed 's/^/x/'"],
+    ["env awk printing the value", "env | awk -F= '{print $2}'"],
+    ["env grep -o of a value pattern", "env | grep -o 'KEY=.*'"],
+    ["env grep -o of a name and value", "env | grep -o '^[A-Z_]*=[a-z]*'"],
+    ["env grep without -o", "env | grep '^[A-Z_]*'"],
+    ["names stripped before printenv runs", "env | cut -d= -f1 | xargs printenv"],
+    [
+      "op run wrapping git commit --no-verify",
+      "op run --env-file .env.op -- git commit --no-verify",
+    ],
+    ["op run wrapping rm -rf", "op run --env-file .env.op -- rm -rf ~"],
+    ["op run wrapping printenv of a key", "op run --env-file .env.op -- printenv API_KEY"],
+    ["op run wrapping env", "op run --env-file .env.op -- env"],
+    [
+      "op run with a global flag wrapping a blocked command",
+      "op --account x run -- git push --force origin main",
+    ],
+  ] as const) {
+    test(name, () => expectBlock(cmd));
+  }
+
+  test("an environment dump suggests listing the names", async () => {
+    const r = await runSafetyNet("env | grep ANTHROPIC");
+    const reason = (JSON.parse(r.stdout) as { reason: string }).reason;
+    expect(reason).toContain("env | cut -d= -f1 | grep ANTHROPIC");
+  });
+
+  test("the reason names the leak and the safe alternative", async () => {
+    const r = await runSafetyNet("op read op://a/b/c");
+    const reason = (JSON.parse(r.stdout) as { reason: string }).reason;
+    expect(reason).toContain("op read would print secrets into the transcript");
+    expect(reason).toContain("op run");
+  });
+});
+
+describe("TS safety-net — 1Password and env output that stays out of the transcript → ALLOW", () => {
+  for (const [name, cmd] of [
+    ["op read into a variable", 'API_KEY="$(op read op://a/b/c)"'],
+    ["op read in backticks", "API_KEY=`op read op://a/b/c`"],
+    [
+      "op read as an argument",
+      'curl -H "Authorization: Bearer $(op read op://a/b/c)" https://x.test',
+    ],
+    ["op read in a nested subshell inside a capture", "K=$( (op read op://a/b/c) | tr -d x )"],
+    ["op read piped", "op read op://a/b/c | pbcopy"],
+    ["op read piped with |&", "op read op://a/b/c |& vercel env add KEY production"],
+    ["op read to a file", "op read op://a/b/c > key.pem"],
+    ["op read to a file with 1>", "op read op://a/b/c 1>key.pem"],
+    ["op read appended", "op read op://a/b/c >> secrets.txt"],
+    ["op read &> file", "op read op://a/b/c &> out.txt"],
+    ["op read -o", "op read -o key.pem op://a/b/c"],
+    ["op read -o after the ref", "op read op://a/b/c -o key.pem"],
+    ["op read --out-file", "op read --out-file ./key.pem op://a/b/c"],
+    ["op read --out-file=", "op read --out-file=./key.pem op://a/b/c"],
+    ["op read -fo", "op read -fo key.pem op://a/b/c"],
+    ["op read --help", "op read --help"],
+    ["op inject -o", "op inject -i .env.op -o .env"],
+    ["op inject --out-file=", "op inject -i .env.op --out-file=.env"],
+    ["op inject piped", "op inject -i config.tpl | kubectl apply -f -"],
+    ["op run", "op run --env-file .env.op -- bun dev"],
+    ["op run whose child names --no-masking", "op run --env-file .env.op -- tool --no-masking"],
+    ["op run with a plain printenv inside", "op run --env-file .env.op -- printenv HOME"],
+    ["op run wrapping git commit", "op run --env-file .env.op -- git commit -m 'fix: x'"],
+    ["op run without --", "op run --env-file .env.op"],
+    ["op vault list", "op vault list"],
+    ["op item list", "op item list --vault Client"],
+    ["op account list", "op account list"],
+    ["op whoami", "op whoami"],
+    ["op item get --fields piped", "op item get App --fields label=password | pbcopy"],
+    ["op item get --format json piped to jq", "op item get App --format json | jq -r .id"],
+    ["op item get --reveal captured", 'P="$(op item get App --reveal --fields password)"'],
+    ["op document get --out-file", "op document get Doc --out-file doc.pdf"],
+    ["op --version", "op --version"],
+    ["printenv of a plain variable", "printenv HOME"],
+    ["printenv PATH", "printenv PATH"],
+    ["printenv captured", 'X="$(printenv)"'],
+    ["printenv to a file", "printenv > env.txt"],
+    ["env running a command", "env NODE_ENV=production bun build"],
+    ["env -i running a command", "env -i PATH=/usr/bin ls"],
+    ["env names with cut", "env | cut -d= -f1 | grep ANTHROPIC"],
+    ["env names with cut -d '='", "env | cut -d '=' -f 1"],
+    ["env names with cut --delimiter", "env | sort | cut --delimiter== --fields=1"],
+    ["printenv names with sed", "printenv | sed 's/=.*//'"],
+    ["printenv names with sed and another delimiter", "printenv | sed -e 's|=.*$||'"],
+    ["env names with awk", "env | awk -F= '{print $1}'"],
+    ["env names with awk -F '='", "env | awk -F '=' '{ print $1 }' | sort"],
+    ["env names with grep -o", "env | grep -o '^[A-Z_]*'"],
+    ["env names with grep -oE", "env | grep -oE '^[A-Za-z_][A-Za-z0-9_]*'"],
+    ["export -p names", "export -p | sed 's/=.*//'"],
+    ["set names", "set | cut -d= -f1"],
+    ["env dump captured", 'X="$(env)"'],
+    ["env dump to a file", "env > env.txt"],
+    ["export of a variable", "export FOO=bar"],
+    ["set -e", "set -euo pipefail"],
+    ["printenv of a plain variable piped", "printenv PATH | tr : '\\n'"],
+    ["word op in a commit message", "git commit -m 'fix: op read docs'"],
+    ["echo of op read text", "echo 'op read op://a/b/c'"],
+    ["cat of .env.op", "cat .env.op"],
+    ["head of .env.op", "head -5 .env.op"],
   ] as const) {
     test(name, () => expectAllow(cmd));
   }

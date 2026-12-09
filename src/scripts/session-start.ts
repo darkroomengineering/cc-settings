@@ -27,6 +27,7 @@ import { gitTransportAwareness } from "../lib/git-transport.ts";
 import { getClaudeMdMonitor } from "../lib/hook-config.ts";
 import { readHookInput, readState, writeState } from "../lib/hook-runtime.ts";
 import { readJsonOrNull } from "../lib/json-io.ts";
+import { onePasswordAwareness } from "../lib/onepassword.ts";
 import { CLAUDE_DIR, hasCommand, hookBunArgv, localDatetime } from "../lib/platform.ts";
 import { projectAwareness } from "../lib/project-awareness.ts";
 import { reconcileReviewQueue } from "../lib/review-queue.ts";
@@ -452,6 +453,11 @@ for (const l of await teamKnowledgeAwareness()) console.log(l);
 // Reads the cache only; silent without a cache or outside a mapped repo.
 for (const l of await linearMapAwareness()) console.log(l);
 
+// Whether agents can load secrets from 1Password: CLI, app, Darkroom account.
+// Reads the account list only, never an item; silent off macOS and Windows.
+// Started first so its probe runs alongside the git one; it never rejects.
+const onePassword = onePasswordAwareness();
+
 // How an agent can push to this repo's GitHub origin (loaded SSH key or gh login).
 // Probes exit codes only, never a credential; silent outside a GitHub repo.
 try {
@@ -459,6 +465,7 @@ try {
 } catch {
   // Probe failed — skip the line.
 }
+for (const l of await onePassword) console.log(l);
 
 // Compaction-plugin awareness — prints only the non-default state.
 // fast-jev-compaction + compaction-trigger are always enabled (see config/10-core.json's enabledPlugins), but

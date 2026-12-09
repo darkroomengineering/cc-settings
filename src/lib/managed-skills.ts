@@ -35,6 +35,7 @@ import { join, resolve } from "node:path";
 /** Currently shipped skills — present in skills/<name>/SKILL.md, installed to
  *  ~/.claude/skills/<name>/. Keep in sync with the skills/ directory. */
 export const ACTIVE_SKILLS = [
+  "1password",
   "audit",
   "autoresearch",
   "build",

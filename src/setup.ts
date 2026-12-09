@@ -64,6 +64,7 @@ import {
   restrictKeyedSettings,
 } from "./lib/claude-install-settings.ts";
 import { CURRENT_CLAUDE_MANAGED_FILES_MANIFEST_VERSION } from "./lib/claude-managed-files.ts";
+import { askOnePasswordUpfront } from "./lib/cli-preflight.ts";
 import { resolveEngine } from "./lib/code-intel-engine.ts";
 import {
   codexCliAvailable,
@@ -631,6 +632,7 @@ async function main(): Promise<number> {
     ? {}
     : {
         rsrc: await askRsrcUpfront(args.profile, args.fresh),
+        onePassword: await askOnePasswordUpfront(args.profile),
       };
   const retiredAtStart = args.migrateOnly ? [] : await scanRetiredSkills(skillsDir).catch(() => []);
   const removeRetired =

@@ -136,7 +136,10 @@ on Remote Control and cannot run a script. A yes is explicit intent for that
 action, so rerun the exact command once. If it is denied again, or it needs a
 terminal the Bash tool lacks (a `sudo` password, a browser login), append it to `~/.claude/tmp/handoff-<session>.sh` (header
 `#!/usr/bin/env bash` and `set -euo pipefail`), tell the user once with
-`! bash <path>`, and carry on with the work that does not depend on it. For a
+`! bash <path>`, and carry on with the work that does not depend on it. A
+handoff script that needs a credential reads it from 1Password itself (`op
+read` into a variable, or `op run`); never ask the user to pass a key as a
+command-line variable. For a
 CLI login, prefer a device-code flow (`codex login --device-auth`) and relay
 the URL and code. Before a long autonomous run, list the privileged commands the
 plan will need (plain `--force` push, `git stash clear`, SSH) in one
