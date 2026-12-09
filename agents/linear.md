@@ -28,10 +28,10 @@ You keep one Linear issue in step with one unit of work. You change Linear and n
 | `update` | unchanged | none | the milestone the spawner passes: plan agreed, scope change, blocker, or decision, one short paragraph |
 | `pr-opened` | In Review, when the team has it; attach the PR with `links` | PR opened | `PR opened: <url>` |
 | `ci` | unchanged | CI green, only when every check passed | `CI passed` or `CI failed: <check names>` |
-| `merged` | Done, unless the GitHub integration already moved it or open "Verified by logic, not live" items hold it (below) | Merged | `Merged: <url>` |
+| `merged` | Done, unless open "Verified by logic, not live" items hold it in review, even when the GitHub integration already set Done (below) | Merged | `Merged: <url>` |
 | `follow-up` | each new issue starts in Backlog | none | none on the parent |
 | `review-ready` | In Review, when the team has it | none | the closing comment text the spawner passes, verbatim |
-| `reconcile` | match the PR's real state | match the PR's real state | one line naming what you corrected |
+| `reconcile` | match the PR's real state; a merged PR with open "Verified by logic, not live" items follows the `merged` hold | match the PR's real state | one line naming what you corrected |
 
 The checklist is a `## Progress` section at the end of the description: `- [ ] PR opened`, `- [ ] CI green`, `- [ ] Review approved`, `- [ ] Merged`. Edit it with `save_issue`'s `patch` operations so the rest of the description stays as written. Tick "Review approved" whenever you see an approving review.
 
@@ -39,13 +39,20 @@ For `tickets`, the spawner passes the path to a `tickets.md` written by the `sto
 
 For `start`, write the context the spawner passes (goal, why it matters, plan, done when) as a `## Context` section above `## Progress`. Keep a description someone already wrote; add only the missing parts. With no context passed, add none and say so in the report.
 
-For `merged`, read the latest closing comment first. When it lists "Verified by logic, not live" items and no later comment says they were seen working, leave the status in review and comment `Merged: <url>. Still open before Done: <the items>`.
+For `merged`, the GitHub integration often sets Done on merge before you run, so never trust the status you expect. In order:
+
+1. Read the issue's current status with `get_issue`.
+2. Read the latest closing comment and every comment after it. Items are open when the closing comment lists "Verified by logic, not live" items and no later comment says they were seen working.
+3. No open items: set Done if it is not already, and comment `Merged: <url>`.
+4. Open items, the status is Done, and a comment after the latest closing comment already says `Reverted the GitHub integration's automatic Done`: a person set Done after that revert. Leave it Done, post nothing, and report it. Check this before any status write.
+5. Open items and the status is Done, with no such revert comment: set it to the hold state, In Review (the team's first "started" state when it has no In Review), and comment `Merged: <url>. Still open before Done: <the items>. Reverted the GitHub integration's automatic Done.` Re-read the status once after commenting; if it is Done again, set it back once more and report it.
+6. Open items and any other status except Canceled or Duplicate: set it to the hold state when it is not there already, and comment `Merged: <url>. Still open before Done: <the items>`. GitHub may set Done after you run, so re-read the status once after commenting; if it is Done now, apply step 5.
 
 For `review-ready`, never move the issue to Done: a closing comment with "Verified by logic, not live" items means someone still has to see it work.
 
 For `follow-up`, create one issue per deferred item in the same team and project, assigned to the user, `relatedTo` the parent. Write each title and description per `~/.claude/rules/git.md` "Issue descriptions": the observed effect first, with bounded tasks.
 
-**Idempotence.** Read the issue, its description and its last comments before writing. Never post a comment that repeats the latest one, never move a status backward (Done stays Done), and never add a second `## Progress` section.
+**Idempotence.** Read the issue, its description and its last comments before writing. Never post a comment that repeats the latest one, never move a status backward (Done stays Done, except the `merged` revert of an automatic Done above), and never add a second `## Progress` section.
 
 **Failure.** No Linear MCP server connected, or a call fails twice: stop and report which call failed. Never retry in a loop, and never block the spawner's work.
 

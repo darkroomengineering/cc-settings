@@ -396,6 +396,8 @@ describe.skipIf(!codexCliAvailable())("Codex command policy", () => {
         expect((await check(command)).decision, command.join(" ")).toBe("allow");
       }
     },
+    // 14 sequential codex spawns at ~1.2s startup each outrun bun's 5s default.
+    60_000,
   );
 });
 
