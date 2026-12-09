@@ -39,6 +39,16 @@ Never ask the user to type a key on the command line: `! KEY=xxx bash script.sh`
 
 To find an item, `op item list --vault <Client>` and `op vault list` are safe; they print names, not values.
 
+## Moving old items to the convention
+
+Items that hold envs as a pasted note body, or one token per note, move with `scripts/migrate-envs.ts`:
+
+```
+bun ~/.claude/skills/1password/scripts/migrate-envs.ts --vault Growthloop --to growthloop-production-envs --from "Growthloop envs" [--from "<single-token item>=<KEY>"] [--env-op .env.op]
+```
+
+It is a dry run by default and prints only key names and the problems it finds (line numbers, field labels). With `--apply` it creates the new item with one concealed field per key, checks every value against the source, and with `--env-op` writes the references file. It never prints a value, never overwrites an existing item, and leaves the source items for the user to archive once the project runs on the new one. Logins, Apple IDs and other non-env credentials are left out: they belong in Login or Password items, moved by hand.
+
 ## Vercel sync (1Password to Vercel, one way)
 
 `scripts/vercel-sync.ts`, next to this file, pushes the variables a `.env.op` names to a linked Vercel project:

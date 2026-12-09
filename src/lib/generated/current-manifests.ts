@@ -231,6 +231,11 @@ export const CLAUDE_MANIFEST_RECORDS: readonly ClaudeManifestRecord[] = [
     },
     light: { added: ["src/lib/onepassword.ts"], removed: [] },
   },
+  {
+    version: 76,
+    full: { added: ["skills/1password/scripts/migrate-envs.ts"], removed: [] },
+    light: { added: [], removed: [] },
+  },
 ];
 
 export const CODEX_RUNTIME_MANIFEST_RECORDS: readonly RuntimeManifestRecord[] = [
@@ -341,4 +346,5 @@ export const CODEX_RUNTIME_MANIFEST_RECORDS: readonly RuntimeManifestRecord[] = 
     ],
     removed: [],
   },
+  { version: 61, added: ["skills/1password/scripts/migrate-envs.ts"], removed: [] },
 ];
