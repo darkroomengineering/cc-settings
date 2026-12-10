@@ -219,6 +219,11 @@ export const CLAUDE_MANIFEST_RECORDS: readonly ClaudeManifestRecord[] = [
     full: { added: ["src/scripts/independent-review.ts"], removed: [] },
     light: { added: ["src/scripts/independent-review.ts"], removed: [] },
   },
+  {
+    version: 75,
+    full: { added: ["skills/fleet/SKILL.md"], removed: [] },
+    light: { added: [], removed: [] },
+  },
 ];
 
 export const CODEX_RUNTIME_MANIFEST_RECORDS: readonly RuntimeManifestRecord[] = [
@@ -320,4 +325,5 @@ export const CODEX_RUNTIME_MANIFEST_RECORDS: readonly RuntimeManifestRecord[] = 
   { version: 57, added: ["src/lib/sync-targets.ts", "src/schemas/sync-targets.ts"], removed: [] },
   { version: 58, added: ["src/hooks/session-worktrees.ts"], removed: [] },
   { version: 59, added: ["src/scripts/independent-review.ts"], removed: [] },
+  { version: 60, added: ["skills/fleet/SKILL.md"], removed: [] },
 ];

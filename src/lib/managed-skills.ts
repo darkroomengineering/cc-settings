@@ -46,6 +46,7 @@ export const ACTIVE_SKILLS = [
   "dr-init",
   "dr-review",
   "fix",
+  "fleet",
   "freeze",
   "handoff",
   "harvest",

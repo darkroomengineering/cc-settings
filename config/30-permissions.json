@@ -89,7 +89,10 @@
 			"Bash(claude mcp add-from-claude-desktop:*)",
 			"Bash(claude mcp remove:*)",
 			"Bash(claude plugin install:*)",
-			"Bash(claude plugin marketplace add:*)"
+			"Bash(claude plugin marketplace add:*)",
+			"Bash(*fleet-box.ts up*)",
+			"Bash(*fleet-box.ts stop*)",
+			"Bash(*fleet-box.ts down*)"
 		],
 		"deny": [
 			"Bash(rm -rf /)",

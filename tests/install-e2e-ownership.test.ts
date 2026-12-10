@@ -742,6 +742,7 @@ describe("install E2E — uninstall ownership", () => {
             "skills/case-study/scripts/media/theatre_history.py",
             "skills/cc/references/update-restart.md",
             "skills/dr-review/SKILL.md",
+            "skills/fleet/SKILL.md",
             "skills/land/SKILL.md",
             "skills/orchestrate/references/verification-check.md",
             "skills/poke-holes/SKILL.md",
