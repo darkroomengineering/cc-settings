@@ -18,6 +18,7 @@ import {
   unlink,
   writeFile,
 } from "node:fs/promises";
+import { homedir } from "node:os";
 import { basename, join } from "node:path";
 import { sweepStaleWorktreeTmp } from "../hooks/session-worktrees.ts";
 import { pruneArtifacts, pruneStaleFiles } from "../lib/artifact-store.ts";
@@ -451,6 +452,16 @@ for (const l of await teamKnowledgeAwareness()) console.log(l);
 // Linear team and project for this repo, from the cached team-knowledge map.
 // Reads the cache only; silent without a cache or outside a mapped repo.
 for (const l of await linearMapAwareness()) console.log(l);
+
+// Fleet worker tier awareness — silent unless fleet is installed locally.
+if (
+  existsSync(join(homedir(), ".config", "fleet", "fleet.env")) &&
+  existsSync(join(homedir(), ".local", "share", "fleet", "bin", "fleet-run.ts"))
+) {
+  console.log(
+    "Fleet: installed (~/.local/share/fleet) — offer /fleet for well-scoped multi-file tasks",
+  );
+}
 
 // How an agent can push to this repo's GitHub origin (loaded SSH key or gh login).
 // Probes exit codes only, never a credential; silent outside a GitHub repo.
