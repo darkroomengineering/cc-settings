@@ -64,6 +64,8 @@ A `PreModelSwitch` timeout blocks the switch, even if the guard itself would all
 
 Use `PreSkillShellCommand` only on Claude Code 2.1.332 or later. Older versions open a dialog for settings that name the event. Prompt and agent actions block every command on this event. Use a supported command, HTTP, or MCP tool action. `deny`, `ask`, and `defer` prevent the inline shell command from running, and input rewrites have no effect.
 
+When HTTP hooks run behind a corporate proxy with the Bash sandbox enabled, list each hook's host in `sandbox.network.allowedDomains`.
+
 ## Sync vs Async Behavior
 
 Synchronous hooks run before Claude Code proceeds. Asynchronous hooks run in the background and cannot block an action.

@@ -66,12 +66,7 @@ plugin provides:
 - The fixed HTTPS Figma MCP server.
 - Codex UI metadata.
 
-The plugin loads from the root `plugin.json` and `mcp.json`. Codex runs no hooks from a plugin in
-that format, so the installer reads `codex/hooks.json` and writes the lifecycle hooks to
-`$CODEX_HOME/hooks.json` as user-level hooks, with absolute paths into `darkroom/source`. On macOS
-and Linux the command runs Bun by the installer's own full path, because a Codex app opened from the
-Dock has no Bun on `PATH`; `commandWindows` keeps bare `bun`, since Codex may run it in PowerShell. The
-installer owns individual hook groups in that file, never the file. A group is its own when every
+The plugin loads from the root `plugin.json` and `mcp.json`. Although Codex 0.175.0 lets root manifests declare hooks through `extensions.com.openai.hooks`, the installer keeps reading `codex/hooks.json` and writing the lifecycle hooks to `$CODEX_HOME/hooks.json` as user-level hooks, with absolute paths into `darkroom/source`. That keeps Codex 0.174.0 and older working and lets macOS and Linux commands run Bun by the installer's own full path, because a Codex app opened from the Dock has no Bun on `PATH`; `commandWindows` keeps bare `bun`, since Codex may run it in PowerShell. The installer owns individual hook groups in that file, never the file. A group is its own when every
 handler runs `darkroom/source/src/scripts/codex-hook.ts` from any absolute path, so groups written
 under another `CODEX_HOME` still count as its own. Install and reinstall keep every other
 group and top-level key as they are and append its groups after the existing ones in each event, so
