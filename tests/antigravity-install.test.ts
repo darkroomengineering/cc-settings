@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, readdir, readFile, rm, utimes, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { delimiter, join, resolve } from "node:path";
 import { copyRuntimeManifest } from "../src/lib/codex-runtime.ts";
@@ -99,6 +99,7 @@ test("global install upgrades and rolls back managed files while preserving user
       JSON.stringify({
         mcpServers: { figma: { command: "personal-figma" } },
       }),
+      { mode: 0o644 },
     );
     const settings = join(cliConfig, "settings.json");
     const userSettings = {
@@ -119,6 +120,7 @@ test("global install upgrades and rolls back managed files while preserving user
       mcpServers: { figma: { command: "personal-figma" }, context7: {} },
     });
     if (process.platform !== "win32") {
+      expect((await stat(join(config, "mcp_config.json"))).mode & 0o777).toBe(0o600);
       expect((await Bun.file(settings).json()).permissions.deny).toContain(
         "command(git push --force)",
       );
@@ -217,6 +219,9 @@ test("a repeated standalone uninstall keeps the installed release as the latest 
   try {
     const rule = join(config, "rules", "darkroom-agents.md");
     await setup();
+    if (process.platform !== "win32") {
+      expect((await stat(join(config, "mcp_config.json"))).mode & 0o777).toBe(0o600);
+    }
     const installed = await readFile(rule, "utf8");
     await setup(["--uninstall"]);
     const before = (await readdir(backups)).sort();

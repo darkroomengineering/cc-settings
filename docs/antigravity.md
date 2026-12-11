@@ -30,8 +30,10 @@ configuration. Restart Antigravity after installation. [Antigravity plugins](htt
 
 Without `agy`, setup installs portable files under `~/.gemini/config`, including shared skills
 under `skills/`, subagents under `agents/`, and global rules under `rules/`. The global
-`hooks.json` and `mcp_config.json` use Antigravity's shared configuration format. The adapter
-and its dependencies live in `~/.gemini/config/cc-settings-runtime`.
+`hooks.json` and `mcp_config.json` use Antigravity's shared configuration format. On POSIX,
+setup writes shared MCP configuration with owner-only permissions (`0600`), matching
+Antigravity CLI 1.5.29. The adapter and its dependencies live in
+`~/.gemini/config/cc-settings-runtime`.
 
 Setup skips a global skill folder, agent, rule, or JSON entry when its destination belongs to
 the user. A user-owned `darkroom` plugin or fallback runtime directory stops installation.
