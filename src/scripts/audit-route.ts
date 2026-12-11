@@ -1,4 +1,5 @@
-import { lstat, readFile } from "node:fs/promises";
+import { constants } from "node:fs";
+import { lstat, open } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
@@ -18,7 +19,20 @@ async function readMetadata(dir: string, name: string): Promise<unknown> {
   if (!(await lstat(dir)).isDirectory()) throw new Error("Invalid settings directory");
   const stat = await lstat(file);
   if (!stat.isFile() || stat.size > 65536) throw new Error("Invalid settings file");
-  return JSON.parse(await readFile(file, "utf8"));
+  const handle = await open(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+  try {
+    const current = await handle.stat();
+    if (
+      !current.isFile() ||
+      current.ino !== stat.ino ||
+      current.dev !== stat.dev ||
+      current.size > 65536
+    )
+      throw new Error("Settings changed");
+    return JSON.parse(await handle.readFile("utf8"));
+  } finally {
+    await handle.close();
+  }
 }
 
 const ProgramSnapshot = ProjectAuditInput.pick({ capacity: true }).required();
@@ -91,7 +105,7 @@ export async function runPublicAudit(
   const packet = await evidence();
   if (
     !packet.trim() ||
-    packet.length > 64000 ||
+    Buffer.byteLength(packet) > 64000 ||
     Bun.SHA256.hash(packet, "hex") !== initial.evidenceSha256
   )
     throw new Error("Invalid evidence");
@@ -134,7 +148,10 @@ export async function runPublicAudit(
 if (import.meta.main) {
   const args = process.argv.slice(2);
   try {
-    if (!args.length || (args.length === 3 && args[0] === "--preview-public")) {
+    if (
+      !args.length ||
+      (args.length === 3 && args[0] === "--preview-public" && args[1] && args[2])
+    ) {
       const input =
         args[1] && args[2] ? await previewSettings(args[1], args[2]) : await Bun.stdin.json();
       const route = resolveAuditRoute(input);

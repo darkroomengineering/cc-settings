@@ -328,10 +328,11 @@ export async function consultPinned(provider: Family, model: string, prompt: str
   const dir = await mkdtemp(join(tmpdir(), "engine-audit-"));
   try {
     const result = await consult(provider, "ask", prompt, dir, model);
-    if ("error" in result || result.model !== model || !result.output.trim()) {
+    const output = "output" in result ? sanitizeOutput(result.output).trim() : "";
+    if ("error" in result || result.model !== model || !output) {
       throw new Error("Pinned consultation failed");
     }
-    return sanitizeOutput(result.output).trim();
+    return output;
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

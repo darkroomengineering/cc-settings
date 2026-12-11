@@ -50,8 +50,8 @@ test("Neon only investigates performance when the mode includes it", () => {
   expect(resolveAuditRoute(full).performance?.model).toBe("gemini-4-neon-high");
 });
 
-async function preview(input: unknown) {
-  const proc = Bun.spawn([process.execPath, "src/scripts/audit-route.ts"], {
+async function preview(input: unknown, ...args: string[]) {
+  const proc = Bun.spawn([process.execPath, "src/scripts/audit-route.ts", ...args], {
     cwd: `${import.meta.dir}/..`,
     stdin: new Blob([JSON.stringify(input)]),
     stdout: "pipe",
@@ -62,6 +62,8 @@ async function preview(input: unknown) {
 }
 
 test("preview requires no installed CLI and does not echo invalid metadata", async () => {
+  expect((await preview(full, "--preview-public", "", "r7"))[0]).toBe(1);
+  expect((await preview(full, "--preview-public", "demo", ""))[0]).toBe(1);
   const [code, output] = await preview(full);
   expect(code).toBe(0);
   expect(JSON.parse(output)).toEqual(resolveAuditRoute(full));
@@ -367,6 +369,16 @@ test("no evidence read or provider call on an ineligible public route", async ()
 });
 
 test("reject a different public packet before any provider call", async () => {
+  const large = "é".repeat(32001);
+  await expect(
+    runPublicAudit(
+      "demo",
+      "r7",
+      async () => ({ ...approved, evidenceSha256: Bun.SHA256.hash(large, "hex") }),
+      async () => large,
+      async () => "unexpected",
+    ),
+  ).rejects.toThrow("Invalid evidence");
   let calls = 0;
   await expect(
     runPublicAudit(
