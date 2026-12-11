@@ -867,7 +867,7 @@ Permissions control which tool invocations are allowed, denied, or require user 
 
 If a tool invocation does not match any rule, Claude Code prompts the user (implicit `ask`).
 
-`permissions.blockReadsOutsideWorkingDirectories` (v2.1.257, boolean): in auto mode Claude Code asks once before the first file read outside the working directories; set this to `true` to refuse such reads outright instead. Add directories with `additionalDirectories` or `/add-dir` when a read is legitimate. Since v2.1.273 it also keeps a memory directory chosen by a repository's settings out of the prompt, recall, indexing, and memory extraction.
+`permissions.blockReadsOutsideWorkingDirectories` (v2.1.257, boolean): set this to `true` to refuse reads outside the working directories. Add directories with `additionalDirectories` or `/add-dir` when a read is legitimate. Since v2.1.273 it also keeps a memory directory chosen by a repository's settings out of the prompt, recall, indexing, and memory extraction. In v2.1.339, auto mode drops its one-time prompt before the first read outside the working directories.
 
 `permissions.blockWritesOutsideWorkingDirectories` (v2.1.314, boolean): Write, Edit and NotebookEdit refuse any path outside the working directories, in every permission mode. cc-settings does not set it: agents write auto-memory, handoffs and scratch files under `~/.claude` and the session temp directory, and every one of those writes would be refused unless the directory is listed in `additionalDirectories`. It does not cover Bash, so a shell command can still write anywhere the sandbox allows.
 
@@ -876,6 +876,9 @@ If a tool invocation does not match any rule, Claude Code prompts the user (impl
 `permissions.defaultMode: "bypassPermissions"` is ignored in `.claude/settings.json` and `.claude/settings.local.json` since v2.1.257, like `"auto"`; set it in user or managed settings, or pass `--permission-mode`.
 
 Since v2.1.284, interactive terminal and VS Code sessions start in auto mode when no permission mode is configured, on every plan and provider (v2.1.285 extends this to `claude -p` on third-party providers or with telemetry off). cc-settings sets no `defaultMode`, so installs get auto mode; set `permissions.defaultMode` in user settings to choose another.
+
+Starting with v2.1.340, accept-edits mode requires approval for Bash `mv` commands.
+Headless, background, and scheduled runs in that mode need an allow rule that covers the intended command.
 
 ### Permission Pattern Syntax
 
