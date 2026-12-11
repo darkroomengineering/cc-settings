@@ -13,13 +13,33 @@ const Settings = ProjectAuditInput.omit({ now: true, expectedRevision: true }).e
   evidenceSha256: z.string().regex(/^[a-f0-9]{64}$/),
 });
 
-async function readSettings() {
-  const dir = join(homedir(), ".engine");
-  const file = join(dir, "public-audit.json");
+async function readMetadata(dir: string, name: string): Promise<unknown> {
+  const file = join(dir, name);
   if (!(await lstat(dir)).isDirectory()) throw new Error("Invalid settings directory");
   const stat = await lstat(file);
   if (!stat.isFile() || stat.size > 65536) throw new Error("Invalid settings file");
   return JSON.parse(await readFile(file, "utf8"));
+}
+
+const ProgramSnapshot = ProjectAuditInput.pick({ capacity: true }).required();
+const LocalSettings = Settings.extend({ capacitySource: z.literal("programa").optional() });
+
+export async function readSettings(dir = join(homedir(), ".engine")) {
+  const { capacitySource, ...settings } = LocalSettings.parse(
+    await readMetadata(dir, "public-audit.json"),
+  );
+  if (!capacitySource) return settings;
+  if (settings.capacity) throw new Error("Choose one capacity source");
+  const { capacity } = ProgramSnapshot.parse(await readMetadata(dir, "programa-capacity.json"));
+  if (capacity.some((entry) => entry.account !== "current"))
+    throw new Error("Unknown Programa seat");
+  return { ...settings, capacity };
+}
+
+async function previewSettings(project: string, expectedRevision: string) {
+  const { evidenceSha256: _, ...input } = await readSettings();
+  if (input.project !== project) throw new Error("Project mismatch");
+  return { ...input, now: Date.now(), expectedRevision };
 }
 
 async function readPacket() {
@@ -114,8 +134,9 @@ export async function runPublicAudit(
 if (import.meta.main) {
   const args = process.argv.slice(2);
   try {
-    if (!args.length) {
-      const input = await Bun.stdin.json();
+    if (!args.length || (args.length === 3 && args[0] === "--preview-public")) {
+      const input =
+        args[1] && args[2] ? await previewSettings(args[1], args[2]) : await Bun.stdin.json();
       const route = resolveAuditRoute(input);
       console.log(JSON.stringify(route));
       if (!route.director || (input.performance && !route.performance)) {

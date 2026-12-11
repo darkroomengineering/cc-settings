@@ -1,11 +1,14 @@
 import { expect, test } from "bun:test";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import {
   AuditRouteInput,
   ProjectAuditInput,
   resolveAuditRoute,
   resolveProjectAuditRoute,
 } from "../src/lib/audit-routing.ts";
-import { runPublicAudit } from "../src/scripts/audit-route.ts";
+import { readSettings, runPublicAudit } from "../src/scripts/audit-route.ts";
 
 const full = AuditRouteInput.parse({
   performance: true,
@@ -278,6 +281,46 @@ const approved = {
   available: seats,
   policy: { ...policy, effectiveAt: 0, expiresAt: Number.MAX_SAFE_INTEGER, allowed: seats },
 };
+
+test("Programa can affect capacity only and cannot redirect an in-flight investigation", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "engine-usage-"));
+  const file = join(dir, "programa-capacity.json");
+  const settings = () => readSettings(dir);
+  try {
+    await Bun.write(
+      join(dir, "public-audit.json"),
+      JSON.stringify({ ...approved, capacitySource: "programa" }),
+    );
+    await expect(settings()).rejects.toThrow();
+    for (const invalid of [{ capacity: [], policy: {} }, { capacity: [reading] }]) {
+      await Bun.write(file, JSON.stringify(invalid));
+      await expect(settings()).rejects.toThrow();
+    }
+    await Bun.write(file, JSON.stringify({ capacity: [] }));
+    let calls = 0;
+    await expect(
+      runPublicAudit(
+        "demo",
+        "r7",
+        settings,
+        async () => "fixture",
+        async () => {
+          calls++;
+          await Bun.write(
+            file,
+            JSON.stringify({
+              capacity: [{ ...reading, account: "current", observedAt: Date.now() }],
+            }),
+          );
+          return "brief";
+        },
+      ),
+    ).rejects.toThrow("Route changed");
+    expect(calls).toBe(1);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
 
 test("revalidate before each public stage and synthesize on the director", async () => {
   const calls: string[] = [];

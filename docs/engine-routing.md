@@ -53,13 +53,10 @@ This creates `~/.engine/public-audit.json` with a 15-minute expiration and refus
 
 ## Preview the project decision
 
-In the same shell, pass the settings metadata with a clock and expected policy revision. The preview excludes the evidence hash and receives no packet.
+Read the saved metadata with an expected project and revision. The preview uses the system clock and receives no evidence packet.
 
 ```sh
-bun --no-env-file -e '
-  const { evidenceSha256, ...input } = await Bun.stdin.json()
-  console.log(JSON.stringify({ ...input, now: Date.now(), expectedRevision: "demo-1" }))
-' < "$HOME/.engine/public-audit.json" | bun --no-env-file src/scripts/audit-route.ts
+bun --no-env-file src/scripts/audit-route.ts --preview-public public-demo demo-1
 ```
 
 Check `project`, `revision`, both selections and `blocked`. The example returns the same pair with `unknown` capacity. Denied alternatives are normal. Exit 2 indicates a missing required selection. Invalid input exits 1.
@@ -67,6 +64,10 @@ Check `project`, `revision`, both selections and `blocked`. The example returns 
 - Project policy and availability must match on tool, account and model. An explicit `requested.director` or `requested.performance` model disables fallback for that role.
 - Optional `capacity` entries contain `account`, `pool`, `observedAt` in Unix milliseconds and `remaining` as a percentage. Pools are `codex`, `claude`, `agy-gemini` and `agy-claude`. Fresh positive readings take priority. Fresh zero excludes that account and pool. Readings older than ten minutes are stale. Unknown and stale capacity remain eligible.
 - Missing, mismatched, inactive, expired, disabled and local-only policies block selection. Restricted policies, named accounts and Claude hosted through Antigravity can appear in preview. The public runner excludes them.
+
+## Use Programa capacity
+
+To use an exported snapshot, set `"capacitySource": "programa"` in the approval file and omit `capacity`. Both `--preview-public` and `--run-public` read `~/.engine/programa-capacity.json` locally. The file contains just a `capacity` array with `current` seats. Missing or invalid exports stop the request. Refresh in Programa after switching accounts or when readings go stale. No account identity travels with an export. A change in the selected route during execution stops the handoff.
 
 ## Run only after approval
 
@@ -80,7 +81,7 @@ The runner requires `approved-cloud`, `current` accounts, matching project and r
 
 ## Studio handoffs
 
-These are proposed responsibilities. The CLI runs independently and connects to none of these studio services.
+The CLI reads an optional Programa file locally. These are the proposed service responsibilities.
 
 - Darkroom OS and Darky own project permissions and task records. Mesinyer carries selected references, feedback and status. Programa and Ultron handle local approvals and usage display.
 - Engine recommends eligible destinations. Fleet would enforce worker placement and verification. Each executor must enforce its own permissions. Direct CLI use and outbound network access need separate controls.
