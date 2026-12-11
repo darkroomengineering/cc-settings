@@ -1,6 +1,6 @@
 # Frontmatter Reference
 
-Complete reference for YAML frontmatter fields in agent definitions and skill files.
+Complete reference for YAML frontmatter fields in agent definitions and skill files. Project and plugin skills, commands, and agents do not load if their frontmatter exceeds 64 KB; `/status` names any skipped file.
 
 ---
 

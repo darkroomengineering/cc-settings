@@ -170,8 +170,11 @@ export const Sandbox = z.looseObject({
     .optional(),
   // 2.1.187 — declare credential files + env vars sandboxed commands must not
   // touch. Complements the process-wide CLAUDE_CODE_SUBPROCESS_ENV_SCRUB.
+  // 2.1.341 — sandboxed commands hide saved SSH/cloud logins by default;
+  // set preset: "none" to restore reads, or allow one via filesystem.allowRead.
   credentials: z
     .looseObject({
+      preset: z.string().optional(), // 2.1.341 — "none" restores default reads of saved SSH/cloud logins
       files: z.array(CredentialFile).optional(),
       envVars: z.array(CredentialEnvVar).optional(),
       // lets the proxy inject real credentials into unencrypted requests
@@ -415,6 +418,7 @@ export const Settings = z.looseObject({
   enforceAvailableModels: z.boolean().optional(), // 2.1.175 — managed: availableModels allowlist also constrains the Default model; user/project cannot widen a managed list
   forceRemoteSettingsRefresh: z.boolean().optional(), // force a settings reload from the managed settings URL
   httpHookAllowedEnvVars: z.array(z.string()).optional(), // env vars forwarded to HTTP hooks
+  lockedEffortLevel: z.enum(["low", "medium", "high", "xhigh", "max"]).optional(), // 2.1.340 — managed: lock the effort level for the organization
   minimumVersion: z.string().optional(), // minimum Claude Code version required; older clients are blocked
   pluginTrustMessage: z.string().optional(), // custom trust-confirmation message shown when installing plugins
   policyHelper: z.looseObject({}).optional(), // policy-helper configuration object (enterprise)
@@ -439,6 +443,7 @@ export const Settings = z.looseObject({
   apiKeyHelper: z.string().optional(), // shell command that emits an Anthropic API key
   awsAuthRefresh: z.string().optional(), // shell command called to refresh AWS credentials
   awsCredentialExport: z.string().optional(), // shell command that exports AWS credential env vars
+  customHeadersHelper: z.string().optional(), // 2.1.341 — shell command that adds HTTP headers to model requests for gateways needing short-lived tokens
   forceLoginGatewayUrl: z.string().optional(), // Claude apps gateway that /login opens on, with forceLoginMethod "gateway"
   forceLoginMethod: z.enum(["claudeai", "console", "gateway"]).optional(), // lock the login flow to a specific provider
   forceLoginOrgUUID: z.union([z.string(), z.array(z.string())]).optional(), // restrict login to a specific org UUID (or list)

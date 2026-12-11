@@ -31,14 +31,14 @@
         "skills/audit/SKILL.md",
         "skills/audit/references/motion.md"
       ],
-      "lastReviewed": { "date": "2026-12-08", "commit": "fba220cc17cf5699e925e6b7eac006c36eed0d00" }
+      "lastReviewed": { "date": "2026-12-11", "commit": "8191efe18fc813cc77854c0b7dc10960d18130fa" }
     },
     {
       "repo": "ayghri/i-have-adhd",
       "kind": "idea",
       "took": "The action-first response shaping rules in the output style and the correctness and safety rubric that gates autoresearch rounds.",
       "where": ["output-styles/darkroom.md", "skills/autoresearch/SKILL.md"],
-      "lastReviewed": { "date": "2026-12-08", "commit": "a4335cffce3664fbbd2731f6f7f376972641a3d8", "releasedAt": "2026-12-06T05:08:41Z" }
+      "lastReviewed": { "date": "2026-12-11", "commit": "658a9d0ff51e087300d864d8fa3569426337f997", "releasedAt": "2026-12-06T05:08:41Z" }
     },
     {
       "repo": "JuliusBrussee/caveman",
@@ -52,7 +52,7 @@
       "kind": "idea",
       "took": "The reuse-what-the-codebase-already-does rung of the Laziness Ladder.",
       "where": ["AGENTS.md", "CHANGELOG.md"],
-      "lastReviewed": { "date": "2026-12-03", "commit": "ebd8654c2c627f721eb8f9c0d1bd4090a29f9e10", "releasedAt": "2026-10-29T03:11:08Z" }
+      "lastReviewed": { "date": "2026-12-11", "commit": "14f133a35df6c6e629faaec19135c0aa79d05665", "releasedAt": "2026-10-29T03:11:08Z" }
     },
     {
       "repo": "google-research/harness2",
@@ -92,7 +92,7 @@
         "skills/poke-holes/SKILL.md",
         "skills/harvest/SKILL.md"
       ],
-      "lastReviewed": { "date": "2026-12-08", "commit": "faa9c56d0f8034ef75948c7f0dc411ff2d950251" }
+      "lastReviewed": { "date": "2026-12-11", "commit": "69cc6836c79e0fe9ec02748f638d76b2caf0f554" }
     },
     {
       "repo": "boldsoftware/meat",
@@ -120,7 +120,7 @@
       "kind": "tool",
       "took": "The rsrc CLI, installed at a pinned commit, and the research-sources skill adapted from its SKILL.md.",
       "where": ["src/lib/rsrc.ts", "skills/research-sources/"],
-      "lastReviewed": { "date": "2026-12-08", "commit": "8a90fdedb2daa0997bf2bcfb1029b989af27d75d", "releasedAt": "2026-12-08T11:50:42Z" }
+      "lastReviewed": { "date": "2026-12-11", "commit": "4aa8ef0c03180cd617283dbb728082055edf2f8c", "releasedAt": "2026-12-09T06:37:11Z" }
     },
     {
       "repo": "parcadei/tldr-code",
