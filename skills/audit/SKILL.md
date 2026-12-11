@@ -23,6 +23,11 @@ Codebase mode's structure lens should push to be **ambitious**: do not merely id
 
 ## Mode Router
 
+When the operator requests a routed audit or supplies a routing preference, follow
+[audit routing](references/audit-contract.md#routed-audits) before reading project
+content or starting readers. Apply the same project restrictions to every external
+call, including independent advice and team knowledge.
+
 A request for everything, or one that names two or more verticals ("audit performance, code quality, and security"), routes to Full mode. The bare phrase **"audit the codebase"** routes straight to Codebase mode, whose single pass carries both lenses.
 
 Run Debt on its own or as a quick first pass before Codebase mode.
