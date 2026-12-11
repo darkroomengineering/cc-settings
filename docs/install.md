@@ -20,6 +20,18 @@ flowchart LR
     I --> J[Run read-only first task]
 ```
 
+## Updating existing installations
+
+Use the Engine bootstrap below to refresh a managed checkout. Keep the existing
+installation directories, marketplace ID `cc-settings`, and `/cc` commands.
+For a manual clone, verify the checkout belongs to Darkroom before setting
+its origin to `https://github.com/darkroomengineering/engine.git`.
+
+If setup cannot verify the `cc-settings` marketplace, it skips Engine plugin
+refreshes. Check the registered source and the clone's Git origin. Re-enroll
+the marketplace from `darkroomengineering/engine` through Claude Code's plugin
+manager and rerun setup. Preserve personal plugin configurations.
+
 ## Requirements
 
 Install and authenticate at least one supported product first:
@@ -28,8 +40,8 @@ Install and authenticate at least one supported product first:
 - [Codex CLI](https://developers.openai.com/codex/cli/)
 - [Antigravity setup](./antigravity.md)
 
-cc-settings also needs Git and Bun 1.2.21 or newer. The shell and PowerShell bootstraps install Bun
-when it is missing. That may create `~/.bun`; cc-settings uninstall does not remove Bun. The
+Engine also needs Git and Bun 1.2.21 or newer. The shell and PowerShell bootstraps install Bun
+when it is missing. That may create `~/.bun`; Engine uninstall does not remove Bun. The
 `npx darkroom-settings` form additionally needs Node 18+ (for `npx` itself); it runs the same
 bootstrap, so every other requirement is identical.
 
@@ -63,15 +75,15 @@ GitHub origin exactly as the curl form below does. npm never distributes the con
 **macOS or Linux:**
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/darkroomengineering/cc-settings/main/setup.sh | bash
+curl -fsSL https://raw.githubusercontent.com/darkroomengineering/engine/main/setup.sh | bash
 ```
 
 Every `setup.sh` flag works remotely. Put flags after `-s --` in the piped form, or after the
 process-substitution form — both reach the installer unchanged:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/darkroomengineering/cc-settings/main/setup.sh | bash -s -- --target=claude --light
-bash <(curl -fsSL https://raw.githubusercontent.com/darkroomengineering/cc-settings/main/setup.sh) --dry-run
+curl -fsSL https://raw.githubusercontent.com/darkroomengineering/engine/main/setup.sh | bash -s -- --target=claude --light
+bash <(curl -fsSL https://raw.githubusercontent.com/darkroomengineering/engine/main/setup.sh) --dry-run
 ```
 
 A lone downloaded `setup.sh` behaves the same way: run `bash setup.sh [flags]` from anywhere and
@@ -81,14 +93,14 @@ bash automatically.
 **Windows PowerShell:**
 
 ```powershell
-powershell -ExecutionPolicy Bypass -c "irm https://raw.githubusercontent.com/darkroomengineering/cc-settings/main/setup.ps1 | iex"
+powershell -ExecutionPolicy Bypass -c "irm https://raw.githubusercontent.com/darkroomengineering/engine/main/setup.ps1 | iex"
 ```
 
 The `iex` form runs the default `auto` target. To pass flags remotely, invoke the downloaded
 script as a script block — its arguments reach `setup.ps1` unchanged:
 
 ```powershell
-powershell -ExecutionPolicy Bypass -c "& ([scriptblock]::Create((irm https://raw.githubusercontent.com/darkroomengineering/cc-settings/main/setup.ps1))) --target=claude --light"
+powershell -ExecutionPolicy Bypass -c "& ([scriptblock]::Create((irm https://raw.githubusercontent.com/darkroomengineering/engine/main/setup.ps1))) --target=claude --light"
 ```
 
 On macOS and Linux, the remote bootstrap maintains a durable source checkout at:
@@ -107,8 +119,8 @@ later maintenance independent of temporary directories.
 Clone manually when you want a source checkout that you own:
 
 ```bash
-git clone https://github.com/darkroomengineering/cc-settings.git
-cd cc-settings
+git clone https://github.com/darkroomengineering/engine.git
+cd engine
 bash setup.sh --target=both --dry-run
 bash setup.sh --target=both
 ```
@@ -123,7 +135,7 @@ command. Unknown flags and invalid values fail before any product changes.
 | Target | Behavior |
 |---|---|
 | `auto` | Default. Selects Claude Code and detects `codex` and `agy` on `PATH`. |
-| `claude` | Manages only `~/.claude` and the cc-settings-owned Claude entries in `~/.claude.json`. |
+| `claude` | Manages only `~/.claude` and the Engine-owned Claude entries in `~/.claude.json`. |
 | `codex` | Manages only `$CODEX_HOME`, or `~/.codex` when `CODEX_HOME` is unset. |
 | `antigravity` | Manages the Antigravity plugin or global configuration under `~/.gemini`. |
 | `both` | Manages Claude Code and Codex in one compensated operation. |
@@ -145,7 +157,7 @@ Antigravity uses its full package whenever selected.
 | Runtime and sentinel | Yes | Yes | Yes | Yes |
 
 Re-run with or without `--light` to switch tiers. The installer removes only entries recorded as
-cc-settings-owned.
+Engine-owned.
 
 ## Public flags
 
@@ -153,7 +165,7 @@ Run `bash setup.sh --help` or `.\setup.ps1 --help` for the wrapper you use.
 
 An interactive install asks all of its questions before it changes anything: target selection
 with `--target=auto`, the TypeSafe key when none is set, daily auto-update on a
-first macOS install, whether to install rsrc, and whether to remove skills cc-settings
+first macOS install, whether to install rsrc, and whether to remove skills Engine
 no longer ships. After that it runs
 unattended, printing numbered phases and a live spinner with elapsed seconds on each slow step.
 Without a terminal (CI, the auto-update job), it prints plain lines and uses the same defaults.
@@ -161,7 +173,7 @@ Without a terminal (CI, the auto-update job), it prints plain lines and uses the
 | Flag | Effect |
 |---|---|
 | `--target=auto|claude|codex|antigravity|both|claude-antigravity|all` | Select the products to manage. |
-| `--source=<dir>` | Use an explicit cc-settings source checkout. The wrappers normally set this. |
+| `--source=<dir>` | Use an explicit Engine source checkout. The wrappers normally set this. |
 | `--dry-run` | Print the planned operation without changing product state. |
 | `--light` | Install or switch to the light profile. Omit for full. |
 | `--fresh` | Reinstall as if from scratch: removes settings.json, prior-install state, and the repo's local approvals, then installs the full baseline. Login, history, and memory untouched. Recover with --rollback. |
@@ -177,21 +189,21 @@ Without a terminal (CI, the auto-update job), it prints plain lines and uses the
 ## Side effects and ownership
 
 The installer owns only the rows marked managed. Paths installed by another product manager remain
-outside cc-settings ownership.
+outside Engine ownership.
 
 | Path or system surface | Action and possible prompt | Ownership | Rollback and uninstall |
 |---|---|---|---|
 | Claude Code or Codex executable | Required before the selected full install; authentication belongs to that product. | Not owned | Never removed. |
 | `${XDG_DATA_HOME:-$HOME/.local/share}/cc-settings/source` | Remote installs (`npx darkroom-settings`, the shell one-liner, or a lone downloaded `setup.sh`) create or atomically replace the durable checkout with a fresh, config-isolated copy of official `main`. It refuses a symlink, wrong origin, dirty tree, local commits, or unsafe collision. | Managed remote-install source | Product rollback does not rewind the Git checkout. Uninstall leaves it for maintenance and recovery. |
-| A manual cc-settings clone | Read and executed as the source. | User owned | Never removed or changed by uninstall. |
+| A manual Engine clone | Read and executed as the source. | User owned | Never removed or changed by uninstall. |
 | `~/.bun` | Bootstrap may install Bun when missing. | Not owned | Never removed. |
 | System `jq` package | Full Claude install may invoke brew, apt, dnf, yum, pacman, zypper, apk, choco, scoop, winget, or MacPorts. Administrator prompt depends on the manager. | Not owned | Never removed. |
 | Worktree hooks | Full setup enables [copy-on-write worktrees](./hooks-reference.md#worktreecreate--worktreeremove) on macOS and Linux. Windows uses native worktrees. | Managed hooks | Removes the hook entries. |
-| `rsrc` (`~/.local/bin`, or `$UV_TOOL_BIN_DIR`) | Lets agents read X posts, threads and timelines, Reddit threads, Hacker News, YouTube details and transcripts, public LinkedIn posts and App Store reviews through the [`research-sources`](./skills.md) skill. On macOS and Linux, a full Claude, Codex or combined install without rsrc asks once, when uv is present and a terminal is attached, whether to run `uv tool install git+https://github.com/SamuelZ12/research-sources@e8d2b62820f7ce3b137705cf0ac1f47b52b02395`, a reviewed commit of [research-sources](https://github.com/SamuelZ12/research-sources) (MIT, Samuel Zhang); otherwise it prints that command. A no is remembered in `~/.claude/.rsrc-declined` (`$CODEX_HOME/.rsrc-declined` for a Codex-only install), and `CC_RSRC=0` silences the offer. An rsrc that is already installed is left alone, whatever its commit. On Windows, which upstream has not tested, setup prints the command instead of offering it. rsrc can call optional extras that are separate installs cc-settings does not vet: yt-dlp, deno, vidscribe, Ego Lite and Chrome. Without an X session, X search queries go to FxTwitter, a third party, and Hacker News queries go to Algolia. X search and Reddit search run as your own account; setting up cookies, `rsrc x connect` or Ego Lite is your step. Keep X cookies in the mode-600 `~/.config/rsrc/x.env`, never in an exported `AUTH_TOKEN`, and use the Chrome window `rsrc x connect` opens only for X, since it keeps a loopback debug port open until you quit it (see upstream's [X session guide](https://github.com/SamuelZ12/research-sources/blob/e8d2b62820f7ce3b137705cf0ac1f47b52b02395/docs/x-session.md)). | Not owned | Never removed. Uninstall leaves the `.rsrc-declined` marker. |
-| `~/.claude/CLAUDE.md`, `AGENTS.md`, `settings.json`, `skills/`, `agents/`, `profiles/`, `rules/`, `src/` | Full or light Claude footprint. A first install refuses an unowned same-path collision, except `CLAUDE.md` and `AGENTS.md`: when either holds bytes cc-settings did not write, setup saves them to `~/.claude/backups/<name>.user-edit-<timestamp>` and installs its own copy. | Managed files recorded by hash in the Claude sentinel | Rollback restores the backup snapshot. Uninstall removes owned files only. |
+| `rsrc` (`~/.local/bin`, or `$UV_TOOL_BIN_DIR`) | Lets agents read X posts, threads and timelines, Reddit threads, Hacker News, YouTube details and transcripts, public LinkedIn posts and App Store reviews through the [`research-sources`](./skills.md) skill. On macOS and Linux, a full Claude, Codex or combined install without rsrc asks once, when uv is present and a terminal is attached, whether to run `uv tool install git+https://github.com/SamuelZ12/research-sources@e8d2b62820f7ce3b137705cf0ac1f47b52b02395`, a reviewed commit of [research-sources](https://github.com/SamuelZ12/research-sources) (MIT, Samuel Zhang); otherwise it prints that command. A no is remembered in `~/.claude/.rsrc-declined` (`$CODEX_HOME/.rsrc-declined` for a Codex-only install), and `CC_RSRC=0` silences the offer. An rsrc that is already installed is left alone, whatever its commit. On Windows, which upstream has not tested, setup prints the command instead of offering it. rsrc can call optional extras that are separate installs Engine does not vet: yt-dlp, deno, vidscribe, Ego Lite and Chrome. Without an X session, X search queries go to FxTwitter, a third party, and Hacker News queries go to Algolia. X search and Reddit search run as your own account; setting up cookies, `rsrc x connect` or Ego Lite is your step. Keep X cookies in the mode-600 `~/.config/rsrc/x.env`, never in an exported `AUTH_TOKEN`, and use the Chrome window `rsrc x connect` opens only for X, since it keeps a loopback debug port open until you quit it (see upstream's [X session guide](https://github.com/SamuelZ12/research-sources/blob/e8d2b62820f7ce3b137705cf0ac1f47b52b02395/docs/x-session.md)). | Not owned | Never removed. Uninstall leaves the `.rsrc-declined` marker. |
+| `~/.claude/CLAUDE.md`, `AGENTS.md`, `settings.json`, `skills/`, `agents/`, `profiles/`, `rules/`, `src/` | Full or light Claude footprint. A first install refuses an unowned same-path collision, except `CLAUDE.md` and `AGENTS.md`: when either holds bytes Engine did not write, setup saves them to `~/.claude/backups/<name>.user-edit-<timestamp>` and installs its own copy. | Managed files recorded by hash in the Claude sentinel | Rollback restores the backup snapshot. Uninstall removes owned files only. |
 | `~/.claude/personal.md` | Full install creates it once, only when nothing exists at that path. The installed `CLAUDE.md` imports it last, so your own global instructions load in every Claude Code session and subagent. Codex does not read it. | User owned; never recorded in the sentinel | Never replaced, backed up, rolled back, or removed. |
 | `~/.claude/src/node_modules` | Installer runs `bun install --production --frozen-lockfile --ignore-scripts` inside the managed runtime. It is a real directory, not a link to the checkout. Legacy owned source links are replaced during update. | Managed runtime dependencies | Regenerated by install; removed by uninstall. The source checkout can disappear without breaking installed scripts. |
-| `~/.claude.json` | Full Claude install composes the four managed MCP server entries while preserving unrelated user servers. | Only recognized cc-settings entries | Rollback restores captured state; uninstall removes recognized managed entries. |
+| `~/.claude.json` | Full Claude install composes the four managed MCP server entries while preserving unrelated user servers. | Only recognized Engine entries | Rollback restores captured state; uninstall removes recognized managed entries. |
 | `~/.claude/backups` | Created before destructive Claude changes. | Managed backup store | Rollback reads it. Uninstall leaves backups. |
 | Claude plugin store (`fast-jev-compaction@fast-jev-compaction`, `compaction-trigger@cc-settings`) | Sets `CLAUDE_CODE_ENABLE_FUNCTION_HOOKS=1` in `settings.json` env, registers the `fast-jev-compaction` and `cc-settings` marketplaces, and installs both plugins via the `claude` CLI when it's on PATH. A TypeSafe key unlocks verbatim Jev compaction: an interactive install prompts for it once (input hidden; Enter skips), `--typesafe-key=<key>` supplies it non-interactively, and either way it is stored through the plugin's sensitive `apiKey` option and written as `TYPESAFE_API_KEY` into the settings `env` block (mode 600), so the session banner, hooks, and scripts can read it; the plugin store is opaque to everything but the plugin. Before the prompt, and after `--typesafe-key`, the installer lists what a key sends to api.typesafe.ai and that prompt scoring and drift scoring stay off in a project until it sets `CC_TYPESAFE_PROJECT=1` in its settings `env` (see [TypeSafe: what is sent](./hooks-reference.md#typesafe-what-is-sent-and-the-per-project-opt-in)); `fast-jev-compaction` itself is not gated by that variable. A key already present as `TYPESAFE_API_KEY` in the shell or the settings `env` block is used as is. Add one later with `printf '{"apiKey":"<key>"}' | claude plugin configure fast-jev-compaction@fast-jev-compaction --values-stdin`, which keeps the key out of process arguments (Claude Code 2.1.285+). Without a key, both plugins fall back to native behavior. Fail-open: a failed `claude plugin ...` call only warns. Skipped for the light profile, when `claude` is absent, or when `CC_SETTINGS_SKIP_PLUGIN_INSTALL=1`. See [Function hooks](./hooks-reference.md#function-hooks-early-access). | Not owned (product-managed plugin store) | Never removed automatically — uninstall prints `claude plugin remove fast-jev-compaction@fast-jev-compaction && claude plugin remove compaction-trigger@cc-settings`. |
 | `~/Library/LaunchAgents/com.darkroom.cc-settings-autoupdate.plist` and Claude update logs | On macOS, an interactive first install can ask whether to enable a daily 10:00 local update. Explicit `--auto-update` overrides the remembered choice. | Managed scheduler state | Rollback restores the scheduler state captured in that backup. Check or override enrollment afterward. Uninstall and `--auto-update=off` remove the managed job. |
@@ -199,7 +211,7 @@ outside cc-settings ownership.
 | `$CODEX_HOME/AGENTS.md` or `~/.codex/AGENTS.md` | Writes only the marked Darkroom block and preserves surrounding text. | Managed block | Rollback restores the snapshot; uninstall removes only the block. |
 | `$CODEX_HOME/agents/*.toml` and `$CODEX_HOME/rules/darkroom.rules` | Full profile writes native roles and command policy. A first install refuses unowned same-name files. | Files listed in the Codex sentinel | Tier switch, rollback, and uninstall remove only recorded files. |
 | `$CODEX_HOME/darkroom/source` | Copies an allowlisted runtime package and installs production dependencies. | Managed | Restored or removed with Codex lifecycle operations. |
-| `$CODEX_HOME/plugins` enrollment and fixed Figma MCP | Full profile calls the Codex plugin CLI and asks Codex to manage plugin trust. | Managed enrollment, product-owned cache | Rollback restores captured enrollment; uninstall removes cc-settings enrollment. |
+| `$CODEX_HOME/plugins` enrollment and fixed Figma MCP | Full profile calls the Codex plugin CLI and asks Codex to manage plugin trust. | Managed enrollment, product-owned cache | Rollback restores captured enrollment; uninstall removes Engine enrollment. |
 | `$CODEX_HOME/backups/cc-settings` | Stores Codex snapshots. | Managed backup store | Rollback reads it. Uninstall leaves backups. |
 | `~/.agents/skills` and `$CODEX_HOME/config.toml` (or `~/.codex/config.toml`) | Full Codex install and dry-run read direct child names to warn about legacy entries that duplicate plugin skills. The migration reads Desktop's import-sync setting because enabled sync recreates moved directories. It never edits the Codex config. | Not owned | Run `bun run migrate:codex-skills` to preview. If Desktop import sync is enabled, disable it, restart Codex, and preview again; `--apply` otherwise refuses without moving files or creating a backup. A permitted apply writes a timestamped backup and preserves non-overlaps. |
 | `~/.gemini/config/plugins/darkroom` (or `~/.gemini/config/{skills,agents,rules,hooks.json,mcp_config.json,cc-settings-runtime}`) | Antigravity plugin (when `agy` is on `PATH`) or fallback shared files. Skips user-owned entries and stops on a user-owned `darkroom` plugin or runtime directory. | Managed plugin or recorded files | Rollback restores the backup snapshot; uninstall removes owned entries. |
@@ -220,7 +232,7 @@ default(s)" and "Pruned N env var(s)". See [settings merge behavior](./settings-
 for field-specific policies.
 
 Project initialization uses a separate ownership check. `project-init` replaces existing
-instruction files only when their first line matches a supported generated cc-settings ownership
+instruction files only when their first line matches a supported generated Engine ownership
 stamp. A heading or personal instruction that merely mentions `cc-settings` does not authorize
 overwrite; custom files are preserved.
 
@@ -301,7 +313,7 @@ checkouts in place.
 
 ## Finish the installation
 
-1. Restart each selected product after a full cc-settings setup to load its instructions, settings, and hooks.
+1. Restart each selected product after a full Engine setup to load its instructions, settings, and hooks.
 2. In Codex full installs, open `/hooks` and review the hooks.
 3. Run product-specific status from the checkout.
 4. Claude users can inspect user-scope behavior with

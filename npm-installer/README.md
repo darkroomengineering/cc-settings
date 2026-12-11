@@ -1,6 +1,6 @@
 # darkroom-settings
 
-Installs [Darkroom Engineering's Claude Code + Codex configuration](https://github.com/darkroomengineering/cc-settings).
+Installs [Engine, Darkroom Engineering's setup for Claude Code, Codex, and Antigravity](https://github.com/darkroomengineering/engine).
 
 ```bash
 npx darkroom-settings
@@ -20,7 +20,7 @@ PowerShell installer.
 ## What this package is
 
 A downloader, nothing more. It fetches the official bootstrap script over
-HTTPS and runs it; the bootstrap then clones the cc-settings repository from
+HTTPS and runs it; the bootstrap then clones the Engine repository from
 its pinned GitHub origin and installs from that clone. The configuration is
 not bundled in the npm package.
 
@@ -29,8 +29,8 @@ The bootstrap installs [Bun](https://bun.sh) if it is missing.
 
 ## Publishing (maintainers)
 
-The stub is versioned independently of cc-settings — it only changes when the
-downloader itself changes, not per cc-settings release.
+The stub is versioned independently of Engine — it only changes when the
+downloader itself changes, not per Engine release.
 
 ```bash
 cd npm-installer
@@ -38,4 +38,4 @@ npm publish --otp=<code>   # publish requires a 2FA one-time password
 ```
 
 Bump `version` here manually before publishing; the stub is not part of the
-cc-settings release cycle.
+Engine release cycle.

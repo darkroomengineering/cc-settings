@@ -1,6 +1,6 @@
-# cc-settings
+# Engine
 
-cc-settings gives Claude Code, Codex, and Google Antigravity the Darkroom engineering team's
+Engine gives Claude Code, Codex, and Google Antigravity the Darkroom engineering team's
 standards, task workflows, safety checks, and proof gates. One installer applies the team setup
 while preserving personal configuration.
 
@@ -16,12 +16,12 @@ section is reference you can come back to.
 
 ### 1. Install the product you plan to use
 
-Install and authenticate the products you use. cc-settings configures
+Install and authenticate the products you use. Engine configures
 [Claude Code](https://docs.anthropic.com/en/docs/claude-code/getting-started),
 [Codex CLI](https://developers.openai.com/codex/cli/), and
 [Google Antigravity](./docs/antigravity.md).
 
-### 2. Install cc-settings
+### 2. Install Engine
 
 **Any platform (Node 18+):**
 
@@ -36,25 +36,25 @@ repository's pinned GitHub origin.
 **macOS or Linux, without Node:**
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/darkroomengineering/cc-settings/main/setup.sh | bash
+curl -fsSL https://raw.githubusercontent.com/darkroomengineering/engine/main/setup.sh | bash
 ```
 
 Flags go after `-s --`. Every `setup.sh` flag works remotely, with no clone or download needed:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/darkroomengineering/cc-settings/main/setup.sh | bash -s -- --light --auto-update=on
+curl -fsSL https://raw.githubusercontent.com/darkroomengineering/engine/main/setup.sh | bash -s -- --light --auto-update=on
 ```
 
 **Windows PowerShell:**
 
 ```powershell
-powershell -ExecutionPolicy Bypass -c "irm https://raw.githubusercontent.com/darkroomengineering/cc-settings/main/setup.ps1 | iex"
+powershell -ExecutionPolicy Bypass -c "irm https://raw.githubusercontent.com/darkroomengineering/engine/main/setup.ps1 | iex"
 ```
 
 To pass flags remotely on Windows, invoke the downloaded script as a script block:
 
 ```powershell
-powershell -ExecutionPolicy Bypass -c "& ([scriptblock]::Create((irm https://raw.githubusercontent.com/darkroomengineering/cc-settings/main/setup.ps1))) --light"
+powershell -ExecutionPolicy Bypass -c "& ([scriptblock]::Create((irm https://raw.githubusercontent.com/darkroomengineering/engine/main/setup.ps1))) --light"
 ```
 
 The default target starts with Claude Code and detects `codex` and `agy` on `PATH`.
@@ -63,8 +63,8 @@ or `--target=all` for all three. `--light` selects the minimal Claude Code and C
 Clone the repository only when you want a source checkout you own:
 
 ```bash
-git clone https://github.com/darkroomengineering/cc-settings.git
-cd cc-settings
+git clone https://github.com/darkroomengineering/engine.git
+cd engine
 bash setup.sh --target=both --dry-run
 bash setup.sh --target=both
 ```
@@ -99,7 +99,7 @@ follow-up, and recovery.
 
 ## The daily loop
 
-You do not need to memorize commands. Describe the outcome in plain language and cc-settings picks
+You do not need to memorize commands. Describe the outcome in plain language and Engine picks
 the matching workflow (a "skill"). Type the skill name only when you want to force a specific one:
 `/name` in Claude Code and Antigravity, or `$name` in Codex. Antigravity can display installed
 plugin skills with the `darkroom:` prefix.
@@ -130,7 +130,7 @@ repo, and adversarial verification, is in the [manual](./MANUAL.md). The
 
 ## Set up the projects you work in
 
-cc-settings brings the team standards to every repository. Each project can add its own
+Engine brings the team standards to every repository. Each project can add its own
 instructions on top.
 
 - **Starting a new Darkroom project:** say "new darkroom project" or run `/dr-init`. It creates the
@@ -189,12 +189,12 @@ The supervisor sends `SIGTERM` only to its own process group. Use foreground com
 that group and handle `SIGTERM`. This pilot covers commands you start through the launcher. Native
 interactive shells and existing processes are outside its scope.
 
-Codex installations include the script in the plugin's `src/scripts/`. In the cc-settings checkout,
+Codex installations include the script in the plugin's `src/scripts/`. In the Engine checkout,
 use `bun run process-lease` with the same arguments.
 
 ## Make it better for everyone
 
-cc-settings improves when people feed back what they learn. There are three levels, from quickest
+Engine improves when people feed back what they learn. There are three levels, from quickest
 to most involved:
 
 1. **Share a lesson.** When you hit a gotcha, a convention, or a decision the team should know,
@@ -206,7 +206,7 @@ to most involved:
 3. **Look back weekly.** `/retro` reports what you shipped, how sessions went, and quality trends,
    and shows which guardrails fired and whether they helped.
 
-To change cc-settings itself, clone it and read the [maintainer docs](./docs/README.md#maintain-cc-settings).
+To change Engine itself, clone it and read the [maintainer docs](./docs/README.md#maintain-engine).
 The short version:
 
 - Settings live in `config/` as fragments that the installer merges into
@@ -219,21 +219,22 @@ The short version:
 
 ## Keep it current
 
-- **Update:** say "update cc-settings" or run `/cc update` in a session, or re-run the install
-  command. Restart the product afterwards.
+- **Update** by saying "update Engine" or running `/cc update` in a session. The alias
+  "update cc-settings" also works. You can also rerun the install command. Restart the
+  product afterwards.
 - **Auto-update (macOS):** add `--auto-update=on` to the install command for a daily check at
   10:00 local time. `--auto-update=off` removes it.
 - **Check health:** `npx darkroom-settings --status` reports installed versus packaged state.
 - **Undo:** `bun src/setup.ts --rollback` from a checkout restores the newest backup. The
   [installation reference](./docs/install.md) covers uninstall.
 
-## What cc-settings adds on top of a vanilla install
+## What Engine adds on top of a vanilla install
 
 A fresh Claude Code or Codex install is a capable general assistant with no memory of how this
-team works. cc-settings installs that memory, plus the checks that make "done" mean the same thing
+team works. Engine installs that memory, plus the checks that make "done" mean the same thing
 on every machine. The same request behaves differently once it is installed:
 
-| You say | Vanilla Claude Code or Codex | With cc-settings |
+| You say | Vanilla Claude Code or Codex | With Engine |
 |---|---|---|
 | "Fix this bug" | Edits the first plausible cause and reports done | Reproduces first, names the cause before the fix, keeps the change inside the bug's scope, runs the real tests afterwards |
 | "Review my changes" | May start editing while it reviews | Stays read-only, checks the diff against the team checklist, reports by severity |

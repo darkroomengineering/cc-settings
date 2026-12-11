@@ -1,6 +1,6 @@
 # Codex Bridge
 
-Use the OpenAI Codex CLI for batched implementation from Claude Code. For read-only advice and review, cc-settings routes to an available model family that did not author the work.
+Use the OpenAI Codex CLI for batched implementation from Claude Code. For read-only advice and review, Engine routes to an available model family that did not author the work.
 
 This doc covers the runtime pairing. To install the Darkroom standards and skills into Codex itself, see [codex.md](./codex.md).
 
@@ -199,7 +199,7 @@ The installer writes a Codex-only `claude-verifier` native agent (source: `codex
 Three constraints, all enforced by the script:
 
 - **No chaining.** It refuses when `CLAUDECODE` is set (inside a Claude session), and `codex-run.ts` refuses when `CODEX_THREAD_ID` or `CODEX_SANDBOX` is set (inside a Codex session). Neither bridge can call the other.
-- **Network.** Codex sandboxes, including read-only, set `CODEX_SANDBOX_NETWORK_DISABLED=1`, and `claude -p` needs the API. The script reports this and stops. Either rerun the command with escalated permissions when Codex prompts, or set `[sandbox_workspace_write] network_access = true` in `config.toml`; cc-settings never edits that file.
+- **Network.** Codex sandboxes, including read-only, set `CODEX_SANDBOX_NETWORK_DISABLED=1`, and `claude -p` needs the API. The script reports this and stops. Either rerun the command with escalated permissions when Codex prompts, or set `[sandbox_workspace_write] network_access = true` in `config.toml`; Engine never edits that file.
 - **Quota.** The call spends your Claude Max pool from a Codex session. Opus 5.5 draws from the same weekly pool as Fable, at a lower rate.
 
 ## Setup Caveat
@@ -218,9 +218,9 @@ Without this step, `verify-hooks.ts` will warn about a fingerprint mismatch at t
 
 This bridge is *runtime* interop — Claude calls Codex per-task. Codex also offers *config* interop in the opposite direction: **Settings → General → Import other agent setup** ([docs](https://learn.chatgpt.com/docs/import)) ingests an existing agent's `AGENTS.md`, `settings.json`, MCP servers, hooks, slash commands, and subagents, converting them to Codex-native equivalents.
 
-Because cc-settings already treats `AGENTS.md` as the portable source of truth (installed to `~/.claude/AGENTS.md`), a teammate working standalone in Codex can import it and inherit the Darkroom standards without this bridge at all. The two are complementary:
+Because Engine already treats `AGENTS.md` as the portable source of truth (installed to `~/.claude/AGENTS.md`), a teammate working standalone in Codex can import it and inherit the Darkroom standards without this bridge at all. The two are complementary:
 
 - **Bridge** (this doc) — drive Codex *from* a Claude session for cross-model exec/review/ask.
-- **Import** — mirror the cc-settings config *into* Codex so a standalone Codex session behaves like a Darkroom setup.
+- **Import** — mirror the Engine config *into* Codex so a standalone Codex session behaves like a Darkroom setup.
 
 After importing, review tool restrictions and any MCP servers using custom auth — Codex flags these for re-authentication.

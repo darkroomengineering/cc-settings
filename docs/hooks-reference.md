@@ -1,6 +1,6 @@
 # Hooks Reference
 
-cc-settings installs command hooks from [`config/40-hooks.json`](../config/40-hooks.json). Claude Code runs these TypeScript scripts through Bun. See the [Claude Code hook reference](https://code.claude.com/docs/en/hooks) for the event catalog, input fields, and supported action types.
+Engine installs command hooks from [`config/40-hooks.json`](../config/40-hooks.json). Claude Code runs these TypeScript scripts through Bun. See the [Claude Code hook reference](https://code.claude.com/docs/en/hooks) for the event catalog, input fields, and supported action types.
 
 Claude Code can also load hooks from an Enterprise Admin Console organization after sign-in. Managed hooks run without the `ANTHROPIC_BASE_URL` value supplied by the console. See [managed settings behavior](./settings-reference.md#statusline).
 
@@ -8,7 +8,7 @@ On tool-hook inputs for MCP tools, `mcp_server.built_in` is an optional literal 
 
 ## Function hooks (early access)
 
-Function hooks run in process and require `CLAUDE_CODE_ENABLE_FUNCTION_HOOKS=1`. cc-settings sets it in `config/10-core.json`.
+Function hooks run in process and require `CLAUDE_CODE_ENABLE_FUNCTION_HOOKS=1`. Engine sets it in `config/10-core.json`.
 
 - [`fast-jev-compaction`](https://github.com/tamaratran/fast-jev-compaction) prunes tool history on `session.compact`. Claude Code cannot pin the marketplace to a commit, so setup checks the marketplace checkout against the version it expects. See [Verbatim compaction with Jev](#verbatim-compaction-with-jev).
 - [`compaction-trigger`](../plugins/compaction-trigger/) requests compaction at a fixed token count. Setting the upstream plugin's `compactAtPercent` to 100 disables its own percentage trigger, which requests compaction more often than intended on large context windows. The trigger copies the TypeSafe key from settings to the process environment before requesting compaction so key rotation works in a running session. It redirects the upstream per-item decisions to the debug log through `ui.log`, leaving the summary in the transcript.

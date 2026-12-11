@@ -277,7 +277,7 @@ For repos that ship containers or Terraform (rarer at Darkroom, cheap to check w
 
 ## Darkroom-Specific Security Checks
 
-### cc-settings boundaries
+### Engine boundaries
 
 The safety-net hook checks every operand in a recognized recursive forced removal;
 a permitted build directory must not hide another dangerous target. Literal paths

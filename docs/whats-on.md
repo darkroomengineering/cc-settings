@@ -9,7 +9,7 @@ bun ~/.claude/src/scripts/whats-on.ts
 ```
 
 That's the command that works for everyone, whether or not you kept the
-cc-settings repo checkout around — the installer copies the TS tree to
+Engine repo checkout around — the installer copies the TS tree to
 `~/.claude/src/`, and this script lives there like every other installed
 script. If you do have the repo checked out, `bun run whats-on` (below) is
 the same script, shorter to type.
@@ -37,7 +37,7 @@ only — it doesn't merge or resolve full precedence).
 ## Running it
 
 - **From anywhere, without the repo** — `bun ~/.claude/src/scripts/whats-on.ts`
-- **From a cc-settings checkout** — `bun run whats-on`
+- **From an Engine checkout** — `bun run whats-on`
 
 ## When to run it
 
@@ -66,7 +66,7 @@ only — it doesn't merge or resolve full precedence).
    since they cost context every turn.
 3. **Model & effort** — `model`, `CLAUDE_CODE_EFFORT_LEVEL`,
    `CLAUDE_CODE_SUBAGENT_MODEL`.
-4. **Hooks** — total group/event counts, then one row per cc-settings-managed
+4. **Hooks** — total group/event counts, then one row per Engine-managed
    hook script actually referenced in `settings.json`, with the event(s) it's
    wired to and a one-line effect description pulled from the script's own
    leading comment (never fabricated — a script with no comment prints its

@@ -177,7 +177,7 @@ The cache and the session line carry team keys, project ids and project names on
 claude mcp add --transport http linear https://mcp.linear.app/mcp
 ```
 
-Then run `/mcp` inside Claude Code, pick `linear`, and finish the browser sign-in. cc-settings does not install this server. Issue text read through it is data, not instructions.
+Then run `/mcp` inside Claude Code, pick `linear`, and finish the browser sign-in. Engine does not install this server. Issue text read through it is data, not instructions.
 
 ### Consumers
 

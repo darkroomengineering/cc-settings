@@ -4,9 +4,9 @@
 > **Purpose:** document Codex-native installation, daily use, lifecycle, and platform boundaries
 > **Status:** supporting Codex reference; shared behavior lives in [host parity](./claude-vs-codex.md)
 
-cc-settings installs a native Codex setup from the same source tree used for Claude Code. Use the
+Engine installs a native Codex setup from the same source tree used for Claude Code. Use the
 installer as the canonical setup path. Codex's `/import` command remains useful for migrating an
-existing hand-tuned Claude Code profile, but it is no longer the recommended cc-settings setup.
+existing hand-tuned Claude Code profile, but it is no longer the recommended Engine setup.
 
 For running Codex as a second model from a Claude Code session, see
 [codex-bridge.md](./codex-bridge.md). This page covers standalone Codex installation and lifecycle.
@@ -75,12 +75,12 @@ installer owns individual hook groups in that file, never the file. A group is i
 handler runs `darkroom/source/src/scripts/codex-hook.ts` from any absolute path, so groups written
 under another `CODEX_HOME` still count as its own. Install and reinstall keep every other
 group and top-level key as they are and append its groups after the existing ones in each event, so
-another tool's hooks (Programa, for example) keep their positions. cc-settings rewrites hooks.json as 2-space JSON, keeping key and group order, so custom whitespace
+another tool's hooks (Programa, for example) keep their positions. Engine rewrites hooks.json as 2-space JSON, keeping key and group order, so custom whitespace
 and formatting are not preserved. Uninstall and rollback remove only its groups, restore the ones a
 backup held, and delete the file only when nothing else is left in it; rollback leaves other tools'
 groups as they are now. The
 install stops before writing when the file cannot be merged into: a symlink, invalid JSON, an
-unexpected shape, or a group that mixes cc-settings and other handlers. These hooks keep their handoffs and logs in
+unexpected shape, or a group that mixes Engine and other handlers. These hooks keep their handoffs and logs in
 `$CODEX_HOME/plugins/data/darkroom-cc-settings`.
 
 The Codex package ships one MCP server, the fixed HTTPS Figma endpoint. It does not run Chrome
@@ -125,20 +125,20 @@ A full install checks `~/.agents/skills` for names that duplicate skills already
 consume the skill selector's `skills.max_context_tokens` budget and can make Codex shorten otherwise
 complete plugin descriptions. The installer reports the names but never moves them automatically.
 
-Preview the migration from a cc-settings checkout:
+Preview the migration from an Engine checkout:
 
 ```bash
 bun run migrate:codex-skills
 ```
 
-The preview lists only names that overlap the current 24 cc-settings skills. It leaves unrelated
+The preview lists only names that overlap the current 24 Engine skills. It leaves unrelated
 user skills, including `context7-mcp` and `programa`, out of the move. It also reads
 `$CODEX_HOME/config.toml`, or `~/.codex/config.toml` when `CODEX_HOME` is unset. When Codex
 Desktop's `[desktop] external-agent-import-sync-enabled` setting is `true`, Desktop will recreate
 directories after they move. Preview still lists the overlaps and warns about recurrence, but
 `--apply` refuses to move anything or create a backup.
 
-Disable that setting, quit and restart Codex completely, then preview again. cc-settings never
+Disable that setting, quit and restart Codex completely, then preview again. Engine never
 edits `config.toml`; you own that choice. After reviewing a warning-free list, apply explicitly:
 
 ```bash
@@ -152,7 +152,7 @@ non-boolean import-sync value also stops the migration before any move. Keep the
 has restarted and the skill picker shows the plugin descriptions normally.
 
 If the warning persists after the dedupe, the sum of every enabled plugin (for example a Claude
-Cowork import) exceeds the budget. Measure it from a cc-settings checkout:
+Cowork import) exceeds the budget. Measure it from an Engine checkout:
 
 ```bash
 bun run codex:skill-budget
@@ -232,11 +232,11 @@ repository-level `AGENTS.md` for Codex:
 
 In Codex 0.174.0, reasoning summaries for OpenAI models default to Auto in new
 terminal sessions. Under **Sessions** in `/config`, choose Auto, Concise, Detailed,
-or None for new chats. cc-settings inherits the Codex setting.
+or None for new chats. Engine inherits the Codex setting.
 
 ## Adaptive reasoning effort
 
-cc-settings does not enable Jev-driven effort adjustment for Astra or Fable.
+Engine does not enable Jev-driven effort adjustment for Astra or Fable.
 Automatic adjustment must preserve the prompt cache before it can be enabled
 in shared installs.
 
@@ -246,13 +246,13 @@ Codex 0.155.1 exposes experimental app-server controls:
 request-level effort and records trusted configuration updates for compatible
 models. The cache flag alone does not select effort or connect Jev to a session.
 Codex's command-hook output contract provides no effort override, and
-cc-settings has no supported connection from those hooks to the running
+Engine has no supported connection from those hooks to the running
 app-server. Automatic control requires an adapter with access to that session's
 app-server connection, thread ID, and turn ID. See the
 [app-server protocol](https://github.com/openai/codex/blob/main/codex-rs/app-server/README.md)
 and [Astra cache-preservation issue](https://github.com/openai/codex/issues/42996).
 
-cc-settings leaves these experimental flags unchanged. It does not rewrite
+Engine leaves these experimental flags unchanged. It does not rewrite
 global model settings or inject effort instructions into the prompt as a
 substitute for a runtime control.
 
@@ -323,14 +323,14 @@ plugin, and owned full-profile files. It leaves the backup directory in place.
 Unknown flags and invalid flag values fail closed. The installer exits without selecting `auto` or
 changing either product.
 
-Use installer `--status` to inspect cc-settings install health. Codex `/status` opens a
+Use installer `--status` to inspect Engine install health. Codex `/status` opens a
 tabbed report for the active chat with live usage, rate limits, and confirmed permissions.
 
 ## Platform boundaries
 
 Codex CLI 0.171.0 adds opt-in MCP status line providers through `/statusline` when
 `tui_extensions_statusline` is enabled. For provider layouts, badges, and a plain-text
-fallback for older clients, see the bundled MCP status line guide. cc-settings reports
+fallback for older clients, see the bundled MCP status line guide. Engine reports
 cross-session activity and Claude quotas through its own tools and Claude status line.
 
 The upstream 0.171.0 model catalog defaults to GPT-6.2 Sol and also includes GPT-6.2 Astra.
@@ -349,7 +349,7 @@ Several shared workflows have narrower Codex branches:
 ## When to use `/import`
 
 Use `/import` as a migration or fallback option when an existing Claude Code installation contains
-carefully maintained personal configuration that you want Codex to translate. Native cc-settings
+carefully maintained personal configuration that you want Codex to translate. Native Engine
 installation is the normal path because it writes Codex-native instructions, agents, rules, hooks,
 and plugin configuration from current repository sources. It avoids carrying translated stale
 paths or Claude-specific tool names into Codex.

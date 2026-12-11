@@ -28,7 +28,7 @@ If you author a `~/.claude/settings.json` by hand (without re-running the instal
 }
 ```
 
-cc-settings publishes its own extended schemas at `raw.githubusercontent.com/darkroomengineering/cc-settings/main/schemas/` for *non-settings* files: `agent.schema.json`, `skill.schema.json`, `claude-json.schema.json`. They're regenerated from `src/schemas/*.ts` via `bun run schemas:emit` (CI fails if you change a zod source without re-emitting — see `bun run schemas:check`).
+Engine publishes its own extended schemas at `raw.githubusercontent.com/darkroomengineering/engine/main/schemas/` for *non-settings* files: `agent.schema.json`, `skill.schema.json`, `claude-json.schema.json`. They're regenerated from `src/schemas/*.ts` via `bun run schemas:emit` (CI fails if you change a zod source without re-emitting — see `bun run schemas:check`).
 
 ---
 
@@ -81,7 +81,7 @@ Default model for all sessions.
 | Value | Model | Notes |
 |-------|-------|-------|
 | `fable` / `claude-fable-5-2` | Claude Fable 5.2 | The step up for hard planning or stuck work and the `planner` pin. Top tier, above Opus 5.5: long-horizon agentic coding, research, and document work. 1M context native at standard rates (no `[1m]` pin needed); cache reads $0.20. Included on Max: draws the shared weekly pool at about 2x the Opus 5.5 rate and is capped at 50% of the weekly limit, then bills extra-usage credits ($8/$40 per Mtok). Effort default `medium`. The `fable` alias resolves to Fable 5.2 from Claude Code v2.1.321; on gateway sessions pick `claude-fable-5-2` in `/model`. Requires Claude Code v2.1.321+. `claude-fable-5-1` ($10/$50) stays selectable by full ID, but a Fable 5.2 session accepts only a Fable 5.2 or Mythos 5.2 advisor. |
-| `opus` / `claude-opus-5-5` | Claude Opus 5.5 | **cc-settings default: `claude-opus-5-5`**. `opus` resolves to Claude Opus 5.5 on Anthropic API / claude.ai Max (still Opus 4.6 on Microsoft Foundry; pin the full ID). One tier below Fable at half its per-token price ($4/$20 per Mtok, cache reads $0.20); the pin for `maestro` and `security-reviewer`. Installs with an unmodified `model` follow the default through the three-way merge. 1M context native, no `[1m]` pin. The API effort default is `medium`; cc-settings sets no effort level, so this default applies until you pick one with `/effort`. Requires Claude Code v2.1.280+. `claude-opus-5` ($5/$25) stays selectable by full ID. |
+| `opus` / `claude-opus-5-5` | Claude Opus 5.5 | **Engine default: `claude-opus-5-5`**. `opus` resolves to Claude Opus 5.5 on Anthropic API / claude.ai Max (still Opus 4.6 on Microsoft Foundry; pin the full ID). One tier below Fable at half its per-token price ($4/$20 per Mtok, cache reads $0.20); the pin for `maestro` and `security-reviewer`. Installs with an unmodified `model` follow the default through the three-way merge. 1M context native, no `[1m]` pin. The API effort default is `medium`; Engine sets no effort level, so this default applies until you pick one with `/effort`. Requires Claude Code v2.1.280+. `claude-opus-5` ($5/$25) stays selectable by full ID. |
 | `claude-sonnet-5-5` | Claude Sonnet 5.5 | The execution tier: `CLAUDE_CODE_SUBAGENT_MODEL` and the Sonnet agents pin this full ID. Same price as Sonnet 5 ($2/$10 per MTok), faster, fewer tokens per task. The pick for `/model` when the pool is tight. |
 | `sonnet` | Claude Sonnet 5 | Still Sonnet 5 on Claude Code 2.1.284; pin `claude-sonnet-5-5` for 5.5. 1M context native (no `[1m]` pin needed) |
 | `haiku` | Claude Haiku 5.5 | Fastest, lowest cost; 1M context (v2.1.293) |
@@ -158,12 +158,12 @@ Controls AI attribution in git commits and PRs. Replaces the deprecated `coautho
 
 Empty strings suppress the `commit`/`pr` attribution text. `sessionUrl` (boolean, added 2.1.183) controls the claude.ai session link appended to commits and PRs — empty strings do **not** suppress it, so `false` is required to omit it. Darkroom policy: **no AI attribution** — all three off.
 
-Since v2.1.281, `"attribution": false` hides all of it in one value. cc-settings keeps the object form because older CLI versions skip a settings file that holds the boolean.
+Since v2.1.281, `"attribution": false` hides all of it in one value. Engine keeps the object form because older CLI versions skip a settings file that holds the boolean.
 
 ### `attributionProject`
 
 Names the session's billing group when a Claude apps gateway configures
-`admin.billing_group_tag` (v2.1.327). cc-settings leaves this string unset.
+`admin.billing_group_tag` (v2.1.327). Engine leaves this string unset.
 
 ### `statusLine`
 
@@ -189,7 +189,7 @@ The script also shows a count of what needs you, for example `2 agents · 1 PR �
 ♻NN% is the session's prompt-cache hit ratio from the `prompt_cache` payload (v2.1.251+): green ≥80%, yellow ≥50%, red below; `cold` means the cached prefix has expired. Hidden until three requests have been recorded. When cold, the chip appends the diagnosed cause of the last miss from `prompt_cache.last_miss_cause` (v2.1.260), e.g. `♻42% cold ttl_expired_1h`; causes are `system_prompt_changed`, `tools_changed`, `model_changed`, `messages_rewritten`, `ttl_expired_5m`, `ttl_expired_1h`, `likely_server_side`, `unknown`.
 ### `plansDirectory`
 
-Directory where Claude Code writes plan files. cc-settings does not set it, so plans stay in Claude Code's default location outside the repo and never appear as untracked files in a project. Set it in a project's own `.claude/settings.json` to keep plans in that repo:
+Directory where Claude Code writes plan files. Engine does not set it, so plans stay in Claude Code's default location outside the repo and never appear as untracked files in a project. Set it in a project's own `.claude/settings.json` to keep plans in that repo:
 
 ```json
 {
@@ -202,7 +202,7 @@ Directory where Claude Code writes plan files. cc-settings does not set it, so p
 | `"./plans"` | Relative to project root. Plans saved to `<project>/plans/` |
 | Any path string | Absolute or relative path for plan output |
 
-Setup removes a `plansDirectory` of `./plans` left in `~/.claude/settings.json` by an older cc-settings; any other value is left alone.
+Setup removes a `plansDirectory` of `./plans` left in `~/.claude/settings.json` by an older Engine; any other value is left alone.
 
 ### `includeGitInstructions`
 
@@ -216,7 +216,7 @@ Controls whether Claude Code injects its built-in git workflow instructions into
 
 ### `sandbox`
 
-Sandbox configuration for secure command execution. cc-settings ships with `failIfUnavailable: false` — opt-in per machine once you've confirmed sandbox support (bubblewrap on Linux, native on macOS).
+Sandbox configuration for secure command execution. Engine ships with `failIfUnavailable: false` — opt-in per machine once you've confirmed sandbox support (bubblewrap on Linux, native on macOS).
 
 ```json
 {
@@ -230,7 +230,7 @@ Sandbox configuration for secure command execution. cc-settings ships with `fail
 |-------|------|-------------|
 | `failIfUnavailable` | boolean | Exit with error when sandbox is enabled but unavailable (default: false) |
 | `enableWeakerNetworkIsolation` | boolean | macOS: weaker network isolation for MITM proxy verification |
-| `allowNestedUserNamespaces` | boolean | Linux: let sandboxed commands create user namespaces, for Chromium or rootless podman. This lets them get around the sandbox's file protections; cc-settings leaves it unset (v2.1.305) |
+| `allowNestedUserNamespaces` | boolean | Linux: let sandboxed commands create user namespaces, for Chromium or rootless podman. This lets them get around the sandbox's file protections; Engine leaves it unset (v2.1.305) |
 | `filesystem.allowRead` / `allowWrite` | list | Re-allow paths inside `denyRead`/`denyWrite` regions (v2.1.77, v2.1.78) |
 | `filesystem.disabled` | boolean | Skip filesystem isolation entirely while keeping network egress control (v2.1.216) |
 | `network.allowedDomains` | list | Allowlist of domains sandboxed commands may reach (v2.1.113) |
@@ -407,7 +407,7 @@ Substitutes `{host}`, `{owner}`, `{repo}`, `{number}`, and `{url}` from the `gh`
 
 ### `showThinkingSummaries`
 
-Show inline thinking summaries (the model's pre-action reasoning) in the conversation. cc-settings ships `true`. Set `false` to hide.
+Show inline thinking summaries (the model's pre-action reasoning) in the conversation. Engine ships `true`. Set `false` to hide.
 
 ```json
 { "showThinkingSummaries": true }
@@ -423,7 +423,7 @@ Auto-scroll to the bottom of the conversation as new output streams in (v2.1.102
 
 ### `spellcheck`
 
-Underline misspelled words in the prompt input as you type, using whichever of `aspell`, `hunspell`, or `ispell` is installed (v2.1.235). Off by default; cc-settings doesn't set it. The schema accepts `boolean | object` because upstream hasn't pinned the value shape yet.
+Underline misspelled words in the prompt input as you type, using whichever of `aspell`, `hunspell`, or `ispell` is installed (v2.1.235). Off by default; Engine doesn't set it. The schema accepts `boolean | object` because upstream hasn't pinned the value shape yet.
 
 ```json
 { "spellcheck": true }
@@ -453,7 +453,7 @@ Master kill-switch for the entire hooks subsystem. When `true`, no hook of any e
 { "disableAllHooks": true }
 ```
 
-Disabling hooks also silences `/goal` and the cc-settings review-queue reminders. If `verify-hooks` warns about suspicious hooks, remove those entries individually. See [SECURITY.md](../SECURITY.md#dont-disable-hooks-wholesale).
+Disabling hooks also silences `/goal` and the Engine review-queue reminders. If `verify-hooks` warns about suspicious hooks, remove those entries individually. See [SECURITY.md](../SECURITY.md#dont-disable-hooks-wholesale).
 
 ### `disableAutoMode`
 
@@ -481,13 +481,13 @@ Skip the confirmation prompt shown before entering bypass-permissions mode (via 
 
 ### `effortLevel`
 
-Persist the effort level across sessions — the `settings.json` counterpart of the `CLAUDE_CODE_EFFORT_LEVEL` env var (cc-settings sets neither). Values: `"low"`, `"medium"`, `"high"`, `"xhigh"`, `"max"`. The official docs for this key list only the first four, but the env var and real live configs also persist `"max"` — our schema accepts it as a superset so a live `settings.json` validates.
+Persist the effort level across sessions — the `settings.json` counterpart of the `CLAUDE_CODE_EFFORT_LEVEL` env var (Engine sets neither). Values: `"low"`, `"medium"`, `"high"`, `"xhigh"`, `"max"`. The official docs for this key list only the first four, but the env var and real live configs also persist `"max"` — our schema accepts it as a superset so a live `settings.json` validates.
 
 ```json
 { "effortLevel": "high" }
 ```
 
-Since v2.1.251 `/effort` saves the chosen level **per model**, so each model keeps its own setting when you switch; `s` in the `/effort` picker changes effort for the current session only, matching `/model` (v2.1.257). `--effort` lifts a new model's default-effort hold for that session only rather than permanently (v2.1.257). cc-settings sets no effort level, so each model starts from its own default until you pick one.
+Since v2.1.251 `/effort` saves the chosen level **per model**, so each model keeps its own setting when you switch; `s` in the `/effort` picker changes effort for the current session only, matching `/model` (v2.1.257). `--effort` lifts a new model's default-effort hold for that session only rather than permanently (v2.1.257). Engine sets no effort level, so each model starts from its own default until you pick one.
 
 ### `disableSkillShellExecution`
 
@@ -499,7 +499,7 @@ Disable the Skill tool's ability to run inline shell commands (v2.1.98). Skills 
 
 ### `disableBundledSkills`
 
-Hide Anthropic's *bundled* skills, workflows, and built-in slash commands from the model (v2.1.169). Affects only the upstream-shipped set — cc-settings' own skills, agents, and rules are unaffected. Useful when the bundled surface competes with project skills for the selector's attention. The env var `CLAUDE_CODE_DISABLE_BUNDLED_SKILLS=1` is the per-session counterpart.
+Hide Anthropic's *bundled* skills, workflows, and built-in slash commands from the model (v2.1.169). Affects only the upstream-shipped set — Engine's own skills, agents, and rules are unaffected. Useful when the bundled surface competes with project skills for the selector's attention. The env var `CLAUDE_CODE_DISABLE_BUNDLED_SKILLS=1` is the per-session counterpart.
 
 ```json
 { "disableBundledSkills": true }
@@ -614,7 +614,7 @@ Control Claude-drafted feedback via the `SendFeedback` tool (v2.1.247). `"notify
 
 ### `promptCacheTtl` / `subagentPromptCacheTtl`
 
-Prompt-cache lifetime per scope (v2.1.242): `"5m"` or `"1h"`. `promptCacheTtl` covers the main conversation and its inline helpers; `subagentPromptCacheTtl` covers subagents, workflows, compaction, and other background requests. cc-settings sets `1h` / `5m`: the main conversation stays warm across breaks while fan-outs skip the higher 1h cache-write rate. This replaced the blanket `ENABLE_PROMPT_CACHING_1H` env var in cc-settings v15.2.0.
+Prompt-cache lifetime per scope (v2.1.242): `"5m"` or `"1h"`. `promptCacheTtl` covers the main conversation and its inline helpers; `subagentPromptCacheTtl` covers subagents, workflows, compaction, and other background requests. Engine sets `1h` / `5m`: the main conversation stays warm across breaks while fan-outs skip the higher 1h cache-write rate. This replaced the blanket `ENABLE_PROMPT_CACHING_1H` env var in cc-settings v15.2.0.
 
 ```json
 { "promptCacheTtl": "1h", "subagentPromptCacheTtl": "5m" }
@@ -622,7 +622,7 @@ Prompt-cache lifetime per scope (v2.1.242): `"5m"` or `"1h"`. `promptCacheTtl` c
 
 ### `idleCompaction`
 
-Idle compaction (v2.1.299, on by default): a terminal conversation of 200K+ tokens left idle for about 54 minutes is compacted before its one-hour prompt cache expires, so the next message does not reprocess the whole context. `CLAUDE_CODE_IDLE_COMPACT_MIN_TOKENS` changes the 200K minimum; `false`, or the `Idle compaction` row in `/config` (v2.1.302), turns it off. cc-settings leaves it on. It rarely fires alongside the compaction-trigger plugin, which requests a verbatim compaction near 150K; past 200K (a long Fable session) idle compaction writes a normal summary, not a verbatim one.
+Idle compaction (v2.1.299, on by default): a terminal conversation of 200K+ tokens left idle for about 54 minutes is compacted before its one-hour prompt cache expires, so the next message does not reprocess the whole context. `CLAUDE_CODE_IDLE_COMPACT_MIN_TOKENS` changes the 200K minimum; `false`, or the `Idle compaction` row in `/config` (v2.1.302), turns it off. Engine leaves it on. It rarely fires alongside the compaction-trigger plugin, which requests a verbatim compaction near 150K; past 200K (a long Fable session) idle compaction writes a normal summary, not a verbatim one.
 
 ```json
 { "idleCompaction": false }
@@ -654,7 +654,7 @@ How many characters of Bash output the model receives inline before the remainde
 
 ### `syncClaudeAiSkills` / `syncClaudeAiPlugins`
 
-Since v2.1.275 a terminal session signed in with a claude.ai account receives the skills and plugins enabled on that account. Set either to `false` to keep a machine on its local set only. cc-settings does not set them; the installed skill library is local and the account sync adds to it.
+Since v2.1.275 a terminal session signed in with a claude.ai account receives the skills and plugins enabled on that account. Set either to `false` to keep a machine on its local set only. Engine does not set them; the installed skill library is local and the account sync adds to it.
 
 ```json
 { "syncClaudeAiSkills": false, "syncClaudeAiPlugins": false }
@@ -675,7 +675,7 @@ Since v2.1.277 the built-in `agents-md` plugin reads a project's `AGENTS.md` (an
 | `claude-md` | `CLAUDE.md` only, as before v2.1.277 |
 | `managed-only` | Only the organization's managed `CLAUDE.md` and auto memory |
 
-cc-settings leaves the default. An `AGENTS.md` read this way is not listed in `/memory` or `/context` and does not fire `InstructionsLoaded` hooks; the session prints `no CLAUDE.md found; AGENTS.md loaded: <path>` instead. Since v2.1.281 it also works on Bedrock, Vertex, Foundry, LLM gateways, and with telemetry disabled. Support is absent under `disableAllHooks` or `allowManagedHooksOnly`, and in the first session after the upgrade; there, keep a one-line `CLAUDE.md` holding `@AGENTS.md`. A project that still has a `CLAUDE.md` gets a hint from the SessionStart banner; `/cc migrate` renames it.
+Engine leaves the default. An `AGENTS.md` read this way is not listed in `/memory` or `/context` and does not fire `InstructionsLoaded` hooks; the session prints `no CLAUDE.md found; AGENTS.md loaded: <path>` instead. Since v2.1.281 it also works on Bedrock, Vertex, Foundry, LLM gateways, and with telemetry disabled. Support is absent under `disableAllHooks` or `allowManagedHooksOnly`, and in the first session after the upgrade; there, keep a one-line `CLAUDE.md` holding `@AGENTS.md`. A project that still has a `CLAUDE.md` gets a hint from the SessionStart banner; `/cc migrate` renames it.
 
 ### `modelPricing`
 
@@ -777,7 +777,7 @@ Class column: **G** = General, **E** = Enterprise/Managed, **A** = Auth/Provider
 | `maxEffortLevel` | `"low"` \| `"medium"` \| `"high"` \| `"xhigh"` \| `"max"` | G | Cap the effort level on every provider, including Bedrock, Vertex and Foundry; users can still pick lower. Also accepted per model under `modelSettings` (v2.1.267) |
 | `maxProseWidth` | integer > 0 | U | Cap the width of Claude's prose in wide terminals; tables and code blocks keep the full width (v2.1.282) |
 | `maxSkillDescriptionChars` | integer > 0 | G | Per-skill description character cap for the model |
-| `mcpServers` | object | G | MCP server definitions (stdio and HTTP transports). **Claude Code does not read this from `settings.json` at user scope** — user-scope servers live in `~/.claude.json`, project-scope in `.mcp.json`. Typed here because cc-settings' `config/20-mcp.json` fragment carries the block through composition on its way to `~/.claude.json`; setting it in `settings.json` by hand has no effect |
+| `mcpServers` | object | G | MCP server definitions (stdio and HTTP transports). **Claude Code does not read this from `settings.json` at user scope** — user-scope servers live in `~/.claude.json`, project-scope in `.mcp.json`. Typed here because Engine's `config/20-mcp.json` fragment carries the block through composition on its way to `~/.claude.json`; setting it in `settings.json` by hand has no effect |
 | `minimumVersion` | string | E | Minimum Claude Code version required; older clients are blocked |
 | `model` | string | G | Default model for all sessions (e.g. `"opus"`, `"sonnet"`) |
 | `modelOverrides` | Record\<string,unknown\> | G | Map model picker entries to custom provider model IDs (v2.1.105) |
@@ -795,8 +795,8 @@ Class column: **G** = General, **E** = Enterprise/Managed, **A** = Auth/Provider
 | `prUrlTemplate` | string | G | Custom PR badge URL template; substitutes `{host}`, `{owner}`, `{repo}`, `{number}`, `{url}` (v2.1.119) |
 | `preferredNotifChannel` | enum | U | Preferred desktop/terminal notification channel (`auto`, `terminal_bell`, `iterm2`, …) |
 | `prefersReducedMotion` | boolean | U | Suppress animations in the TUI |
-| `promptCacheTtl` | `"5m"` \| `"1h"` | G | Prompt-cache lifetime for the main conversation; cc-settings sets `"1h"` (v2.1.242) |
-| `remoteControlAtStartup` | boolean | G | Auto-connect the session to Remote Control at startup, so it is reachable from claude.ai/phone without running `/remote-control` (v2.1.226; cc-settings sets `true`). `claude remote-control --settings <file>` applies a settings file to every session it starts; a change to that file takes effect after a restart (v2.1.321) |
+| `promptCacheTtl` | `"5m"` \| `"1h"` | G | Prompt-cache lifetime for the main conversation; Engine sets `"1h"` (v2.1.242) |
+| `remoteControlAtStartup` | boolean | G | Auto-connect the session to Remote Control at startup, so it is reachable from claude.ai/phone without running `/remote-control` (v2.1.226; Engine sets `true`). `claude remote-control --settings <file>` applies a settings file to every session it starts; a change to that file takes effect after a restart (v2.1.321) |
 | `requiredMaximumVersion` | string | E | Managed: refuse to start if the Claude Code version is above this (v2.1.163) |
 | `requiredMinimumVersion` | string | E | Managed: refuse to start if the Claude Code version is below this; pairs with `requiredMaximumVersion` to define an allowed range (v2.1.163) |
 | `respectGitignore` | boolean | G | Honour .gitignore when listing files |
@@ -817,7 +817,7 @@ Class column: **G** = General, **E** = Enterprise/Managed, **A** = Auth/Provider
 | `statusLine` | object | G | Custom status bar command displayed in the terminal |
 | `strictKnownMarketplaces` | string[] | E | Allowlist of marketplace IDs considered trusted |
 | `strictPluginOnlyCustomization` | boolean \| string[] | E | Restrict customization to plugin-provided items; `true` = all categories |
-| `subagentPromptCacheTtl` | `"5m"` \| `"1h"` | G | Prompt-cache lifetime for subagents/workflows/background requests; cc-settings sets `"5m"` (v2.1.242) |
+| `subagentPromptCacheTtl` | `"5m"` \| `"1h"` | G | Prompt-cache lifetime for subagents/workflows/background requests; Engine sets `"5m"` (v2.1.242) |
 | `syncClaudeAiPlugins` | boolean | G | `false` stops plugins enabled on the signed-in claude.ai account from syncing into terminal sessions (v2.1.275) |
 | `syncClaudeAiSkills` | boolean | G | `false` stops skills enabled on the signed-in claude.ai account from syncing into terminal sessions (v2.1.275) |
 | `syntaxHighlightingDisabled` | boolean | U | Disable syntax highlighting in code blocks |
@@ -825,7 +825,7 @@ Class column: **G** = General, **E** = Enterprise/Managed, **A** = Auth/Provider
 | `terminalProgressBarEnabled` | boolean | U | Show a progress bar for long-running operations |
 | `timeFormat` | `"12h"` \| `"24h"` \| `"24h-utc"` \| strftime | U | Clock format for the turn-end clock and transcript timestamps (v2.1.257) |
 | `timeZone` | IANA zone | U | Time zone for the same clocks (v2.1.257) |
-| `tui` | `"fullscreen"` \| `"default"` | U | cc-settings defaults to `"default"` for native terminal selection and scrollback. `"fullscreen"` uses the alternate screen and in-app selection; explicit user preferences survive installation. |
+| `tui` | `"fullscreen"` \| `"default"` | U | Engine defaults to `"default"` for native terminal selection and scrollback. `"fullscreen"` uses the alternate screen and in-app selection; explicit user preferences survive installation. |
 | `useAutoModeDuringPlan` | boolean | G | Run auto-mode during the plan phase |
 | `viewMode` | `"default"` \| `"verbose"` \| `"focus"` | U | Controls how much detail the TUI shows |
 | `vimInsertModeRemaps` | object | U | Vim mode: map two-key insert-mode sequences (e.g. `"jj"`) to `"<Esc>"` (v2.1.208) |
@@ -864,13 +864,13 @@ If a tool invocation does not match any rule, Claude Code prompts the user (impl
 
 `permissions.blockReadsOutsideWorkingDirectories` (v2.1.257, boolean): in auto mode Claude Code asks once before the first file read outside the working directories; set this to `true` to refuse such reads outright instead. Add directories with `additionalDirectories` or `/add-dir` when a read is legitimate. Since v2.1.273 it also keeps a memory directory chosen by a repository's settings out of the prompt, recall, indexing, and memory extraction.
 
-`permissions.blockWritesOutsideWorkingDirectories` (v2.1.314, boolean): Write, Edit and NotebookEdit refuse any path outside the working directories, in every permission mode. cc-settings does not set it: agents write auto-memory, handoffs and scratch files under `~/.claude` and the session temp directory, and every one of those writes would be refused unless the directory is listed in `additionalDirectories`. It does not cover Bash, so a shell command can still write anywhere the sandbox allows.
+`permissions.blockWritesOutsideWorkingDirectories` (v2.1.314, boolean): Write, Edit and NotebookEdit refuse any path outside the working directories, in every permission mode. Engine does not set it: agents write auto-memory, handoffs and scratch files under `~/.claude` and the session temp directory, and every one of those writes would be refused unless the directory is listed in `additionalDirectories`. It does not cover Bash, so a shell command can still write anywhere the sandbox allows.
 
-`permissions.denyInsteadOfPrompting` (v2.1.319, boolean): a tool call that would wait on a permission prompt is denied instead, and the turn continues. It applies in terminal sessions, subagents and teammates. cc-settings does not set it: when a command is denied, CLAUDE-FULL.md has Claude ask through `AskUserQuestion` and rerun on a yes, and with this on, that prompt never appears. Set it in a project's or a run's own settings for unattended work where nobody is there to answer.
+`permissions.denyInsteadOfPrompting` (v2.1.319, boolean): a tool call that would wait on a permission prompt is denied instead, and the turn continues. It applies in terminal sessions, subagents and teammates. Engine does not set it: when a command is denied, CLAUDE-FULL.md has Claude ask through `AskUserQuestion` and rerun on a yes, and with this on, that prompt never appears. Set it in a project's or a run's own settings for unattended work where nobody is there to answer.
 
 `permissions.defaultMode: "bypassPermissions"` is ignored in `.claude/settings.json` and `.claude/settings.local.json` since v2.1.257, like `"auto"`; set it in user or managed settings, or pass `--permission-mode`.
 
-Since v2.1.284, interactive terminal and VS Code sessions start in auto mode when no permission mode is configured, on every plan and provider (v2.1.285 extends this to `claude -p` on third-party providers or with telemetry off). cc-settings sets no `defaultMode`, so installs get auto mode; set `permissions.defaultMode` in user settings to choose another.
+Since v2.1.284, interactive terminal and VS Code sessions start in auto mode when no permission mode is configured, on every plan and provider (v2.1.285 extends this to `claude -p` on third-party providers or with telemetry off). Engine sets no `defaultMode`, so installs get auto mode; set `permissions.defaultMode` in user settings to choose another.
 
 ### Permission Pattern Syntax
 
@@ -891,7 +891,7 @@ The `:*` suffix means "followed by anything". Without it, the match is exact.
 
 MCP rules match the whole normalized server name (v2.1.299): `mcp__a` covers only server `a`, not `a__b` or `a_`. Write `mcp__<server>__*` for a server whose name contains `__`; the same applies to an agent's `tools:` list.
 
-As of v2.1.178, rules can also match a tool's input parameters with `Tool(param:value)` syntax, where `value` supports the `*` wildcard — e.g. `Agent(model:opus)` matches subagent spawns requesting an Opus model. cc-settings does not yet ship any param-matched rules (`config/30-permissions.json` uses command/path patterns only), but the schema accepts them since permission rules are plain strings.
+As of v2.1.178, rules can also match a tool's input parameters with `Tool(param:value)` syntax, where `value` supports the `*` wildcard — e.g. `Agent(model:opus)` matches subagent spawns requesting an Opus model. Engine does not yet ship any param-matched rules (`config/30-permissions.json` uses command/path patterns only), but the schema accepts them since permission rules are plain strings.
 
 ### Configured Allow / Deny Rules
 
@@ -1183,7 +1183,7 @@ Bash(curl *--output ~/.bash_profile*)
 
 ### `autoMode`
 
-Top-level key (not under `permissions`) that tells the auto-mode classifier what counts as routine. The classifier reads it only from user settings (`~/.claude/settings.json`), managed settings, and `--settings`; a project's `.claude/settings.json` is ignored. cc-settings ships team entries in `config/10-core.json`. Setup merges each array as a union, so entries the user adds to `~/.claude/settings.json` (a home server, personal repos) survive a rerun. `claude auto-mode config` prints the effective rules; see the [auto mode config docs](https://code.claude.com/docs/en/auto-mode-config).
+Top-level key (not under `permissions`) that tells the auto-mode classifier what counts as routine. The classifier reads it only from user settings (`~/.claude/settings.json`), managed settings, and `--settings`; a project's `.claude/settings.json` is ignored. Engine ships team entries in `config/10-core.json`. Setup merges each array as a union, so entries the user adds to `~/.claude/settings.json` (a home server, personal repos) survive a rerun. `claude auto-mode config` prints the effective rules; see the [auto mode config docs](https://code.claude.com/docs/en/auto-mode-config).
 
 A matching `permissions.allow`, `ask`, or `deny` rule resolves before the classifier runs. An `ask` rule always prompts, even in auto mode, and Remote Control forwards that prompt to the phone. Claude Code 2.1.336 broadens the set of Bash and PowerShell commands the classifier reviews. If the classifier is unavailable in VS Code, the Claude Desktop Code tab, or a background agent, Claude asks for approval for most actions. An explicit classifier block has no prompt fallback.
 
@@ -1226,7 +1226,7 @@ table). Team servers are *authored* in the repo fragment and *installed* to
 
 ### Team-Shared MCP Servers (authored in `config/20-mcp.json`)
 
-cc-settings composes this fragment and installs it into `~/.claude.json`:
+Engine composes this fragment and installs it into `~/.claude.json`:
 
 ```json
 {
@@ -1262,7 +1262,7 @@ Library documentation lookup through Context7's hosted MCP server.
 }
 ```
 
-> **Note:** the `/mcp/oauth` endpoint signs each user in through Claude Code's MCP OAuth flow, so cc-settings stores no API key. Until you run `/mcp` in Claude Code and sign in to Context7 once, the server shows as needing authentication and its tools are unavailable. Context7 supports OAuth only on the remote endpoint; a local stdio server needs an API key. A context7 entry you write yourself in `~/.claude.json` (for example `https://mcp.context7.com/mcp` with a key header) wins over this one. The server has no `alwaysLoad`, so its tools stay deferred behind `ENABLE_TOOL_SEARCH` until needed. `chrome-devtools` is defined inline in `agents/tester.md` and `agents/browser.md`, both pinned to the same exact version (`chrome-devtools-mcp@1.11.0`), so neither agent starts a newer release than the one reviewed here; bump it by editing both files by hand.
+> **Note:** the `/mcp/oauth` endpoint signs each user in through Claude Code's MCP OAuth flow, so Engine stores no API key. Until you run `/mcp` in Claude Code and sign in to Context7 once, the server shows as needing authentication and its tools are unavailable. Context7 supports OAuth only on the remote endpoint; a local stdio server needs an API key. A context7 entry you write yourself in `~/.claude.json` (for example `https://mcp.context7.com/mcp` with a key header) wins over this one. The server has no `alwaysLoad`, so its tools stay deferred behind `ENABLE_TOOL_SEARCH` until needed. `chrome-devtools` is defined inline in `agents/tester.md` and `agents/browser.md`, both pinned to the same exact version (`chrome-devtools-mcp@1.11.0`), so neither agent starts a newer release than the one reviewed here; bump it by editing both files by hand.
 
 **Tools provided:** `mcp__context7__resolve-library-id`, `mcp__context7__query-docs`
 
@@ -1307,7 +1307,7 @@ and its `language` parameter defaults to `python` — see
 
 Personal MCP servers that should not be shared with the team go in the same file, added
 by hand or with `claude mcp add`. The installer preserves them: it spreads your existing
-entries last, so anything cc-settings does not ship is left untouched.
+entries last, so anything Engine does not ship is left untouched.
 
 ```json
 {
@@ -1406,7 +1406,7 @@ the PR body when a mapped update does not apply.
 When the same setting exists in multiple locations, the resolution order is:
 
 1. **Project `settings.json`** (highest priority for project-scoped settings)
-2. **`~/.claude/settings.json`** (global defaults from cc-settings installer)
+2. **`~/.claude/settings.json`** (global defaults from Engine installer)
 3. **`~/.claude.json`** (per-user MCP servers and personal overrides)
 4. **Claude Code built-in defaults** (lowest priority)
 
@@ -1427,7 +1427,7 @@ Running `setup.sh` against an existing `~/.claude/settings.json` performs a **fi
 | `permissions.ask` | **Union, then personal drops.** Exact shipped rules listed in `~/.claude/personal-overrides.json` under `permissions.dropAsk` are removed on the next `bash setup.sh`, which asks first when the list differs from what the last install applied (non-interactive runs need `--accept-overrides`). Rules mentioning settings, the overrides file, or secret paths are non-droppable in every tool. Personal-only rules survive. |
 | `permissions.deny` | **Union, then personal drops.** Exact shipped rules listed under `permissions.dropDeny` are removed on the next `bash setup.sh`, except home/root removal and any rule mentioning settings, the overrides file, or secret paths. Protected drops warn; setup reports the number of rules dropped. |
 | `permissions.defaultMode` / `permissions.autoMode` | **Personal changes win; unchanged recorded team defaults advance.** |
-| `hooks` | **Per-event union of groups.** Team's hooks (the ones that power cc-settings) run alongside any hooks you've added. Dedupe by structural equality. |
+| `hooks` | **Per-event union of groups.** Team's hooks (the ones that power Engine) run alongside any hooks you've added. Dedupe by structural equality. |
 | `env` | **Personal changes win.** Unchanged recorded team values advance, and unchanged team keys retired from the current config are pruned. User-only entries survive. Explicit deprecated-key migrations still apply. |
 | `mcpServers` | **Not written to `settings.json` at all** (since v12.16.0). Claude Code reads user-scope MCP servers from `~/.claude.json`, so that is the only file the installer touches; servers you added there are preserved by construction (the installer spreads your existing entries last). A block left in `settings.json` by an older install is removed on the next install — except entries you added yourself, which are kept. |
 
@@ -1486,11 +1486,11 @@ Notes on the MCP servers shipped in `config/20-mcp.json`. They live here rather 
 - **tldr**: Codemap analysis behind a pluggable engine. Default `native-ts` — no prerequisite, no index. `CC_CODE_INTEL_ENGINE=llm-tldr` opts into the multi-language engine, which needs `pipx install llm-tldr` (v1.5+) and `tldr warm .`. The entry in `config/20-mcp.json` is the llm-tldr template; the installer rewrites it to the resolved engine. (status: core)
 - **figma**: Figma Dev Mode MCP (remote). Requires Dev or Full seat. OAuth on first use. (status: core)
 
-`chrome-devtools` is not in `config/20-mcp.json`. The `tester` and `browser` agents define it inline in their `mcpServers` frontmatter (`bunx -y chrome-devtools-mcp@1.11.0 --no-usage-statistics`; `browser` also drops the performance, network, emulation and memory tool categories), so Claude Code starts the server when one of those agents runs and stops it when the agent finishes; a global server would keep a Node process of about 100 MB running in every session. The installer removes a `chrome-devtools` entry from `~/.claude.json` only when it matches what cc-settings wrote there; an entry you changed stays. Plugin installs ignore agent `mcpServers`, so `.claude-plugin/plugin.json` declares the server for them, with `--isolated` so the main session's Chrome runs on a throwaway profile.
+`chrome-devtools` is not in `config/20-mcp.json`. The `tester` and `browser` agents define it inline in their `mcpServers` frontmatter (`bunx -y chrome-devtools-mcp@1.11.0 --no-usage-statistics`; `browser` also drops the performance, network, emulation and memory tool categories), so Claude Code starts the server when one of those agents runs and stops it when the agent finishes; a global server would keep a Node process of about 100 MB running in every session. The installer removes a `chrome-devtools` entry from `~/.claude.json` only when it matches what Engine wrote there; an entry you changed stays. Plugin installs ignore agent `mcpServers`, so `.claude-plugin/plugin.json` declares the server for them, with `--isolated` so the main session's Chrome runs on a throwaway profile.
 
 `browser` launches Chrome on the server's default profile, `~/.cache/chrome-devtools-mcp/chrome-profile`, and keeps its sign-ins there. `tester` runs with `--isolated`, a fresh temporary profile deleted when its Chrome closes, so a page under test never reaches those sessions and the two agents can run at the same time. On the browsee fallback the tester's tabs are the user's own, with every browsee sign-in. To sign in, run `bun ~/.claude/src/scripts/browser-signin.ts <url>` on your own machine: it opens that profile in a normal Chrome window with the flags the agent's Chrome uses (`--use-mock-keychain --password-store=basic`; without them the agent cannot read the saved cookies), you sign in by hand and quit that Chrome (Cmd+Q on macOS, where closing the window leaves Chrome running and holding the profile). It refuses to start while an agent's Chrome holds the profile. When the agent finishes, a `Stop` hook in its frontmatter (`src/hooks/browser-close.ts`) quits its Chrome with SIGTERM and waits for it to exit; without it, Claude Code's server shutdown ends Chrome with SIGKILL, so Chrome would not commit its last cookie writes. `browser` has no Bash or Edit; a `PreToolUse` hook in its frontmatter (`src/hooks/browser-guard.ts`) allows only its 13 Chrome tools, catches cookie, storage, non-GET and scripted-click calls in `evaluate_script` (a tripwire for mistakes, not a sandbox), blocks non-web URLs and `initScript` in `navigate_page`/`new_page`, asks you before either opens a local or internal address (a redirect or clicked link to one is not caught; cloud metadata hosts are blocked at the server), makes `navigate_page` dismiss "Leave site?" prompts, and any file read or write outside `claude-browser/` in the system temp directory, and blocks on any input it cannot read or when the hook itself fails to run. Plugin agents ignore `hooks`, so `.claude-plugin/plugin.json` lists its agents explicitly and leaves `browser` and `tester` out.
 
-On a Mac with browsee and no Google Chrome at `/Applications/Google Chrome.app`, `browser` and `tester` fall back to browsee. That is the only Chrome chrome-devtools-mcp@1.11.0 launches on macOS, so the guard blocks every browsee tool when it exists and on other platforms, even when `CHROME_PATH` or `~/Applications` holds a Chrome. Each agent's frontmatter references the `browsee` MCP server by name, so it uses the server you registered (`claude mcp add --scope user browsee -- /Applications/browsee.app/Contents/Helpers/browsee-mcp`); cc-settings does not register it.
+On a Mac with browsee and no Google Chrome at `/Applications/Google Chrome.app`, `browser` and `tester` fall back to browsee. That is the only Chrome chrome-devtools-mcp@1.11.0 launches on macOS, so the guard blocks every browsee tool when it exists and on other platforms, even when `CHROME_PATH` or `~/Applications` holds a Chrome. Each agent's frontmatter references the `browsee` MCP server by name, so it uses the server you registered (`claude mcp add --scope user browsee -- /Applications/browsee.app/Contents/Helpers/browsee-mcp`); Engine does not register it.
 
 Tab ownership keeps the agent off the tabs you have open: it opens its own with `tab_open`, a `PostToolUse` hook records each tab id it gets back, and the guard blocks any browsee tool that names a tab the run did not open, or no tab. `tabs_list` is blocked because it shows every open tab's URL and title. A tab the agent opens still has every browsee sign-in, so the agent can reach any site you are signed into in browsee. The `tester` also has Bash, so for it the whole guard catches mistakes and does not stop deliberate misuse: Bash can forge tab records, start browsee's stdio helper directly, or edit the installed hook. Only the Chrome path gives the agent a separate profile and the sign-in helper's profile lock. The guard allows 18 browsee tools and blocks the rest, including `login` and `run_script`. Four of the allowed tools write to the page: `click`, `type_text`, `press_key` and `select_option`. For `navigate`, `tab_open` and `fetch_url` it blocks cloud metadata hosts (their IPv4 inside IPv6 too) and non-web URLs and asks before local hosts, but only for the URL it is given: browsee has no block for redirects, so a redirect, a link or a DNS name pointing at a metadata address (`169.254.169.254.nip.io`) still reaches it. The guard pins browsee's tool names, not their parameters; browsee updates itself, so a renamed tool is blocked and a new parameter passes unchecked.
 
@@ -1504,7 +1504,7 @@ Even then browsee asks nothing before typing into a field, `press_key` (includin
 
 ### Linear: one server per workspace
 
-cc-settings does not ship a Linear server, because each dev belongs to a
+Engine does not ship a Linear server, because each dev belongs to a
 different set of Linear workspaces (Darkroom plus whichever clients run their
 own). Each dev adds their own, one server per workspace, named
 `linear-<workspace>`:
@@ -1539,4 +1539,4 @@ the last login. Distinct names get distinct tokens.
   Run `/mcp`, clear its authentication, and log in again if one drifted.
 - Permission allowlists use the server name: `mcp__linear-darkroom__get_issue`.
 - The installer leaves user-added servers in `~/.claude.json` alone, so these
-  entries survive every cc-settings install.
+  entries survive every Engine install.

@@ -1,12 +1,12 @@
 # Feature Agents Guide
 
-How to create project-specific feature agents that compose the role-based agents from cc-settings.
+How to create project-specific feature agents that compose the role-based agents from Engine.
 
 ---
 
 ## Role Agents vs Feature Agents
 
-cc-settings ships with **role agents** -- general-purpose agents defined by what they do:
+Engine ships with **role agents** -- general-purpose agents defined by what they do:
 
 | Role Agent | Purpose |
 |------------|---------|
@@ -29,7 +29,7 @@ cc-settings ships with **role agents** -- general-purpose agents defined by what
 |---------|-----------|---------------|
 | Defined by | Capability (explore, implement, review) | Domain (auth, CMS, payments) |
 | Scope | All projects | Single project |
-| Ships with | cc-settings (global) | Your project (local) |
+| Ships with | Engine (global) | Your project (local) |
 | Location | `~/.claude/agents/` | `<project>/.claude/agents/` |
 | Delegates to | Tools directly | Role agents via `Agent()` |
 

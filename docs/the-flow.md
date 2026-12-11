@@ -1,6 +1,6 @@
 # The Flow — advisories, gates, and the promotion loop
 
-cc-settings uses advisories to inform judgment and gates to enforce requirements. Evidence of an impact on outcomes can justify promoting an advisory. The frequency with which an agent follows the advisory measures adoption.
+Engine uses advisories to inform judgment and gates to enforce requirements. Evidence of an impact on outcomes can justify promoting an advisory. The frequency with which an agent follows the advisory measures adoption.
 
 ```mermaid
 flowchart TB

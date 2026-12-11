@@ -4,7 +4,7 @@
 > **Purpose:** define the shared outcome contract and the host-specific ergonomics
 > **Status:** canonical host-parity guide
 
-cc-settings shares standards and skill sources across both products. It does not make their
+Engine shares standards and skill sources across both products. It does not make their
 interfaces or capabilities identical. "Shared" means the requested outcome and safety boundary
 travel across hosts. The host decides how tools, agents, hooks, and background work execute.
 
@@ -15,7 +15,7 @@ travel across hosts. The host decides how tools, agents, hooks, and background w
 | Let routing choose | Describe the outcome | Describe the outcome |
 | Pin a shared skill | `/skill-name` | `$skill-name` |
 | Inspect session state | Claude status surfaces | `/status` |
-| Inspect installed cc-settings user scope | `bun ~/.claude/src/scripts/whats-on.ts` | No exact equivalent |
+| Inspect installed Engine user scope | `bun ~/.claude/src/scripts/whats-on.ts` | No exact equivalent |
 | Review hooks | Inspect Claude settings and hook reference | `/hooks` |
 | Continue agent work | Resume or message the existing agent/task | Resume or message the existing agent/task through native agent controls |
 
@@ -41,7 +41,7 @@ you need that exact workflow.
 
 An MCP server is an external tool provider that gives the host capabilities such as documentation
 lookup, browser inspection, or Figma access. A sentinel is a small ownership and version record that
-lets the installer distinguish cc-settings files from user files.
+lets the installer distinguish Engine files from user files.
 
 The light profiles are intentionally different. Claude light keeps the custom statusline and
 `share-learning`. Codex light keeps the managed Darkroom instruction block and runtime source. Both

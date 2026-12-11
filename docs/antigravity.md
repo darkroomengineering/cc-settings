@@ -9,7 +9,7 @@
 Install and authenticate the Antigravity product you use. The CLI executable is `agy`.
 [Antigravity CLI setup](https://antigravity.google/docs/cli/using/)
 
-Run these commands from a cc-settings checkout:
+Run these commands from an Engine checkout:
 
 ```bash
 bash setup.sh --target=antigravity --dry-run
@@ -43,7 +43,7 @@ command under `statusLine` in `~/.gemini/antigravity-cli/settings.json`, recordi
 adds. Simple POSIX command prefixes have an Antigravity equivalent. The installer skips complex
 globs, exact command rules, file rules, and Windows command rules because their matches can differ.
 The status line renders model, directory/git status, context window bar, turn cache hit ratio,
-needs-me counts, cc-settings staleness, and Codex bridge state; toggle it with `/statusline`. The
+needs-me counts, Engine staleness, and Codex bridge state; toggle it with `/statusline`. The
 desktop app and IDE manage settings independently.
 [Antigravity permissions](https://antigravity.google/docs/permissions/)
 
@@ -80,7 +80,7 @@ Claude Code's `UserPromptSubmit`, `PreCompact`, `PostCompact`, `Notification`,
 no direct equivalent event. Prompt-time model routing, automatic compaction handoffs, and
 worktree cleanup remain host-specific. Freeze, Linear Gate, and the agent-scoped Browser
 Guard depend on Claude Code settings or agent tooling. Native multi-edit validation stays
-with Antigravity. [cc-settings hook reference](./hooks-reference.md)
+with Antigravity. [Engine hook reference](./hooks-reference.md)
 
 ## Upgrade, rollback, and uninstall
 
@@ -95,7 +95,7 @@ bash setup.sh --target=antigravity --uninstall
 
 Setup records ownership and backups in `~/.gemini/cc-settings`. Rollback uses the newest backup by
 default. An optional timestamp selects a specific backup. With `--target=all`, rollback uses a
-shared backup across the three products. Uninstall removes the cc-settings-owned installation
+shared backup across the three products. Uninstall removes the Engine-owned installation
 and leaves backups available for rollback. If a managed path has been edited, setup stops on the
 conflict and preserves the edit. Keep `agy` available for lifecycle operations that change a plugin
 installation, including rollback and uninstall.

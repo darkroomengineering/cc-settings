@@ -1,6 +1,6 @@
 # Security
 
-How cc-settings defends Claude Code against the supply-chain attack class
+How Engine defends Claude Code against the supply-chain attack class
 that emerged in 2026, and what to do if you suspect compromise.
 
 ## Threat model — the Shai-Hulud worm pattern
@@ -22,7 +22,7 @@ tooling:
 on every event. There is no per-hook signing, sandboxing, or allowlist in
 the base product. Anything that can write `settings.json` can persist.
 
-## How cc-settings defends
+## How Engine defends
 
 Four layers, all installed by `setup.sh`:
 
@@ -46,7 +46,7 @@ install is reported as a mismatch.
 
 A setup run, including the unattended nightly auto-update
 (`src/scripts/auto-update.ts`), accepts the plugin keys on disk, whether or not
-a session has shown the warning. The marketplace entries cc-settings ships
+a session has shown the warning. The marketplace entries Engine ships
 (`cc-settings`, `fast-jev-compaction`) are team-owned: a rerun replaces
 whatever is on disk under those names. Plugin entries and marketplaces you add
 yourself are yours and survive.
@@ -86,9 +86,9 @@ A standalone scanner that classifies every hook command in
 
 | Severity | Meaning |
 |---|---|
-| **trusted** | Matches the cc-settings shipped pattern `bun "$HOME/.claude/src/{scripts,hooks,lib}/<name>.ts"` (or a compound of those) **and** the referenced file's content hash matches the install manifest. Path shape alone is never enough. |
+| **trusted** | Matches the pattern Engine ships `bun "$HOME/.claude/src/{scripts,hooks,lib}/<name>.ts"` (or a compound of those) **and** the referenced file's content hash matches the install manifest. Path shape alone is never enough. |
 | **unknown** | Doesn't match the trusted pattern — user-added hooks land here; review manually, then either remove or re-run `setup.sh` to fingerprint them. Shipped-pattern commands also land here when no install manifest exists yet (pre-manifest install): content can't be verified, so they are not promoted to trusted. |
-| **stale** | Matches the cc-settings shipped pattern but the script file no longer exists on disk — a leftover from a hook rename or removal in a past cc-settings release. Harmless but noisy. Re-run `setup.sh` to prune the entry and refresh the fingerprint. Exit code 0. |
+| **stale** | Matches the pattern Engine ships but the script file no longer exists on disk — a leftover from a hook rename or removal in a past Engine release. Harmless but noisy. Re-run `setup.sh` to prune the entry and refresh the fingerprint. Exit code 0. |
 | **suspicious** | Matches a known supply-chain malware signature: `curl \| sh`, `wget \| bash`, base64 decode + exec, `eval $(...)`, `node -e`, `python -c`, `/tmp/<exec>`, hidden `node_modules/.bin/`, `atob(...)`, opaque base64 blob (>250 char single-token). Also: a shipped-pattern command whose file **exists on disk** but is missing from the install manifest (possible dropped payload) or whose content hash differs from it (possible patched payload). Exit code 1. |
 
 Exit code is non-zero on any suspicious finding so CI can gate on this. Stale-only results exit 0.
@@ -114,7 +114,7 @@ doesn't buy you.
 
 ### 4. The allowlist convention
 
-Every hook command that cc-settings ships starts with
+Every hook command that Engine ships starts with
 `bun "$HOME/.claude/src/{scripts,hooks,lib}/<name>.ts"`. This is the
 structural invariant the auditor keys on — but since the content manifest
 landed, the shape only *selects* the verification path; trust comes from
@@ -133,7 +133,7 @@ trusts a command that passes it only when both the script and `bunfig.toml`
 match the manifest.
 
 Future hook additions to `config/40-hooks.json` must follow the same
-convention. If a third-party tool needs a hook, wrap it in a cc-settings
+convention. If a third-party tool needs a hook, wrap it in an Engine
 script under `src/scripts/` rather than referencing the third-party binary
 directly.
 
@@ -271,7 +271,7 @@ Residuals:
 
 `setup.sh` can register a macOS `launchd` job (`com.darkroom.cc-settings-autoupdate`,
 opt-in, `src/lib/schedule.ts`) that runs daily at 10:00 local time: pull the
-cc-settings repo and re-run the installer. This is deliberately called out
+Engine repo and re-run the installer. This is deliberately called out
 because it's a *legitimate* persistence mechanism with the same shape as the
 Shai-Hulud pattern this document defends against — worth being explicit about
 what does and doesn't cover it.
@@ -293,7 +293,7 @@ what does and doesn't cover it.
   `auto-update.ts`'s own bytes. Tampering there is mitigated, not eliminated,
   by three independent controls:
   - An **origin allowlist** (`isAllowedPullSource()`, pinned to the real
-    `github.com/darkroomengineering/cc-settings` repo — a manifest-covered
+    `github.com/darkroomengineering/engine` repo — a manifest-covered
     constant in `src/lib/schedule.ts`, so forging it requires ALSO beating
     layer 2). A forged `repo_path` pointing at an attacker clone is rejected
     before any pull or `setup.sh` spawn.
@@ -352,7 +352,7 @@ what does and doesn't cover it.
 
 ## The npm installer stub — a distribution surface outside the four layers
 
-`npx darkroom-settings` installs cc-settings through a published npm package
+`npx darkroom-settings` installs Engine through a published npm package
 (`npm-installer/` in this repository). Like the auto-update job above, it is a
 legitimate mechanism whose shape overlaps with the attack class this document
 defends against — npm packages are exactly what Shai-Hulud compromised — so
@@ -360,7 +360,7 @@ the design keeps npm out of the trust chain:
 
 - **The package is a downloader only.** Its single ~90-line bin fetches the
   official `setup.sh` (or `setup.ps1`) over HTTPS from
-  `raw.githubusercontent.com/darkroomengineering/cc-settings/main` and runs it
+  `raw.githubusercontent.com/darkroomengineering/engine/main` and runs it
   as a lone script. The bootstrap then performs its normal origin-pinned clone
   of official `main` and installs from that clone. The configuration — hooks,
   skills, scripts, settings — never transits npm.
@@ -411,7 +411,7 @@ cp ~/.claude/settings.json ~/.claude/settings.json.compromised-$(date +%s)
 $EDITOR ~/.claude/settings.json
 
 # 3. Manually delete every entry the auditor flagged as suspicious.
-#    Keep the legitimate cc-settings entries (bun "$HOME/.claude/src/...").
+#    Keep the legitimate Engine entries (bun "$HOME/.claude/src/...").
 
 # 4. Investigate the project where the warning appeared before changing directories.
 #    Recent packages with install scripts are the place to start:
@@ -420,8 +420,8 @@ find "$PWD/node_modules" -mindepth 2 -maxdepth 2 -name package.json -print0 2>/d
 
 # 5. Use a fresh checkout to reinstall and refresh the fingerprint against
 #    the now-clean hooks block. Choose another empty directory if this exists.
-git clone https://github.com/darkroomengineering/cc-settings.git ./cc-settings-recovery
-bash ./cc-settings-recovery/setup.sh --target=claude
+git clone https://github.com/darkroomengineering/engine.git ./engine-recovery
+bash ./engine-recovery/setup.sh --target=claude
 
 # 6. Rotate any credentials that were on disk while the hook had a chance
 #    to run: ~/.aws/credentials, ~/.npmrc auth tokens, ~/.config/gh/hosts.yml,
@@ -438,8 +438,8 @@ entries remain:
 ```bash
 # Use a verified checkout. The merger preserves your custom hooks and refreshes
 # the fingerprint. The warning clears on the next session.
-git clone https://github.com/darkroomengineering/cc-settings.git ./cc-settings-recovery
-bash ./cc-settings-recovery/setup.sh --target=claude
+git clone https://github.com/darkroomengineering/engine.git ./engine-recovery
+bash ./engine-recovery/setup.sh --target=claude
 ```
 
 The fingerprint and the src manifest are deliberately refreshed only by
@@ -448,14 +448,14 @@ either, malware could call it to whitelist itself.
 
 ## Adding custom hooks safely
 
-If you maintain personal hooks alongside cc-settings:
+If you maintain personal hooks alongside Engine:
 
 1. Add the entry to `~/.claude/settings.json`.
 2. Run `bun ~/.claude/src/scripts/audit-hooks.ts` — confirm only your new entry shows up as
    "unknown" (not "suspicious"). Suspicious means your pattern overlaps
    with a known-bad signature; rewrite it.
 3. Run `setup.sh` to fingerprint the new state.
-4. Or: contribute the hook upstream to cc-settings as a `src/scripts/`
+4. Or: contribute the hook upstream to Engine as a `src/scripts/`
    script and propose a `config/40-hooks.json` entry — it then ships as
    "trusted" without needing per-user fingerprint refresh.
 
@@ -708,7 +708,7 @@ the plain tool and copy routes. Shell redirects (`echo ... >
 .claude/settings.local.json`), `tee` and `sed -i` fall to the ordinary Bash
 permission prompt.
 
-## What cc-settings deliberately does not do
+## What Engine deliberately does not do
 
 - **Auto-quarantine on suspicious match.** The session-start hook only
   warns; it never disables, rewrites, or deletes hooks. Automated
@@ -716,12 +716,12 @@ permission prompt.
   operation and we'd rather the human read the diff.
 - **Block npm installs.** Pre-install package scanning is a separate
   problem with better-suited tools (`snyk`, `socket.dev`, `osv-scanner`).
-  Use one of those in CI; cc-settings catches what gets past it.
+  Use one of those in CI; Engine catches what gets past it.
 - **Cryptographic hook signing.** Claude Code doesn't ship a signing
   primitive yet; signing would require upstream support. The fingerprint +
   content manifest pair is the practical alternative.
 - **Sandbox hook execution.** Hooks run with the user's full privileges
-  by Claude Code's design. cc-settings doesn't subvert that.
+  by Claude Code's design. Engine doesn't subvert that.
 
 What the fingerprint and content manifest do **not** cover:
 
@@ -762,7 +762,7 @@ least as strong as a hook).
 Why this boundary, deliberately, rather than widening the hash: `mcpServers`,
 `permissions`, and `env` are all things a user is *expected* to hand-edit
 routinely (adding a personal MCP server, tightening a permission rule,
-setting a project env var) — unlike the `hooks` block, which cc-settings
+setting a project env var) — unlike the `hooks` block, which Engine
 owns end-to-end and where any drift from the installed state is inherently
 suspect. Folding those keys into the fingerprint would mean every legitimate
 edit trips the same "tampering" warning as an actual injected payload,
@@ -793,7 +793,7 @@ other settings.json diff.
 ## Reporting
 
 Suspicious activity, false positives, or signature gaps — open an issue at
-[darkroomengineering/cc-settings](https://github.com/darkroomengineering/cc-settings/issues)
+[darkroomengineering/engine](https://github.com/darkroomengineering/engine/issues)
 with the audit output.
 
 For the underlying Claude Code product, report to Anthropic via the

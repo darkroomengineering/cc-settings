@@ -1,6 +1,6 @@
 # Profiles
 
-Profiles document the stack-specific instructions that cc-settings installs under
+Profiles document the stack-specific instructions that Engine installs under
 `~/.claude/profiles/`. They are source material for the shared instructions and skills. There is no
 supported `settings.json` key or interactive command that activates one as a runtime mode.
 
@@ -25,7 +25,7 @@ documentation only.
 
 ## Profile Frontmatter Convention
 
-Each profile file may carry a YAML frontmatter block at the top documenting its intended usage. These fields are **advisory only** — validated at install time for well-formedness, and readable as documented intent. They are not enforced at runtime: cc-settings does not switch the active model, gate skills, or restrict tools based on a profile.
+Each profile file may carry a YAML frontmatter block at the top documenting its intended usage. These fields are **advisory only** — validated at install time for well-formedness, and readable as documented intent. They are not enforced at runtime: Engine does not switch the active model, gate skills, or restrict tools based on a profile.
 
 ### Fields
 
