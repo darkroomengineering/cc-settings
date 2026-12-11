@@ -68,7 +68,7 @@ if [[ -z "$SCRIPT_DIR" || ! -f "$SCRIPT_DIR/src/setup.ts" || ! -f "$SCRIPT_DIR/p
     fi
     DATA_HOME="${XDG_DATA_HOME:-$HOME/.local/share}"
     CLONE_DIR="$DATA_HOME/cc-settings/source"
-    echo "Fetching cc-settings..."
+    echo "Fetching Engine..."
     if ! command -v git >/dev/null 2>&1; then
         echo "ERROR: git is required for remote install." >&2
         echo "Install git or clone manually: git clone $REPO_URL && bash engine/setup.sh" >&2

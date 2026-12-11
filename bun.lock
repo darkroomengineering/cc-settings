@@ -3,7 +3,7 @@
   "configVersion": 1,
   "workspaces": {
     "": {
-      "name": "cc-settings",
+      "name": "engine",
       "dependencies": {
         "typescript": "6.0.3",
         "zod": "4.6.7",

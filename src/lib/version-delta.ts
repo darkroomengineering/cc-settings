@@ -392,16 +392,16 @@ interface FormatArgs {
  */
 export function formatVersionDelta({ prev, current, entries }: FormatArgs): string | null {
   if (!prev) {
-    return `cc-settings: first install at v${current}`;
+    return `Engine: first install at v${current}`;
   }
   const cmp = compareVersion(prev, current);
   if (cmp === 0) return null; // re-install of same version
   if (cmp > 0) {
     // Downgrade — rare but possible (rollback scenarios). Mention it.
-    return `cc-settings: v${prev} → v${current} (downgrade)`;
+    return `Engine: v${prev} → v${current} (downgrade)`;
   }
   const lines = [
-    `cc-settings: v${prev} → v${current} (${entries.length} version(s) since last install)`,
+    `Engine: v${prev} → v${current} (${entries.length} version(s) since last install)`,
   ];
   for (const e of entries) {
     lines.push(`  • v${e.version}: ${e.title || "(no title)"}`);

@@ -1,8 +1,15 @@
 # Changelog
 
-All notable changes to cc-settings are documented here.
+All notable changes to Engine are documented here.
 
 > **Versioning** — cc-settings uses a single version number matching the installer (`src/setup.ts` `VERSION` constant, written to `~/.claude/.cc-settings-version` sentinel). Historical entries below 10.0 predate this unification; the jump from v8.x to v10.x in April 2026 realigned the product version with the installer version that was already ahead.
+
+## [17.0.0] — 2026-12-11
+
+- Engine is the public name for cc-settings. The canonical repository is `darkroomengineering/engine`. Existing marketplace IDs, on-disk ownership records, `/cc` commands and the “update cc-settings” trigger remain compatible.
+- Installers and scheduled updates pin Engine downloads. Review [installation guidance](docs/install.md#updating-existing-installations) for manual checkouts and marketplace re-enrollment.
+- [Audit routing](docs/engine-routing.md) previews eligible seats and supports opt-in consultation on an approved public packet. It checks the project revision, packet digest and model route before handoffs. Programa capacity exports are optional.
+- The [audit replay](bench/audit/README.md) compares optimization investigators across synthetic web, animation, typing and build cases with a negative control.
 
 ## [16.10.0] — 2026-12-07
 

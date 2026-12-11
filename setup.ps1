@@ -40,7 +40,7 @@ $ScriptDir = if ($ScriptPath) { Split-Path -Parent $ScriptPath } else { $null }
 if (-not $ScriptDir -or -not (Test-Path $ScriptDir) -or -not (Test-Path (Join-Path $ScriptDir "src\setup.ts"))) {
     # No checkout next to the script - clone into a temp dir.
     $Clone = Join-Path ([System.IO.Path]::GetTempPath()) ("cc-settings-" + [System.Guid]::NewGuid().ToString("N"))
-    Write-Host "Fetching cc-settings..."
+    Write-Host "Fetching Engine..."
     if (-not (Get-Command git -ErrorAction SilentlyContinue)) {
         Write-Error "git is required for remote install. Install git or clone manually: git clone $RepoUrl"
         exit 1
