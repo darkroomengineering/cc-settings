@@ -230,7 +230,7 @@ describe("Codex plugin manifest", () => {
     const extensions = plugin.extensions as {
       "com.openai"?: { interface?: { displayName?: string } };
     };
-    expect(extensions["com.openai"]?.interface?.displayName).toBe("Darkroom Engineering");
+    expect(extensions["com.openai"]?.interface?.displayName).toBe("Engine");
   });
 
   test("identity stays aligned with the Claude plugin", async () => {
@@ -532,37 +532,38 @@ describe("standalone Codex workflow branches", () => {
     const cc = await readFile(join(ROOT, "skills/cc/SKILL.md"), "utf8");
     expect(cc).not.toMatch(/remote get-url origin[^\n]*grep/);
     expect(cc).toContain(
-      '[ "$NORMALIZED_ORIGIN" = "https://github.com/darkroomengineering/cc-settings" ]',
+      '[ "$NORMALIZED_ORIGIN" = "https://github.com/darkroomengineering/engine" ]',
     );
     const expression = cc.match(/NORMALIZED_ORIGIN=.*sed -E '([^']+)'/)?.[1];
     expect(expression).toBeDefined();
 
     const accepted = [
-      "https://github.com/darkroomengineering/cc-settings",
-      "https://github.com/darkroomengineering/cc-settings.git",
-      "https://github.com/darkroomengineering/cc-settings/",
-      "https://github.com/darkroomengineering/cc-settings.git/",
-      "git@github.com:darkroomengineering/cc-settings.git",
-      "git@github.com:darkroomengineering/cc-settings",
-      "ssh://git@github.com/darkroomengineering/cc-settings.git",
+      "https://github.com/darkroomengineering/engine",
+      "https://github.com/darkroomengineering/engine.git",
+      "https://github.com/darkroomengineering/engine/",
+      "https://github.com/darkroomengineering/engine.git/",
+      "git@github.com:darkroomengineering/engine.git",
+      "git@github.com:darkroomengineering/engine",
+      "ssh://git@github.com/darkroomengineering/engine.git",
     ];
     const rejected = [
-      "https://evil.example/darkroomengineering/cc-settings",
-      "https://github.com/darkroomengineering/cc-settings-extra",
-      "https://github.com@evil.example/darkroomengineering/cc-settings",
-      "https://evil.example/github.com/darkroomengineering/cc-settings",
-      "https://github.com/darkroomengineering/cc-settings?ref=main",
-      "https://github.com/darkroomengineering/cc-settings#main",
+      "https://github.com/darkroomengineering/cc-settings.git",
+      "https://evil.example/darkroomengineering/engine",
+      "https://github.com/darkroomengineering/engine-extra",
+      "https://github.com@evil.example/darkroomengineering/engine",
+      "https://evil.example/github.com/darkroomengineering/engine",
+      "https://github.com/darkroomengineering/engine?ref=main",
+      "https://github.com/darkroomengineering/engine#main",
       "file:///tmp/cc-settings",
       "/tmp/cc-settings",
-      "git@evil.example:darkroomengineering/cc-settings.git",
-      "git@github.com:darkroomengineering/cc-settings-extra.git",
-      "git@github.com.evil.example:darkroomengineering/cc-settings.git",
-      "ssh://git@evil.example/darkroomengineering/cc-settings.git",
-      "ssh://git@github.com:2222/darkroomengineering/cc-settings.git",
-      "evil@github.com:darkroomengineering/cc-settings.git",
+      "git@evil.example:darkroomengineering/engine.git",
+      "git@github.com:darkroomengineering/engine-extra.git",
+      "git@github.com.evil.example:darkroomengineering/engine.git",
+      "ssh://git@evil.example/darkroomengineering/engine.git",
+      "ssh://git@github.com:2222/darkroomengineering/engine.git",
+      "evil@github.com:darkroomengineering/engine.git",
     ];
-    const trusted = "https://github.com/darkroomengineering/cc-settings";
+    const trusted = "https://github.com/darkroomengineering/engine";
     const normalize = async (origin: string): Promise<string> => {
       const proc = Bun.spawn(["sed", "-E", expression as string], {
         stdin: new Blob([`${origin}\n`]),

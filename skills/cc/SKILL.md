@@ -1,10 +1,10 @@
 ---
 name: cc
 argument-hint: "[sync|update|migrate]"
-description: Sync cc-settings with Claude Code, Codex, and Antigravity upstreams, update a local install, or migrate a project's CLAUDE.md to AGENTS.md. Triggers "sync with claude code", "update cc-settings", "migrate to agents.md".
+description: Sync Engine with Claude Code, Codex, and Antigravity upstreams, update a local install, or migrate a project's CLAUDE.md to AGENTS.md. Triggers "sync with claude code", "update Engine", "update cc-settings", "migrate to agents.md".
 ---
 
-# cc — cc-settings management
+# cc — Engine management
 
 Three-mode skill: **sync** keeps the repo current with the Claude Code, Codex,
 and Antigravity upstreams (maintainer task); **update** refreshes the active
@@ -13,7 +13,7 @@ moves a project's `CLAUDE.md` into `AGENTS.md` so every coding agent reads one f
 
 ## Mode: sync
 
-Audit cc-settings against the Claude Code, Codex CLI/app, and Antigravity
+Audit Engine against the Claude Code, Codex CLI/app, and Antigravity
 CLI/app/IDE changelogs and `upstream/sources.json`; identify features to adopt
 and native duplication to remove; stops for approval.
 
@@ -22,7 +22,7 @@ what to adopt and what counts as duplication are calls made at the Phase 4 gate.
 
 ### Before you start
 
-Run from the `cc-settings` repo root with a clean working tree (`pwd`, `git status`).
+Run from the `engine` repo root with a clean working tree (`pwd`, `git status`).
 If it is dirty, ask the user to commit or stash first so the diff is reviewable.
 
 ### Phase 1 — Detect drift
@@ -77,7 +77,7 @@ gh release view rust-v<X> -R openai/codex --json body --jq '.body'
 
 #### Codex app and IDE extension
 
-Members who install cc-settings for Codex may run it in the desktop app or the
+Members who install Engine for Codex may run it in the desktop app or the
 IDE extension instead of the CLI. Both read the same `AGENTS.md`, skills,
 plugins, hooks and `config.toml`, and their release notes live only on the
 shared changelog (the CLI's `rust-v` notes do not repeat them):
@@ -116,7 +116,7 @@ If Phase 1 lists changed outside sources, `bun src/upstream/scan.ts --sources [o
 prints their newest release notes and commit subjects; triage them like CLI notes (an ADOPT names
 the `where` paths it touches). Open any `full range:` or `all releases:` link before moving a date.
 
-### Phase 3 — Cross-reference cc-settings
+### Phase 3 — Cross-reference Engine
 
 For each upstream change, decide which bucket it falls into. Read these files
 to inform the decision (use parallel tool calls):
@@ -163,7 +163,7 @@ For Antigravity changes, cross-reference `upstream/antigravity-manifest.json` `k
 Bucket each change as one of:
 
 - **ADOPT** — new upstream feature worth taking. List the exact files to edit.
-- **DEDUPE** — native feature that now overlaps with cc-settings code. List the
+- **DEDUPE** — native feature that now overlaps with Engine code. List the
   files/lines to delete. Look hardest for these — they're the cleanup wins.
 - **DOCS-ONLY** — purely a documentation update (e.g. slash command renamed,
   table needs refresh).
@@ -265,7 +265,7 @@ both are in; `darky/review` is not required. Do not push if Phase 7 fails.
 
 ### What this mode does NOT do
 
-- It does not edit user-installed `~/.claude/settings.json`. cc-settings is the
+- It does not edit user-installed `~/.claude/settings.json`. Engine is the
   source — users get the changes by re-running `setup.sh`.
 - It does not bump dependencies. That's a separate concern.
 
@@ -273,7 +273,7 @@ both are in; `darky/review` is not required. Do not push if Phase 7 fails.
 
 ## Mode: update
 
-Pull the latest cc-settings into the active host. Choose `TARGET` before looking
+Pull the latest Engine into the active host. Choose `TARGET` before looking
 for a checkout:
 
 1. Explicit combined request: `both` (Claude + Codex), `claude-antigravity`
@@ -310,7 +310,7 @@ for c in "${CANDIDATES[@]}"; do
   for bad in "${NON_CHECKOUTS[@]}"; do [ "$c" = "$bad" ] && continue 2; done
   ORIGIN=$(git -C "$c" remote get-url origin 2>/dev/null) || continue
   NORMALIZED_ORIGIN=$(printf '%s' "$ORIGIN" | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//; s#^git@github[.]com:#https://github.com/#; s#^ssh://git@github[.]com/#https://github.com/#; s:/+$::; s:[.]git$::')
-  [ "$NORMALIZED_ORIGIN" = "https://github.com/darkroomengineering/cc-settings" ] && { CC_REPO="$c"; break; }
+  [ "$NORMALIZED_ORIGIN" = "https://github.com/darkroomengineering/engine" ] && { CC_REPO="$c"; break; }
 done
 [ -n "$CC_REPO" ] || { echo "No real cc-settings git checkout found. Provide its path."; exit 1; }
 ```
@@ -474,5 +474,5 @@ missing, the session is one that cannot load `AGENTS.md` (`disableAllHooks`,
 offer the one-line `CLAUDE.md` that holds `@AGENTS.md` as the fallback.
 
 Commit as `chore: move CLAUDE.md into AGENTS.md` on the project's usual branch
-flow (a PR through `/land`; cc-settings main also takes changes only through a PR).
+flow (a PR through `/land`; Engine main also takes changes only through a PR).
 

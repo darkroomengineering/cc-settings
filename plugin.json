@@ -7,14 +7,14 @@
     "name": "Darkroom Engineering",
     "url": "https://darkroom.engineering"
   },
-  "homepage": "https://github.com/darkroomengineering/cc-settings",
-  "repository": "https://github.com/darkroomengineering/cc-settings",
+  "homepage": "https://github.com/darkroomengineering/engine",
+  "repository": "https://github.com/darkroomengineering/engine",
   "license": "MIT",
   "keywords": ["codex", "engineering", "orchestration", "react", "typescript", "darkroom"],
   "extensions": {
     "com.openai": {
       "interface": {
-        "displayName": "Darkroom Engineering",
+        "displayName": "Engine",
         "shortDescription": "Darkroom coding standards and workflows",
         "longDescription": "Use Darkroom Engineering's shared review, planning, testing, security, and delivery workflows in Codex.",
         "developerName": "Darkroom Engineering",
