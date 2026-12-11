@@ -1283,6 +1283,9 @@
         "credentials": {
           "type": "object",
           "properties": {
+            "preset": {
+              "type": "string"
+            },
             "files": {
               "type": "array",
               "items": {
@@ -1731,6 +1734,16 @@
         "type": "string"
       }
     },
+    "lockedEffortLevel": {
+      "type": "string",
+      "enum": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ]
+    },
     "minimumVersion": {
       "type": "string"
     },
@@ -1816,6 +1829,9 @@
       "type": "string"
     },
     "awsCredentialExport": {
+      "type": "string"
+    },
+    "customHeadersHelper": {
       "type": "string"
     },
     "forceLoginGatewayUrl": {

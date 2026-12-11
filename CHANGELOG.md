@@ -4,6 +4,28 @@ All notable changes to cc-settings are documented here.
 
 > **Versioning** — cc-settings uses a single version number matching the installer (`src/setup.ts` `VERSION` constant, written to `~/.claude/.cc-settings-version` sentinel). Historical entries below 10.0 predate this unification; the jump from v8.x to v10.x in April 2026 realigned the product version with the installer version that was already ahead.
 
+## [16.11.0] — 2026-12-11
+
+Syncs with Claude Code v2.1.341, Codex v0.177.1 (app changelog through 2026-12-11), Antigravity CLI v1.5.29, and five outside sources.
+
+**Adopted:**
+- The settings schema accepts `customHeadersHelper` (Claude Code v2.1.341), `lockedEffortLevel` (v2.1.340), and `sandbox.credentials.preset` (v2.1.341) in `src/schemas/settings.ts` and `schemas/settings.schema.json`, keeping strict validation and autocomplete current for gateway auth helpers, managed effort locks, and sandbox credential presets.
+- `upstream/claude-code-manifest.json` tracks `CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG` (v2.1.339/v2.1.341) and `CLAUDE_CODE_GOOGLE_CREDENTIAL_HOSTS` (v2.1.341) in `knownEnvVars` while leaving both unset in `config/10-core.json`.
+- Reference docs cover sandbox default login hiding and `preset: "none"`, Remote Control startup prompts and `disableRemoteControl`, HTTP hook hosts in `sandbox.network.allowedDomains` behind a proxy, auto-loading newly installed plugins, the 64 KB frontmatter ceiling, auto mode blocking flagged browser/simulator MCP actions, Codex 0.175.0 `extensions.com.openai.hooks` vs. user-level `$CODEX_HOME/hooks.json`, and Antigravity CLI `agy login`/`agy logout`, `usageIndicators`, and `PreToolUse` enforcement (`docs/settings-reference.md`, `docs/hooks-reference.md`, `docs/frontmatter-reference.md`, `docs/codex.md`, `docs/antigravity.md`).
+- Reviewed checkpoints advanced for `emilkowalski/skills`, `ayghri/i-have-adhd`, `DietrichGebert/ponytail`, `cursor/plugins`, and `SamuelZ12/research-sources` in `upstream/sources.json` (`RSRC_COMMIT` stays pinned pending a dedicated security review).
+- The Antigravity fallback installer writes shared MCP configuration with owner-only permissions (`0600`), matching Antigravity CLI v1.5.29.
+- The Codex bridge guide covers direct-to-user approvals in Codex v0.176.0 and the app's blocked-action details after repeated automatic denials. The Claude settings reference covers Bash `mv` approvals in accept-edits mode.
+
+**Deletions / Native-now-redundant:**
+- User-level Codex hooks provide compatibility with v0.174.0 and earlier and resolve Bun by absolute path for Dock-launched apps.
+
+**Files changed:**
+- `src/schemas/settings.ts`, `schemas/settings.schema.json`
+- `src/lib/antigravity-settings.ts`, `tests/antigravity-install.test.ts`
+- `docs/settings-reference.md`, `docs/hooks-reference.md`, `docs/frontmatter-reference.md`, `docs/codex.md`, `docs/codex-bridge.md`, `docs/antigravity.md`
+- `upstream/claude-code-manifest.json`, `upstream/codex-manifest.json`, `upstream/antigravity-manifest.json`, `upstream/sources.json`
+- `package.json`, `.claude-plugin/plugin.json`, `plugin.json`, `src/setup.ts`, `CHANGELOG.md`
+
 ## [16.10.0] — 2026-12-07
 
 Syncs with Claude Code 2.1.337 and Codex 0.174.0 and updates the git-cow install pin to 0.7.1.

@@ -56,6 +56,8 @@ The table shows values the full install writes from `config/*.json` into the use
 
 Claude Code also sets `CLAUDE_CODE_SESSION_ID` at runtime; the freeze script reads it to scope its lock to the current session.
 
+Optional upstream environment overrides tracked in `upstream/claude-code-manifest.json` but left unset include `CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG=1` (suppresses the cross-account session dialog and lets `claude -p` continue another account's or API key's session, equivalent to `--allow-account-switch`) and `CLAUDE_CODE_GOOGLE_CREDENTIAL_HOSTS` (allowlists a custom Vertex token service host).
+
 See the [Claude Code environment variables reference](https://code.claude.com/docs/en/env-vars) for other variables and how settings files apply them.
 
 ### Agent hook environment overrides
@@ -238,6 +240,7 @@ Sandbox configuration for secure command execution. cc-settings ships with `fail
 | `network.allowManagedDomainsOnly` | boolean | Managed settings only: block non-allowed domains instead of prompting |
 | `network.strictAllowlist` | boolean | Deny hosts that aren't on the allowlist outright instead of prompting, turning the allowlist from advisory into enforcing (v2.1.219) |
 | `network.tlsTerminate` | object | Proxy terminates TLS itself so it can substitute masked credentials into request headers/bodies. Required by any `credentials` entry with `mode: "mask"`; empty object `{}` is the documented enabling form (v2.1.199) |
+| `credentials.preset` | string | Set to `"none"` to let sandboxed commands read saved SSH, cloud, and similar logins that the sandbox hides by default (v2.1.341) |
 | `credentials.files` | list | Deny or mask sandboxed reads of credential files: `[{ "path": "~/.aws/credentials", "mode": "deny" }]` (v2.1.187); `mode: "mask"` added v2.1.221 |
 | `credentials.envVars` | list | Unset or mask secret env vars before each sandboxed command: `[{ "name": "GITHUB_TOKEN", "mode": "deny" }]` (v2.1.187); `mode: "mask"` added v2.1.199 |
 | `credentials.allowPlaintextInject` | boolean | Let the proxy inject real credential values into unencrypted (non-TLS) requests |
@@ -248,7 +251,7 @@ Sandbox configuration for secure command execution. cc-settings ships with `fail
 | `bwrapPath` | string | Linux/WSL: managed override for the bubblewrap binary location (v2.1.133) |
 | `socatPath` | string | Linux/WSL: managed override for the socat binary location (v2.1.133) |
 
-`credentials` is the dedicated block for keeping secrets out of sandboxed Bash commands — file paths are denied or masked for reads (same enforcement as `filesystem.denyRead`) and env vars are unset or masked per-command. There is no built-in deny list, so only listed entries are restricted, and entries merge across settings scopes (any scope can add restrictions, none can remove them); when the same name/path is listed `"deny"` in any scope, `"deny"` wins over `"mask"`.
+`credentials` is the dedicated block for keeping secrets out of sandboxed Bash commands — file paths are denied or masked for reads (same enforcement as `filesystem.denyRead`) and env vars are unset or masked per-command. Sandboxed commands hide saved SSH, cloud, and similar logins by default; allow an individual path with `sandbox.filesystem.allowRead`, or disable those built-in default protections with `sandbox.credentials.preset` set to `"none"` (explicit `deny` and `mask` entries still apply). Entries merge across settings scopes (any scope can add restrictions, none can remove them); when the same name/path is listed `"deny"` in any scope, `"deny"` wins over `"mask"`.
 
 `mode: "mask"` (env vars: v2.1.199; files: v2.1.221) shows sandboxed commands a per-session sentinel value instead of the real secret. The sandbox proxy substitutes the real value back in only on egress to the hosts in `injectHosts` (each of which must also be covered by `network.allowedDomains`; with no `injectHosts`, the value is substituted on every allowed domain). Masking has a hard requirement on `network.tlsTerminate` — without it the sentinel reaches the server unchanged and auth fails closed. `mask` entries, `network.tlsTerminate`, and `credentials.allowPlaintextInject` are honored only from user settings, managed settings, or `--settings`; they are ignored in a repo's `.claude/settings.json`. File masking is Linux/WSL only — on macOS a `mask` file entry behaves as `deny` while filesystem isolation is on.
 
@@ -729,6 +732,7 @@ Class column: **G** = General, **E** = Enterprise/Managed, **A** = Auth/Provider
 | `cleanupPeriodDays` | integer ≥ 1 | G | Retention window for transcripts and orphaned worktrees (default 30) |
 | `companyAnnouncements` | string[] | E | Banner messages shown at session start |
 | `crossSessionInbound` | `"accept"` \| `"hold"` \| `"refuse"` | G | What this session does with messages arriving from your other sessions. Unset is **not** `accept` — see [cross-session messaging](#cross-session-messaging) (v2.1.224) |
+| `customHeadersHelper` | string | A | Shell command that adds HTTP headers to model requests, for gateways that need a short-lived token (v2.1.341) |
 | `defaultShell` | `"bash"` \| `"powershell"` | G | Shell used by the Bash tool |
 | `deniedMcpServers` | string[] | E | Managed blocklist of MCP server URLs/identifiers (v2.1.112) |
 | `deniedModels` | string[] | E | Block these models even when `availableModels` allows them (v2.1.283) |
@@ -740,7 +744,7 @@ Class column: **G** = General, **E** = Enterprise/Managed, **A** = Auth/Provider
 | `disableBundledSkills` | boolean | G | Hide Anthropic's bundled skills, workflows, and built-in slash commands from the model (v2.1.169; env counterpart `CLAUDE_CODE_DISABLE_BUNDLED_SKILLS`) |
 | `disableBypassPermissionsMode` | `"disable"` | E | Disable bypassPermissions mode (admin-tier) |
 | `disableDeepLinkRegistration` | boolean | G | Disable deep-link URL handler registration on first launch (v2.1.103) |
-| `disableRemoteControl` | boolean | E | Prevent remote-control / programmatic session takeover |
+| `disableRemoteControl` | boolean | E | Prevent remote-control / programmatic session takeover; remove `disableRemoteControl: true` from settings files to re-enable Remote Control |
 | `disableSkillShellExecution` | boolean | G | Block Skill tool inline shell execution (v2.1.98) |
 | `disableWindowsBashCommandSplit` | boolean | E | Managed settings only. On Windows, set `true` if endpoint tooling matches text in process command lines: Claude Code then passes the Bash command as a single argument instead of splitting it (v2.1.319). |
 | `disabledMcpjsonServers` | string[] | G | Blocklist for project .mcp.json server names |
@@ -773,6 +777,7 @@ Class column: **G** = General, **E** = Enterprise/Managed, **A** = Auth/Provider
 | `isolatePeerMachines` | boolean | G | Require explicit approval before `SendMessage` reaches a session on another machine. `true` from any scope wins (v2.1.224) |
 | `keybindingFlavor` | `"classic"` \| `"readline"` | U | Inert since v2.1.261; word-editing keys always match Bash. Still accepted so older files parse |
 | `language` | string | G | UI language/locale override (e.g. `"en"`, `"ja"`) |
+| `lockedEffortLevel` | `"low"` \| `"medium"` \| `"high"` \| `"xhigh"` \| `"max"` | E | Managed: lock the effort level for the organization (v2.1.340) |
 | `managedMcpServers` | Record\<string,McpServer\> | E | Org-delivered HTTP/SSE MCP servers, keyed by name, `.mcp.json` shape; managed scope only (v2.1.259) |
 | `maxEffortLevel` | `"low"` \| `"medium"` \| `"high"` \| `"xhigh"` \| `"max"` | G | Cap the effort level on every provider, including Bedrock, Vertex and Foundry; users can still pick lower. Also accepted per model under `modelSettings` (v2.1.267) |
 | `maxProseWidth` | integer > 0 | U | Cap the width of Claude's prose in wide terminals; tables and code blocks keep the full width (v2.1.282) |
@@ -796,7 +801,7 @@ Class column: **G** = General, **E** = Enterprise/Managed, **A** = Auth/Provider
 | `preferredNotifChannel` | enum | U | Preferred desktop/terminal notification channel (`auto`, `terminal_bell`, `iterm2`, …) |
 | `prefersReducedMotion` | boolean | U | Suppress animations in the TUI |
 | `promptCacheTtl` | `"5m"` \| `"1h"` | G | Prompt-cache lifetime for the main conversation; cc-settings sets `"1h"` (v2.1.242) |
-| `remoteControlAtStartup` | boolean | G | Auto-connect the session to Remote Control at startup, so it is reachable from claude.ai/phone without running `/remote-control` (v2.1.226; cc-settings sets `true`). `claude remote-control --settings <file>` applies a settings file to every session it starts; a change to that file takes effect after a restart (v2.1.321) |
+| `remoteControlAtStartup` | boolean | G | Auto-connect the session to Remote Control at startup, so it is reachable from claude.ai/phone without running `/remote-control` (v2.1.226; cc-settings sets `true`). Terminal sessions ask before enabling Remote Control by default unless set in MDM or `managed-settings.json`. `claude remote-control --settings <file>` applies a settings file to every session it starts; a change to that file takes effect after a restart (v2.1.321) |
 | `requiredMaximumVersion` | string | E | Managed: refuse to start if the Claude Code version is above this (v2.1.163) |
 | `requiredMinimumVersion` | string | E | Managed: refuse to start if the Claude Code version is below this; pairs with `requiredMaximumVersion` to define an allowed range (v2.1.163) |
 | `respectGitignore` | boolean | G | Honour .gitignore when listing files |
@@ -862,7 +867,7 @@ Permissions control which tool invocations are allowed, denied, or require user 
 
 If a tool invocation does not match any rule, Claude Code prompts the user (implicit `ask`).
 
-`permissions.blockReadsOutsideWorkingDirectories` (v2.1.257, boolean): in auto mode Claude Code asks once before the first file read outside the working directories; set this to `true` to refuse such reads outright instead. Add directories with `additionalDirectories` or `/add-dir` when a read is legitimate. Since v2.1.273 it also keeps a memory directory chosen by a repository's settings out of the prompt, recall, indexing, and memory extraction.
+`permissions.blockReadsOutsideWorkingDirectories` (v2.1.257, boolean): set this to `true` to refuse reads outside the working directories. Add directories with `additionalDirectories` or `/add-dir` when a read is legitimate. Since v2.1.273 it also keeps a memory directory chosen by a repository's settings out of the prompt, recall, indexing, and memory extraction. In v2.1.339, auto mode drops its one-time prompt before the first read outside the working directories.
 
 `permissions.blockWritesOutsideWorkingDirectories` (v2.1.314, boolean): Write, Edit and NotebookEdit refuse any path outside the working directories, in every permission mode. cc-settings does not set it: agents write auto-memory, handoffs and scratch files under `~/.claude` and the session temp directory, and every one of those writes would be refused unless the directory is listed in `additionalDirectories`. It does not cover Bash, so a shell command can still write anywhere the sandbox allows.
 
@@ -871,6 +876,9 @@ If a tool invocation does not match any rule, Claude Code prompts the user (impl
 `permissions.defaultMode: "bypassPermissions"` is ignored in `.claude/settings.json` and `.claude/settings.local.json` since v2.1.257, like `"auto"`; set it in user or managed settings, or pass `--permission-mode`.
 
 Since v2.1.284, interactive terminal and VS Code sessions start in auto mode when no permission mode is configured, on every plan and provider (v2.1.285 extends this to `claude -p` on third-party providers or with telemetry off). cc-settings sets no `defaultMode`, so installs get auto mode; set `permissions.defaultMode` in user settings to choose another.
+
+Starting with v2.1.340, accept-edits mode requires approval for Bash `mv` commands.
+Headless, background, and scheduled runs in that mode need an allow rule that covers the intended command.
 
 ### Permission Pattern Syntax
 
@@ -922,7 +930,7 @@ As of v2.1.178, rules can also match a tool's input parameters with `Tool(param:
 - **Privilege / dangerous:** `sudo`, `chmod 777`, `gh repo delete`, `gh secret`. `gh api` DELETE and `gh release delete` are allowed; the safety-net hook blocks a DELETE on a repository's root endpoint.
 - **Remote code execution:** `node -e|-p|--eval|--print`, `awk … system(`, `find * -exec`.
 
-In the terminal, `/plugin install <git address>` accepts `git@`, `https://`, and `owner/repo` addresses. If your organization blocks a plugin, `/plugin install`, `claude plugin install --config`, and `claude plugin configure` reject options for it. In VS Code, installation prompts only for required options without defaults, and saving them needs no restart.
+In the terminal, `/plugin install <git address>` accepts `git@`, `https://`, and `owner/repo` addresses, and `/plugin install <name>@<marketplace>` installs at user scope immediately. Open sessions load newly installed plugins automatically without `/reload-plugins`. If your organization blocks a plugin, `/plugin install`, `claude plugin install --config`, and `claude plugin configure` reject options for it. In VS Code, installation prompts only for required options without defaults, and saving them needs no restart.
 
 #### Complete current rule list
 
@@ -1185,7 +1193,7 @@ Bash(curl *--output ~/.bash_profile*)
 
 Top-level key (not under `permissions`) that tells the auto-mode classifier what counts as routine. The classifier reads it only from user settings (`~/.claude/settings.json`), managed settings, and `--settings`; a project's `.claude/settings.json` is ignored. cc-settings ships team entries in `config/10-core.json`. Setup merges each array as a union, so entries the user adds to `~/.claude/settings.json` (a home server, personal repos) survive a rerun. `claude auto-mode config` prints the effective rules; see the [auto mode config docs](https://code.claude.com/docs/en/auto-mode-config).
 
-A matching `permissions.allow`, `ask`, or `deny` rule resolves before the classifier runs. An `ask` rule always prompts, even in auto mode, and Remote Control forwards that prompt to the phone. Claude Code 2.1.336 broadens the set of Bash and PowerShell commands the classifier reviews. If the classifier is unavailable in VS Code, the Claude Desktop Code tab, or a background agent, Claude asks for approval for most actions. An explicit classifier block has no prompt fallback.
+A matching `permissions.allow`, `ask`, or `deny` rule resolves before the classifier runs, except that auto mode blocks browser and simulator actions from MCP servers (such as Playwright clicks) when its safety check flags them even if a rule allows them. An `ask` rule always prompts, even in auto mode, and Remote Control forwards that prompt to the phone. Claude Code 2.1.336 broadens the set of Bash and PowerShell commands the classifier reviews. If the classifier is unavailable in VS Code, the Claude Desktop Code tab, or a background agent, Claude asks for approval for most actions. An explicit classifier block has no prompt fallback.
 
 When auto mode cannot check an action in `claude -p` or an Agent SDK run, the run ends with `is_error: true` and exit code 1. Set `CLAUDE_CODE_DISABLE_UNCHECKED_ACTIONS_ERROR=1` to opt out.
 

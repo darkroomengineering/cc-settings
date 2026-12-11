@@ -158,11 +158,15 @@ async function planSettings(
     : createdFile && !Object.keys(next).length
       ? null
       : `${JSON.stringify(next, null, 2)}\n`;
-  const mode = original !== null && encoded === null ? (await stat(path)).mode & 0o777 : undefined;
+  const writeMode = surface === "mcp" ? 0o600 : undefined;
+  const mode =
+    original !== null && original !== encoded && (encoded === null || writeMode !== undefined)
+      ? (await stat(path)).mode & 0o777
+      : undefined;
   return {
     owned: { values, createdFile, createdContainer },
     change: original === encoded ? null : { before: original, after: encoded, mode },
-    apply: () => replaceSettings(path, original, encoded),
+    apply: () => replaceSettings(path, original, encoded, writeMode),
     undo: () => replaceSettings(path, encoded, original, mode),
   };
 }

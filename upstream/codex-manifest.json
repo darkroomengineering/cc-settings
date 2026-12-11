@@ -1,7 +1,7 @@
 {
-  "lastScan": "2026-12-07T00:00:00.000Z",
-  "codexVersion": "0.174.0",
-  "appChangelogLastScan": "2026-12-07",
+  "lastScan": "2026-12-11T00:00:00.000Z",
+  "codexVersion": "0.177.1",
+  "appChangelogLastScan": "2026-12-11",
   "knownConfigSurfaces": [
     "AGENTS.md managed block ($CODEX_HOME/AGENTS.md)",
     "agents/*.toml: name, description, developer_instructions, model, model_reasoning_effort, sandbox_mode",
@@ -17,6 +17,7 @@
     "plugin: .mcp.json (Claude plugin's Figma server)"
   ],
   "notes": [
+    "v0.176.0 through v0.177.1 sync (2026-12-11). Documented that approvals go directly to the user by default and that the app surfaces the last blocked action after repeated automatic denials. The app feed repeats CLI releases. The bridge needs no changes for the new JSON event fields or Codex Cloud commands. The 0.176.1 and 0.177.1 GitHub tags have empty release bodies.",
     "codexVersion is the latest stable @openai/codex npm version this repo was last triaged against. bun run upstream:scan diffs it against the live npm version; a Codex stable release is tagged rust-v<X> on github.com/openai/codex and its notes come from `gh release view rust-v<X> -R openai/codex --json body`. Alpha and Python SDK tags are not tracked.",
     "knownConfigSurfaces is reference-only. cc-settings has no zod schema for config.toml, agents/*.toml, or .rules files, so the scanner cannot diff this list against code; it exists so /cc sync knows which Codex surfaces to cross-reference when a release note names one. Update it by hand when the installer starts writing or reading a new Codex surface.",
     "Baseline 2026-09-16 at 0.154.0 (GPT-6-Astra in the model picker, --worktree, codex mcp-server entry point removed). Every earlier Codex adaptation was landed without an upstream manifest: the 15.9.0 bridge pin, 15.10.0 skill-description narrowing, and 15.14.0 skill-budget report all cite codex-cli versions in their CHANGELOG entries instead.",
@@ -41,6 +42,7 @@
     "v0.169.1\u20130.171.0 sync (2026-11-20). Documented opt-in MCP status line providers and GPT-6.2 Sol as the upstream catalog default. The app feed includes three CLI releases and the GPT-6.2 Sol and Astra announcement. Skipped experimental same-name MCP servers, remote execution, and upstream runtime fixes.",
     "v0.172.0 sync (2026-11-25). No adoptions. Skipped lazy start of optional stdio MCP servers (the package ships only the HTTPS Figma server), per-tool approval reviewers for connected apps, exec resume sandbox restore (the bridge does not resume), deprecated code_mode_host_grpc (never set), TUI changes and the GPT-6.2 openai-docs skill update. App feed: 2026-11-23 Codex app CSV and Markdown preview changes, UI only.",
     "v0.173.0 sync (2026-12-03). Adopted onFailure: block on the safety-net PreToolUse hook in hooks/hooks.json (command hooks support it from 0.173.0; older versions ignore the unknown key, since HookHandlerConfig does not deny unknown fields). Skipped: status line alignment, Markdown rendering, shared MCP connections by default, daemon update policy, config server OAuth discovery, and bug fixes. App feed: the 2026-12-02 entry is the 0.173.0 CLI release itself.",
-    "v0.174.0 sync (2026-12-07). Docs only: terminal reasoning summary defaults and picker, codex exec approvals, the tabbed status report, and the bundled MCP status line guide. The app feed repeats the CLI release. Native runtime and UI changes are skipped, and plugin hook manifest adoption is deferred until a supported stable release."
+    "v0.174.0 sync (2026-12-07). Docs only: terminal reasoning summary defaults and picker, codex exec approvals, the tabbed status report, and the bundled MCP status line guide. The app feed repeats the CLI release. Native runtime and UI changes are skipped, and plugin hook manifest adoption is deferred until a supported stable release.",
+    "v0.175.0 sync (2026-12-10; app feed 2026-12-09 repeats the CLI release). Docs only: Codex 0.175.0 supports hooks in root plugin.json via extensions.com.openai.hooks (#65316), documented in docs/codex.md while cc-settings keeps user-level $CODEX_HOME/hooks.json for Codex <= 0.174.0 compatibility and absolute Bun path resolution from Dock-launched desktop apps. Verified #65357 (-c/--config deprecation restricted to legacy keys): all 6 -c keys in src/lib/codex.ts isolatedArgs (approval_policy, features.shell_tool, features.hooks, features.view_image, project_doc_max_bytes, web_search) are in the legacy allowlist. Skipped: codex exec --cloud and removed codex cloud/apply, tui.max_conversation_width, apply_patch patch hooks, /diff, Unicode shortcuts, custom provider rate limits in /status, and bug fixes."
   ]
 }
