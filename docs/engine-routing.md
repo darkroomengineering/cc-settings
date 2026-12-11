@@ -1,0 +1,87 @@
+# Engine audit routing
+
+Use the [audit CLI](../src/scripts/audit-route.ts) from an Engine checkout with Bun and the repository dependencies installed. **Preview stays local.** Only `--run-public` makes provider calls. This pilot accepts approved public evidence only. Keep client data, private code, credentials and internal references out of both examples.
+
+## Preview available tools
+
+Pass a JSON object on standard input. You supply the allowed, available and optionally exhausted tools. This quick preview does no discovery, quota lookup or project authorization.
+
+```sh
+printf '%s\n' '{"performance":true,"allowed":["codex","agy","claude"],"available":["codex","agy"]}' |
+  bun --no-env-file src/scripts/audit-route.ts
+```
+
+Expect `gpt-6.3-astra` as director and synthesizer and `gemini-4-neon-high` for performance. Set `performance` to `false` to omit the specialist.
+
+| Role | Default preference in the [router](../src/lib/audit-routing.ts) |
+| --- | --- |
+| Direction and synthesis | Codex Astra, Claude Opus, Antigravity Hydrogen |
+| Performance investigation | Antigravity Neon High, Codex Sol, Claude Sonnet |
+
+## Prepare a public example
+
+The following shell examples use synthetic data. Review the literal packet first. Only create this approval if the example can go to both signed-in accounts and those models are available. The CLI trusts this file. It cannot attest account identity or check that the contents are public.
+
+```sh
+packet() {
+  printf '%s\n' 'Synthetic example. A 60 Hz animation has a 22 ms frame on a trace with 15 ms of layout. What should we measure next?'
+}
+packet | bun --no-env-file -e '
+  import { mkdirSync, writeFileSync } from "node:fs"
+  import { homedir } from "node:os"
+  import { join } from "node:path"
+  const dir = join(homedir(), ".engine")
+  mkdirSync(dir, { recursive: true, mode: 0o700 })
+  const available = [
+    { harness: "codex", account: "current", models: ["gpt-6.3-astra"] },
+    { harness: "agy", account: "current", models: ["gemini-4-neon-high"] }
+  ]
+  const settings = {
+    project: "public-demo", performance: true, available,
+    policy: {
+      project: "public-demo", revision: "demo-1", profile: "approved-cloud",
+      expiresAt: Date.now() + 900000, allowed: available
+    },
+    evidenceSha256: Bun.SHA256.hash(await Bun.stdin.text(), "hex")
+  }
+  writeFileSync(join(dir, "public-audit.json"), JSON.stringify(settings, null, 2),
+    { flag: "wx", mode: 0o600 })
+'
+```
+
+This creates `~/.engine/public-audit.json` with a 15-minute expiration and refuses to overwrite existing settings. Stop if creation fails. Use a regular file and directory without symlinks. The lowercase SHA-256 digest binds the exact UTF-8 packet, including its final newline. Any change requires fresh review and approval.
+
+## Preview the project decision
+
+In the same shell, pass the settings metadata with a clock and expected policy revision. The preview excludes the evidence hash and receives no packet.
+
+```sh
+bun --no-env-file -e '
+  const { evidenceSha256, ...input } = await Bun.stdin.json()
+  console.log(JSON.stringify({ ...input, now: Date.now(), expectedRevision: "demo-1" }))
+' < "$HOME/.engine/public-audit.json" | bun --no-env-file src/scripts/audit-route.ts
+```
+
+Check `project`, `revision`, both selections and `blocked`. The example returns the same pair with `unknown` capacity. Denied alternatives are normal. Exit 2 indicates a missing required selection. Invalid input exits 1.
+
+- Project policy and availability must match on tool, account and model. An explicit `requested.director` or `requested.performance` model disables fallback for that role.
+- Optional `capacity` entries contain `account`, `pool`, `observedAt` in Unix milliseconds and `remaining` as a percentage. Pools are `codex`, `claude`, `agy-gemini` and `agy-claude`. Fresh positive readings take priority. Fresh zero excludes that account and pool. Readings older than ten minutes are stale. Unknown and stale capacity remain eligible.
+- Missing, mismatched, inactive, expired, disabled and local-only policies block selection. Restricted policies, named accounts and Claude hosted through Antigravity can appear in preview. The public runner excludes them.
+
+## Run only after approval
+
+**This command sends the packet to providers and consumes usage.** Check the active accounts separately. Run it only for the approved example. The runner rejects recognized API key, endpoint and authentication overrides in the environment. Bun's `--no-env-file` skips dotenv files but still inherits exported variables.
+
+```sh
+packet | bun --no-env-file src/scripts/audit-route.ts --run-public public-demo demo-1
+```
+
+The runner requires `approved-cloud`, `current` accounts, matching project and revision, and nonblank evidence up to 64,000 bytes. It rechecks settings before each call. The director briefs the specialist, the specialist sends its diagnosis back, and the director returns a single report in JSON. Each call includes the packet. With performance off the director receives one call. A later failure cannot retract earlier sends. A successful report still needs verification against real measurements.
+
+## Studio handoffs
+
+These are proposed responsibilities. The CLI runs independently and connects to none of these studio services.
+
+- Darkroom OS and Darky own project permissions and task records. Mesinyer carries selected references, feedback and status. Programa and Ultron handle local approvals and usage display.
+- Engine recommends eligible destinations. Fleet would enforce worker placement and verification. Each executor must enforce its own permissions. Direct CLI use and outbound network access need separate controls.
+- Browsee supplies scoped browser evidence. Verify device-specific claims on hardware. Nulla supplies measurement constraints and Backbone retains approved decisions. Designers can review authorized previews without choosing a model.
