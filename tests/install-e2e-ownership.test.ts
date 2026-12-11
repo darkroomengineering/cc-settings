@@ -649,6 +649,7 @@ describe("install E2E — uninstall ownership", () => {
             "docs/README.md",
             "docs/antigravity.md",
             "docs/claude-vs-codex.md",
+            "docs/engine-routing.md",
             "docs/first-session.md",
             "docs/hooks-guide.md",
             "docs/motion-reference.md",
