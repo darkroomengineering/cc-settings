@@ -1,23 +1,18 @@
 #!/usr/bin/env node
 // darkroom-settings npm installer stub — `npx darkroom-settings`.
-// Installs cc-settings for Claude Code AND Codex (the repo keeps its name;
-// the npm command is product-neutral because the config covers both).
 //
 // This package deliberately contains NO configuration. It downloads the
 // official bootstrap script over HTTPS and runs it. The bootstrap clones
-// github.com/darkroomengineering/cc-settings main from its pinned origin.
+// github.com/darkroomengineering/engine main from its pinned origin.
 //
 // Flags are forwarded verbatim: `npx darkroom-settings --light --auto-update=on`.
-// CC_SETTINGS_INSTALL_BASE overrides the download origin (tests only).
 
 const { spawnSync } = require("node:child_process");
 const { mkdtempSync, writeFileSync, rmSync } = require("node:fs");
 const { join } = require("node:path");
 const { tmpdir } = require("node:os");
 
-const BASE =
-  process.env.CC_SETTINGS_INSTALL_BASE ||
-  "https://raw.githubusercontent.com/darkroomengineering/cc-settings/main";
+const BASE = "https://raw.githubusercontent.com/darkroomengineering/engine/main";
 
 async function main() {
   const windows = process.platform === "win32";
@@ -31,7 +26,7 @@ async function main() {
 
   let body;
   try {
-    const response = await fetch(url, { redirect: "follow" });
+    const response = await fetch(url, { redirect: "error" });
     if (!response.ok) {
       throw new Error(`HTTP ${response.status} for ${url}`);
     }
@@ -39,7 +34,7 @@ async function main() {
   } catch (error) {
     console.error(`ERROR: could not download the cc-settings bootstrap: ${error.message}`);
     console.error(
-      `Fallback: git clone https://github.com/darkroomengineering/cc-settings.git && ${windows ? ".\\cc-settings\\setup.ps1" : "bash cc-settings/setup.sh"}`,
+      `Fallback: git clone https://github.com/darkroomengineering/engine.git && ${windows ? ".\\engine\\setup.ps1" : "bash engine/setup.sh"}`,
     );
     process.exit(1);
   }

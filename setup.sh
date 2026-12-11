@@ -7,9 +7,9 @@
 #   3. exec `bun "$REPO/src/setup.ts" --source="$REPO" "$@"`.
 #
 # Remote usage — no clone or download needed; flags go after `-s --`:
-#   curl -fsSL https://raw.githubusercontent.com/darkroomengineering/cc-settings/main/setup.sh | bash
-#   curl -fsSL https://raw.githubusercontent.com/darkroomengineering/cc-settings/main/setup.sh | bash -s -- --light --auto-update=on
-#   bash <(curl -fsSL https://raw.githubusercontent.com/darkroomengineering/cc-settings/main/setup.sh) --dry-run
+#   curl -fsSL https://raw.githubusercontent.com/darkroomengineering/engine/main/setup.sh | bash
+#   curl -fsSL https://raw.githubusercontent.com/darkroomengineering/engine/main/setup.sh | bash -s -- --light --auto-update=on
+#   bash <(curl -fsSL https://raw.githubusercontent.com/darkroomengineering/engine/main/setup.sh) --dry-run
 #
 # Flags (all forwarded to src/setup.ts):
 #   --target=TARGET   auto, claude, codex, antigravity, both, claude-antigravity, or all (default: auto)
@@ -37,13 +37,13 @@ if [ -z "${BASH_VERSION:-}" ]; then
         exec bash "$0" "$@"
     fi
     echo "ERROR: this installer requires bash. Re-run as:" >&2
-    echo "  curl -fsSL https://raw.githubusercontent.com/darkroomengineering/cc-settings/main/setup.sh | bash -s -- [flags]" >&2
+    echo "  curl -fsSL https://raw.githubusercontent.com/darkroomengineering/engine/main/setup.sh | bash -s -- [flags]" >&2
     exit 1
 fi
 
 set -euo pipefail
 
-REPO_URL="https://github.com/darkroomengineering/cc-settings.git"
+REPO_URL="https://github.com/darkroomengineering/engine.git"
 
 # --- resolve repo dir ---------------------------------------------------------
 
@@ -71,7 +71,7 @@ if [[ -z "$SCRIPT_DIR" || ! -f "$SCRIPT_DIR/src/setup.ts" || ! -f "$SCRIPT_DIR/p
     echo "Fetching cc-settings..."
     if ! command -v git >/dev/null 2>&1; then
         echo "ERROR: git is required for remote install." >&2
-        echo "Install git or clone manually: git clone $REPO_URL && bash cc-settings/setup.sh" >&2
+        echo "Install git or clone manually: git clone $REPO_URL && bash engine/setup.sh" >&2
         exit 1
     fi
 
@@ -150,16 +150,17 @@ if [[ -z "$SCRIPT_DIR" || ! -f "$SCRIPT_DIR/src/setup.ts" || ! -f "$SCRIPT_DIR/p
             echo "ERROR: managed source Git config could not be read safely." >&2
             exit 1
         fi
-        if [[ "$ORIGIN" != "$REPO_URL" ]]; then
+        # Legacy checkouts can migrate, but the clone below never uses their remote.
+        if [[ "$ORIGIN" != "$REPO_URL" && "$ORIGIN" != "https://github.com/darkroomengineering/cc-settings.git" ]]; then
             echo "ERROR: managed source at $CLONE_DIR has an unexpected origin." >&2
             echo "Expected: $REPO_URL" >&2
             exit 1
         fi
     fi
 
-    if ! isolated_git clone --branch main --single-branch "$REPO_URL" "$STAGING_DIR"; then
+    if ! isolated_git -c http.followRedirects=false clone --branch main --single-branch "$REPO_URL" "$STAGING_DIR"; then
         echo "ERROR: git clone failed." >&2
-        echo "Clone manually: git clone $REPO_URL && bash cc-settings/setup.sh" >&2
+        echo "Clone manually: git clone $REPO_URL && bash engine/setup.sh" >&2
         exit 1
     fi
     if ! OFFICIAL_HEAD="$(isolated_git -C "$STAGING_DIR" rev-parse HEAD)" || [[ ! "$OFFICIAL_HEAD" =~ ^[0-9a-fA-F]{40}$ ]]; then

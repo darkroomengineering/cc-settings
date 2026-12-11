@@ -1,7 +1,7 @@
 {
 	"name": "darkroom-settings",
-	"version": "1.0.0",
-	"description": "Installer for Darkroom Engineering's Claude Code + Codex configuration. Downloads and runs the official cc-settings bootstrap; the configuration itself always comes from the origin-pinned GitHub repository, never from this package.",
+	"version": "1.1.0",
+	"description": "Install Engine for Claude Code, Codex and Antigravity from Darkroom Engineering's pinned GitHub repository.",
 	"license": "MIT",
 	"bin": {
 		"darkroom-settings": "bin/cc-settings.js"
@@ -15,10 +15,10 @@
 	},
 	"repository": {
 		"type": "git",
-		"url": "git+https://github.com/darkroomengineering/cc-settings.git",
+		"url": "git+https://github.com/darkroomengineering/engine.git",
 		"directory": "npm-installer"
 	},
-	"homepage": "https://github.com/darkroomengineering/cc-settings#readme",
+	"homepage": "https://github.com/darkroomengineering/engine#readme",
 	"keywords": [
 		"claude-code",
 		"codex",

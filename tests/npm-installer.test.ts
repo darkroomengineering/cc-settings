@@ -13,7 +13,7 @@ import { prependTestPath } from "./support/portable-process.ts";
 
 const REPO = resolve(import.meta.dir, "..");
 const STUB = join(REPO, "npm-installer", "bin", "cc-settings.js");
-const OFFICIAL_URL = "https://github.com/darkroomengineering/cc-settings.git";
+const OFFICIAL_URL = "https://github.com/darkroomengineering/engine.git";
 
 describe.skipIf(process.platform === "win32")("npm installer stub", () => {
   let server: ReturnType<typeof Bun.serve>;
@@ -99,7 +99,7 @@ exit $rc
       HOME: home,
       USERPROFILE: home,
       PATH: prependTestPath(bin),
-      CC_SETTINGS_INSTALL_BASE: base,
+      FIXTURE_BASE: base,
     } as Record<string, string>;
   }
 
@@ -108,7 +108,21 @@ exit $rc
   // deadlocks (the server can never answer while we block on the child).
   async function runStub(env: Record<string, string>, args: string[]) {
     const node = Bun.which("node") ?? process.execPath;
-    const proc = Bun.spawn([node, STUB, ...args], { env, stdout: "pipe", stderr: "pipe" });
+    // Only the test process may redirect the pinned bootstrap to a fixture.
+    const script = `
+      const download = globalThis.fetch;
+      globalThis.fetch = (url, options) => {
+        if (url !== "https://raw.githubusercontent.com/darkroomengineering/engine/main/setup.sh" ||
+            options.redirect !== "error") throw new Error("unexpected bootstrap source");
+        return download(process.env.FIXTURE_BASE + "/setup.sh", options);
+      };
+      require(process.argv[1]);
+    `;
+    const proc = Bun.spawn([node, "-e", script, STUB, ...args], {
+      env,
+      stdout: "pipe",
+      stderr: "pipe",
+    });
     const [stdout, stderr, exitCode] = await Promise.all([
       new Response(proc.stdout).text(),
       new Response(proc.stderr).text(),
@@ -136,11 +150,11 @@ exit $rc
     const root = await mkdtemp(join(tmpdir(), "cc-npx-404-"));
     try {
       const env = await makeHarness(root);
-      env.CC_SETTINGS_INSTALL_BASE = `${base}/missing`;
+      env.FIXTURE_BASE = `${base}/missing`;
       const result = await runStub(env, []);
       expect(result.exitCode).not.toBe(0);
       expect(result.stderr).toContain("could not download");
-      expect(result.stderr).toContain("git clone");
+      expect(result.stderr).toContain(`git clone ${OFFICIAL_URL}`);
     } finally {
       await rm(root, { recursive: true, force: true });
     }
