@@ -27,21 +27,20 @@ export type Target = { file: string; schema: z.ZodType; id: string; title: strin
 // Real, fetchable URLs — IDEs (VSCode, Cursor, JetBrains) use these for
 // IntelliSense when a settings.json declares `$schema`. GitHub raw on `main`
 // means schema updates are live as soon as a commit lands.
-const SCHEMA_BASE =
-  "https://raw.githubusercontent.com/darkroomengineering/cc-settings/main/schemas";
+const SCHEMA_BASE = "https://raw.githubusercontent.com/darkroomengineering/engine/main/schemas";
 
 export const targets: Target[] = [
   {
     file: "personal-overrides.schema.json",
     schema: PersonalOverridesSchema,
     id: `${SCHEMA_BASE}/personal-overrides.schema.json`,
-    title: "cc-settings personal overrides",
+    title: "Engine personal overrides",
   },
   {
     file: "settings.schema.json",
     schema: Settings,
     id: `${SCHEMA_BASE}/settings.schema.json`,
-    title: "Claude Code settings.json (cc-settings)",
+    title: "Claude Code settings.json (Engine)",
   },
   {
     file: "skill.schema.json",
@@ -77,7 +76,7 @@ export const targets: Target[] = [
     file: "sync-targets.schema.json",
     schema: SyncTargetsSchema,
     id: `${SCHEMA_BASE}/sync-targets.schema.json`,
-    title: "cc-settings sync targets",
+    title: "Engine sync targets",
   },
 ];
 

@@ -1,5 +1,5 @@
 {
-  "$id": "https://raw.githubusercontent.com/darkroomengineering/cc-settings/main/schemas/knowledge.schema.json",
+  "$id": "https://raw.githubusercontent.com/darkroomengineering/engine/main/schemas/knowledge.schema.json",
   "title": "Darkroom knowledge note frontmatter",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "type": "object",
