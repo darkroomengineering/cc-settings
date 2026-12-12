@@ -18,9 +18,8 @@ import { whichCommand } from "../lib/platform.ts";
 import {
   collectText,
   independentReviewEnv,
-  KILL_DRAIN_GRACE_MS,
-  killProcessTree,
   settlesWithin,
+  stopTimedOutProvider,
 } from "../lib/process-tree.ts";
 import { PRIVATE_KEY_HEADER, redactSecrets } from "../lib/redact.ts";
 
@@ -238,6 +237,7 @@ async function runGemini(prompt: string, dir: string, pin?: string): Promise<Res
       ],
     },
   };
+  const startedAt = Date.now();
   const proc = Bun.spawn(
     [
       agy,
@@ -266,8 +266,7 @@ async function runGemini(prompt: string, dir: string, pin?: string): Promise<Res
   const stdout = collectText(proc.stdout);
   const finished = Promise.all([proc.exited, stdout.done]);
   if (!(await settlesWithin(finished, TIMEOUT_MS))) {
-    if (proc.exitCode === null && proc.signalCode === null) killProcessTree(proc);
-    await settlesWithin(finished, KILL_DRAIN_GRACE_MS);
+    await stopTimedOutProvider(proc, finished, startedAt);
     stdout.cancel();
     return { error: "agy timed out after 5m." };
   }

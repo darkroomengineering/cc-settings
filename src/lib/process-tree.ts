@@ -113,23 +113,25 @@ function taskkill(rootId: number): boolean {
   }
 }
 
-function killWindowsProcessTree(rootId: number, running: boolean): void {
-  if (!Number.isSafeInteger(rootId) || rootId <= 0) return;
-  // A live launcher anchors /T. Once it exits, finding detached helpers needs a snapshot.
-  if (running && taskkill(rootId)) return;
-  let finished = false;
-  try {
-    const result = Bun.spawnSync(
-      [
-        "powershell",
-        "-NoProfile",
-        "-Command",
-        `[long]$rootId = ${rootId}
+const snapshotOptions = {
+  stdin: "ignore",
+  stdout: "ignore",
+  stderr: "ignore",
+  timeout: WINDOWS_SNAPSHOT_TIMEOUT_MS,
+} as const;
+
+function windowsSnapshot(rootId: number, lifetime?: { start: bigint; end: bigint }): string[] {
+  return [
+    "powershell",
+    "-NoProfile",
+    "-Command",
+    `[long]$rootId = ${rootId}
       $createdById = @{}
       $childrenOf = @{}
       foreach ($entry in (Get-CimInstance Win32_Process)) {
         [long]$processId = $entry.ProcessId
         if ($processId -eq 0 -or -not $entry.CreationDate) { continue }
+        ${lifetime ? `if ($entry.CreationDate.ToFileTimeUtc() -lt ${lifetime.start} -or $entry.CreationDate.ToFileTimeUtc() -gt ${lifetime.end}) { continue }` : ""}
         $createdById[$processId] = $entry.CreationDate.ToFileTimeUtc()
         [long]$parentId = $entry.ParentProcessId
         if ($parentId -eq 0) { continue }
@@ -152,7 +154,7 @@ function killWindowsProcessTree(rootId: number, running: boolean): void {
         }
       }
 
-      try { taskkill.exe /T /F /PID $rootId } catch {}
+      ${lifetime ? "" : "try { taskkill.exe /T /F /PID $rootId } catch {}"}
       for ($i = 1; $i -lt $processIds.Count; $i++) {
         $processId = $processIds[$i]
         $target = Get-CimInstance Win32_Process -Filter ('ProcessId=' + $processId) -ErrorAction SilentlyContinue
@@ -160,13 +162,16 @@ function killWindowsProcessTree(rootId: number, running: boolean): void {
           Stop-Process -Id $processId -Force -ErrorAction SilentlyContinue
         }
       }`,
-      ],
-      {
-        stdout: "ignore",
-        stderr: "ignore",
-        timeout: WINDOWS_SNAPSHOT_TIMEOUT_MS,
-      },
-    );
+  ];
+}
+
+function killWindowsProcessTree(rootId: number, running: boolean): void {
+  if (!Number.isSafeInteger(rootId) || rootId <= 0) return;
+  // A live launcher anchors /T. Once it exits, finding detached helpers needs a snapshot.
+  if (running && taskkill(rootId)) return;
+  let finished = false;
+  try {
+    const result = Bun.spawnSync(windowsSnapshot(rootId), snapshotOptions);
     finished = result.exitCode !== null && !result.signalCode;
   } catch {
     // Falls through to the plain tree kill.
@@ -175,13 +180,55 @@ function killWindowsProcessTree(rootId: number, running: boolean): void {
   if (!finished && !running) taskkill(rootId);
 }
 
-/** Kill `proc` and the processes it started. */
-export function killProcessTree(proc: {
+interface Launcher {
   pid: number;
   readonly exitCode?: number | null;
   readonly signalCode?: NodeJS.Signals | null;
   kill(signal: NodeJS.Signals): void;
-}): void {
+}
+
+function killRoot(proc: Launcher): void {
+  try {
+    proc.kill("SIGKILL");
+  } catch {
+    // The launcher may have already exited.
+  }
+}
+
+/** Keep the Windows CIM fallback off the provider's response deadline. */
+export async function stopTimedOutProvider(
+  proc: Launcher,
+  finished: Promise<unknown>,
+  startedAt: number,
+): Promise<void> {
+  let recovery: Promise<number> | undefined;
+  const running = proc.exitCode === null && proc.signalCode === null;
+  if (process.platform === "win32") {
+    const valid = Number.isSafeInteger(proc.pid) && proc.pid > 0;
+    const stopped = valid && running && taskkill(proc.pid);
+    if (running) killRoot(proc);
+    if (valid && !stopped) {
+      // A delayed snapshot must never kill the root by PID or follow a reused PID.
+      // Windows FILETIME counts 100 ns ticks since 1601-01-01 UTC.
+      const fileTime = (ms: number) => (BigInt(Math.floor(ms)) + 11_644_473_600_000n) * 10_000n;
+      try {
+        const lifetime = { start: fileTime(startedAt), end: fileTime(Date.now() + 1) - 1n };
+        const child = Bun.spawn(windowsSnapshot(proc.pid, lifetime), snapshotOptions);
+        child.unref();
+        recovery = child.exited;
+      } catch {
+        // The launcher was stopped even if PowerShell is unavailable.
+      }
+    }
+  } else {
+    if (!running) return;
+    killProcessTree(proc);
+  }
+  await settlesWithin(Promise.all([finished, recovery]), KILL_DRAIN_GRACE_MS);
+}
+
+/** Kill `proc` and the processes it started. */
+export function killProcessTree(proc: Launcher): void {
   let descendants: ProcessIdentity[] = [];
   try {
     if (process.platform === "win32") {
@@ -197,11 +244,7 @@ export function killProcessTree(proc: {
   } catch {
     // The kill of the root below still runs.
   }
-  try {
-    proc.kill("SIGKILL");
-  } catch {
-    // The launcher may have already exited.
-  }
+  killRoot(proc);
   for (const { pid } of descendants) {
     try {
       process.kill(pid, "SIGKILL");

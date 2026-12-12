@@ -28,10 +28,9 @@ import {
 } from "../lib/autoresearch.ts";
 import {
   collectText,
-  KILL_DRAIN_GRACE_MS,
-  killProcessTree,
   measurementEnv,
   settlesWithin,
+  stopTimedOutProvider,
 } from "../lib/process-tree.ts";
 
 const DEFAULT_CONCURRENCY = 3;
@@ -144,6 +143,7 @@ async function runClaude(
   cwd: string,
   env: Record<string, string | undefined>,
 ): Promise<ClaudeReply> {
+  const startedAt = Date.now();
   const proc = Bun.spawn({
     cmd: claudeArgs(req),
     cwd,
@@ -155,8 +155,7 @@ async function runClaude(
   const stdout = collectText(proc.stdout);
   const finished = Promise.all([proc.exited, stdout.done]);
   if (!(await settlesWithin(finished, RUN_TIMEOUT_MS))) {
-    killProcessTree(proc);
-    await settlesWithin(finished, KILL_DRAIN_GRACE_MS);
+    await stopTimedOutProvider(proc, finished, startedAt);
     stdout.cancel();
     return { text: null, costUsd: null, budgetHit: false, error: "timed out" };
   }
