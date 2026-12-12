@@ -496,18 +496,19 @@ describe("post-edit-tsc.ts", () => {
   // envelope (plain stdout on a PostToolUse hook — sync or async — never
   // reaches the model; see docs/hooks-reference.md "Sync vs Async Behavior").
   test("absolute file_path still reports the edited file's errors via the envelope", async () => {
-    const { writeFileSync, rmSync } = await import("node:fs");
+    const { mkdirSync, mkdtempSync, realpathSync, writeFileSync, rmSync } = await import("node:fs");
     const { join } = await import("node:path");
-    const repoRoot = join(import.meta.dir, "..");
-    const probeRel = `src/lib/__tsc_probe_${process.pid}.ts`;
+    // Parallel installer tests copy the checkout, so keep transient files outside it.
+    const repoRoot = realpathSync(mkdtempSync(join(tmpdir(), "cc-tsc-probe-")));
+    const probeRel = "src/lib/probe.ts";
     const probeAbs = join(repoRoot, probeRel);
-    // Never clobber a real file: the cleanup below deletes this path.
-    const { existsSync } = await import("node:fs");
-    if (existsSync(probeAbs)) throw new Error(`probe path already exists: ${probeAbs}`);
-    writeFileSync(probeAbs, 'export const probe: number = "not a number";\n');
     try {
+      mkdirSync(join(repoRoot, "src", "lib"), { recursive: true });
+      writeFileSync(join(repoRoot, "tsconfig.json"), '{"compilerOptions":{"strict":true}}');
+      writeFileSync(probeAbs, 'export const probe: number = "not a number";\n');
       const r = await run("post-edit-tsc.ts", {
         cwd: repoRoot,
+        env: { CC_SETTINGS_HOME: join(repoRoot, ".claude") },
         stdin: toolInput({ file_path: probeAbs }),
       });
       expect(r.exit).toBe(0);
@@ -518,7 +519,7 @@ describe("post-edit-tsc.ts", () => {
       expect(parsed.hookSpecificOutput.additionalContext).toContain(probeRel);
       expect(parsed.hookSpecificOutput.additionalContext).toContain("TS2322");
     } finally {
-      rmSync(probeAbs, { force: true });
+      rmSync(repoRoot, { recursive: true, force: true });
     }
   }, 130_000);
   // The hook fires once per edit, so it reuses a .tsbuildinfo instead of a
