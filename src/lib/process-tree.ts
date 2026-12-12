@@ -96,8 +96,27 @@ export function descendantPids(root: number, snapshot: string): ProcessIdentity[
   return [...visited.values()];
 }
 
-function killWindowsProcessTree(rootId: number): void {
-  if (!Number.isSafeInteger(rootId)) return;
+function taskkill(rootId: number): boolean {
+  try {
+    const systemRoot = process.env.SystemRoot || "C:\\Windows";
+    const result = Bun.spawnSync(
+      [`${systemRoot}\\System32\\taskkill.exe`, "/T", "/F", "/PID", String(rootId)],
+      {
+        stdout: "ignore",
+        stderr: "ignore",
+        timeout: TREE_KILL_TIMEOUT_MS,
+      },
+    );
+    return result.exitCode === 0 && !result.signalCode && !result.exitedDueToTimeout;
+  } catch {
+    return false;
+  }
+}
+
+function killWindowsProcessTree(rootId: number, running: boolean): void {
+  if (!Number.isSafeInteger(rootId) || rootId <= 0) return;
+  // A live launcher anchors /T. Once it exits, finding detached helpers needs a snapshot.
+  if (running && taskkill(rootId)) return;
   let finished = false;
   try {
     const result = Bun.spawnSync(
@@ -153,25 +172,20 @@ function killWindowsProcessTree(rootId: number): void {
     // Falls through to the plain tree kill.
   }
   // PowerShell never ran to completion, so the tree kill may not have run.
-  if (!finished) {
-    try {
-      Bun.spawnSync(["taskkill", "/T", "/F", "/PID", String(rootId)], {
-        stdout: "ignore",
-        stderr: "ignore",
-        timeout: TREE_KILL_TIMEOUT_MS,
-      });
-    } catch {
-      // The kill of the root still runs.
-    }
-  }
+  if (!finished && !running) taskkill(rootId);
 }
 
 /** Kill `proc` and the processes it started. */
-export function killProcessTree(proc: { pid: number; kill(signal: NodeJS.Signals): void }): void {
+export function killProcessTree(proc: {
+  pid: number;
+  readonly exitCode?: number | null;
+  readonly signalCode?: NodeJS.Signals | null;
+  kill(signal: NodeJS.Signals): void;
+}): void {
   let descendants: ProcessIdentity[] = [];
   try {
     if (process.platform === "win32") {
-      killWindowsProcessTree(proc.pid);
+      killWindowsProcessTree(proc.pid, proc.exitCode === null && proc.signalCode === null);
     } else {
       const snapshot = Bun.spawnSync(["ps", "-A", "-o", "pid=,ppid="], {
         stdout: "pipe",
