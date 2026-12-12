@@ -154,6 +154,7 @@ jobs:
           tests/review-queue.test.ts tests/antigravity-install.test.ts
       - run: bun test tests/claude-bridge.test.ts -t 'holds the pipes'
       - run: bun test tests/codex.test.ts -t 'holds the pipes'
+      - run: bun test tests/linear-map.test.ts -t 'past the hook budget'
       - run: bun test tests/process-tree.test.ts
       - run: bun test tests/tool-cadence.test.ts
         env:
