@@ -182,7 +182,7 @@ Setup bakes approved personal safety-net overrides into the Bash dispatcher comm
 
 - `config-guard` and `test-protect` ask for approval because legitimate setup and code removal can trigger them. Computed paths and indirect writes limit command inspection, and removing individual assertions may evade the test guard.
 - `visual-proof` uses the local branch diff. Editing a PR by explicit number, URL, or branch gives it no reliable diff. It checks readable inline or file-based bodies. A screenshot hosted on the PR branch at `raw.githubusercontent.com` may return 404 until merge.
-- `linear-gate` accepts an ID from another known team for cross-team work. If Linear is unreachable, use `CC_SKIP_LINEAR=1` on the affected command.
+- `linear-gate` checks the local override first. It fetches the shared map at most once per command with the current GitHub account and accepts issue IDs from other known teams. If GitHub cannot provide the map within 1.5 seconds, only local entries apply. If Linear is unreachable, use `CC_SKIP_LINEAR=1` on the affected command.
 - `sync-reminder` checks staged paths before a Bash `git commit`. It also checks paths named after `--` and tracked working-tree changes with `--all`. [Sync targets reference](./settings-reference.md#sync-targets)
 - `spawn-cap` counts Agent tool calls individually, including parallel calls. Workflow script spawns bypass the tool. The hook asks because large workflows legitimately spawn many agents.
 

@@ -40,7 +40,7 @@ Screen the approach against this table before listing files. The next contributo
 
 ## Implement and verify
 
-**Linear.** When the session has a Linear project (a `Linear: team ..., project ...` line at startup, or a mapping found by the `land` skill's "Linear issue" step 2), the work needs an issue before the first commit: use the one the user named, or create it per that step. Start the branch from it (`feat/DR-123-newsletter-form`) so Linear links the PR; `/land` then adds the ID to the PR title and `Fixes DR-123` to the body. No Linear project for the repo: skip this.
+**Linear.** Resolve the current team and project using the `land` skill's "Linear issue" step 2. When the repo has a project, use the issue the user named or create one there before the first commit. Start the branch from it (`feat/DR-123-newsletter-form`) so Linear links the PR; `/land` then adds the ID to the PR title and `Fixes DR-123` to the body. No Linear project for the repo: skip this.
 
 Keep cohesive work in one context. Delegate bounded work when it can proceed independently, needs substantial separate context, or benefits from a fresh perspective. Use focused checks during development. Run the repository's applicable checks on the finished change and apply the shared review policy when independent review is warranted.
 
