@@ -33,6 +33,14 @@ export const LinearEntrySchema = z.object({
 
 export type LinearEntry = z.infer<typeof LinearEntrySchema>;
 
+// A personal override may name a team without a project.
+export const LinearOverrideSchema = z
+  .object({
+    team: LinearEntrySchema.shape.team,
+    project: LinearEntrySchema.shape.projectName.or(z.literal("")),
+  })
+  .nullable();
+
 /** `owner/repo` -> Linear entry, or null for a repo that deliberately has no Linear. */
 export const LinearMapSchema = z.record(
   z.string().regex(/^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/),
@@ -40,10 +48,3 @@ export const LinearMapSchema = z.record(
 );
 
 export type LinearMap = z.infer<typeof LinearMapSchema>;
-
-export const LinearMapCacheSchema = z.object({
-  map: LinearMapSchema,
-  checkedAt: z.string(),
-});
-
-export type LinearMapCache = z.infer<typeof LinearMapCacheSchema>;

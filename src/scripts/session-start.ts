@@ -355,6 +355,8 @@ async function compactRecoveryLines(): Promise<string[]> {
 
 // --- Phase 1: background tasks --------------------------------------------
 
+const projectLines = linearMapAwareness();
+
 // Remove retired per-session counters and markers left by older installs.
 // Keep the seven-day sweep so upgrades do not strand existing files.
 const tmpDir = join(CLAUDE_DIR, "tmp");
@@ -366,6 +368,8 @@ const staleSessionFiles = (
 await Promise.all([
   // Older skills also wrote this marker without a session suffix.
   unlink(join(tmpDir, "heavy-skill-active")).catch(() => {}),
+  // Keep private project mappings out of shared runtime storage.
+  unlink(join(tmpDir, "linear-map.json")).catch(() => {}),
   ...staleSessionFiles.map((f) => unlink(f).catch(() => {})),
   sweepStaleWorktreeTmp(tmpDir, 7).catch(() => {}),
 ]);
@@ -445,13 +449,9 @@ if (startSource === "resume") {
   for (const l of await consumeUpdateResume(tmpDir, PROJECT_DIR).catch(() => [])) console.log(l);
 }
 
-// Shared team-knowledge corpus awareness (read counterpart to /share-learning).
-// Silent unless $KNOWLEDGE_REPO_PATH points at a non-empty local clone.
+// The project lookup runs alongside startup work. Note hints stay local.
 for (const l of await teamKnowledgeAwareness()) console.log(l);
-
-// Linear team and project for this repo, from the cached team-knowledge map.
-// Reads the cache only; silent without a cache or outside a mapped repo.
-for (const l of await linearMapAwareness()) console.log(l);
+for (const l of await projectLines) console.log(l);
 
 // Fleet worker tier awareness — silent unless fleet is installed locally.
 if (

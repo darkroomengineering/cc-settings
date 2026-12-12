@@ -14,6 +14,7 @@ import {
   resumeColdMessage,
 } from "../src/lib/cache-cold.ts";
 import { captureIO } from "../src/lib/hook-runtime.ts";
+import { GIT_ISOLATION_ENV } from "./support/git.ts";
 import { spawnCapture } from "./support/proc.ts";
 
 const HOOK = resolve(import.meta.dir, "..", "src", "hooks", "cache-cold.ts");
@@ -315,12 +316,30 @@ describe("resume and fork (SessionStart)", () => {
 
   test("session-start.ts no longer prints a model-only cache line", async () => {
     const home = await mkdtemp(join(dir, "home-"));
-    const r = await spawnCapture(["bun", SESSION_START], {
-      env: { HOME: home, USERPROFILE: home, CLAUDE_PROJECT_DIR: home },
+    const r = await spawnCapture(["bun", "--no-env-file", SESSION_START], {
+      cwd: home,
+      env: {
+        ...GIT_ISOLATION_ENV,
+        HOME: home,
+        USERPROFILE: home,
+        CLAUDE_PROJECT_DIR: home,
+        CC_SETTINGS_HOME: join(home, ".claude"),
+        GIT_CEILING_DIRECTORIES: dir,
+        GIT_DIR: undefined,
+        GIT_WORK_TREE: undefined,
+        GIT_COMMON_DIR: undefined,
+        GIT_INDEX_FILE: undefined,
+        GH_CONFIG_DIR: join(home, "gh"),
+        GH_TOKEN: undefined,
+        GH_ENTERPRISE_TOKEN: undefined,
+        GITHUB_TOKEN: undefined,
+        GITHUB_ENTERPRISE_TOKEN: undefined,
+      },
       stdin: JSON.stringify({ source: "resume", ...COLD }),
     });
     expect(r.exit).toBe(0);
     expect(r.stdout).not.toContain("[cache]");
+    expect(r.stdout).not.toContain("Linear:");
   }, 30_000);
 });
 
