@@ -97,11 +97,13 @@ function policyBlock({ project, now, policy, expectedRevision }: ProjectInput) {
   return null;
 }
 
-function capacityFor(
-  input: ProjectInput,
-  account: string,
-  pool: Pool,
-): Selection["capacity"] | "exhausted" {
+interface Observation {
+  capacity: Selection["capacity"] | "exhausted";
+  remaining: number | null;
+  observedAt: number | null;
+}
+
+function capacityFor(input: ProjectInput, account: string, pool: Pool): Observation {
   // Use the newest observation per account and pool. A tied exhaustion wins.
   let latest: z.infer<typeof Reading> | undefined;
   for (const reading of input.capacity ?? []) {
@@ -116,9 +118,11 @@ function capacityFor(
       latest = reading;
     }
   }
-  if (!latest) return "unknown";
-  if (input.now - latest.observedAt > CACHE_STALE_MS) return "stale";
-  return latest.remaining === 0 ? "exhausted" : "fresh";
+  if (!latest) return { capacity: "unknown", remaining: null, observedAt: null };
+  const { observedAt, remaining } = latest;
+  const capacity =
+    input.now - observedAt > CACHE_STALE_MS ? "stale" : remaining === 0 ? "exhausted" : "fresh";
+  return { capacity, remaining, observedAt };
 }
 
 interface Blocked {
@@ -132,10 +136,19 @@ interface Blocked {
     | "exhausted";
 }
 
-export function resolveProjectAuditRoute(raw: unknown) {
-  const input = ProjectAuditInput.parse(raw);
+interface Option extends Observation {
+  stage: Stage;
+  harness: Selection["harness"];
+  model: string;
+  account: string;
+  pool: Pool;
+  status: "selected" | "eligible" | "unavailable" | "exhausted";
+}
+
+function projectPlan(input: ProjectInput) {
   const policyReason = policyBlock(input);
   const blocked: Blocked[] = [];
+  const options: Option[] = [];
 
   function select(stage: Stage): Selection | null {
     const requested = input.requested?.[stage];
@@ -146,7 +159,7 @@ export function resolveProjectAuditRoute(raw: unknown) {
       blocked.push({ stage, model: requested, reason: policyReason ?? "unsupported" });
       return null;
     }
-    const eligible: Selection[] = [];
+    const eligible: { option: Option; seat: Selection }[] = [];
     for (const { harness, model } of candidates) {
       if (policyReason) {
         blocked.push({ stage, model, reason: policyReason });
@@ -159,45 +172,108 @@ export function resolveProjectAuditRoute(raw: unknown) {
         blocked.push({ stage, model, reason: "denied" });
         continue;
       }
-      const available = allowed.filter(({ account }) =>
-        input.available.some(
-          (entry) =>
-            entry.harness === harness && entry.account === account && entry.models.includes(model),
-        ),
-      );
-      if (!available.length) {
-        blocked.push({ stage, model, reason: "unavailable" });
-        continue;
-      }
       const family =
         harness === "agy" ? (model.startsWith("claude-") ? "claude" : "gemini") : harness;
-      const pool =
+      const pool: Pool =
         harness === "agy" ? (family === "claude" ? "agy-claude" : "agy-gemini") : harness;
-      const accounts = available.map(({ account }) => ({
-        account,
-        capacity: capacityFor(input, account, pool),
-      }));
-      if (accounts.every(({ capacity }) => capacity === "exhausted")) {
-        blocked.push({ stage, model, reason: "exhausted" });
-        continue;
-      }
       const reason = requested ? "Explicit model" : "Highest ranked eligible model";
-      for (const { account, capacity } of accounts) {
+      const before = eligible.length;
+      let unavailable = true;
+      for (const account of new Set(allowed.map((entry) => entry.account))) {
+        const option = { stage, harness, model, account, pool };
+        const installed = input.available.some(
+          (entry) =>
+            entry.harness === harness && entry.account === account && entry.models.includes(model),
+        );
+        if (!installed) {
+          options.push({
+            ...option,
+            status: "unavailable",
+            capacity: "unknown",
+            observedAt: null,
+            remaining: null,
+          });
+          continue;
+        }
+        unavailable = false;
+        const observation = capacityFor(input, account, pool);
+        const { capacity } = observation;
+        const entry: Option = {
+          ...option,
+          ...observation,
+          status: capacity === "exhausted" ? "exhausted" : "eligible",
+        };
+        options.push(entry);
         if (capacity === "exhausted") continue;
-        eligible.push({ harness, model, account, family, pool, capacity, reason });
+        eligible.push({
+          option: entry,
+          seat: { harness, model, account, family, pool, capacity, reason },
+        });
       }
+      if (eligible.length === before)
+        blocked.push({ stage, model, reason: unavailable ? "unavailable" : "exhausted" });
     }
-    return eligible.find(({ capacity }) => capacity === "fresh") ?? eligible[0] ?? null;
+    const selected = eligible.find(({ seat }) => seat.capacity === "fresh") ?? eligible[0];
+    if (!selected) return null;
+    selected.option.status = "selected";
+    return selected.seat;
   }
 
   const director = select("director");
-  return {
+  const route = {
     project: input.project,
     revision: input.policy?.revision ?? null,
     director,
     performance: input.performance ? select("performance") : null,
     synthesis: director ? { ...director } : null,
     blocked,
+  };
+  return { route, options };
+}
+
+export function resolveProjectAuditRoute(raw: unknown) {
+  return projectPlan(ProjectAuditInput.parse(raw)).route;
+}
+
+export function publicAuditOutcome(
+  input: Pick<ProjectInput, "policy" | "performance">,
+  { director, performance }: ReturnType<typeof resolveProjectAuditRoute>,
+) {
+  if (!director || (input.performance && !performance)) return "manual";
+  // Native bridges can neither attest a named account nor pin delegated Claude.
+  if (
+    input.policy?.profile !== "approved-cloud" ||
+    [director, performance].some(
+      (seat) => seat && (seat.account !== "current" || seat.pool === "agy-claude"),
+    )
+  )
+    return "preview-only";
+  return "review";
+}
+
+export function explainProjectAuditRoute(raw: unknown) {
+  const input = ProjectAuditInput.parse(raw);
+  const { route, options } = projectPlan(input);
+  const policy = input.policy?.project === input.project ? input.policy : undefined;
+  const labels = [input.project, policy?.revision, ...options.map((option) => option.account)];
+  if (labels.some((label) => label && /[\p{Cc}\p{Cf}\p{Cs}]/u.test(label))) {
+    throw new Error("Invalid display identifier");
+  }
+  return {
+    version: 1,
+    project: input.project,
+    revision: policy?.revision ?? null,
+    profile: policy?.profile ?? null,
+    asOf: input.now,
+    expiresAt: policy?.expiresAt ?? null,
+    performance: input.performance,
+    outcome: publicAuditOutcome(input, route),
+    options,
+    blocked: route.blocked.map((entry) =>
+      projectCandidates[entry.stage].some((candidate) => candidate.model === entry.model)
+        ? entry
+        : { ...entry, model: "unsupported" },
+    ),
   };
 }
 

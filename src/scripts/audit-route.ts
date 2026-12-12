@@ -1,10 +1,12 @@
-import { constants } from "node:fs";
+import { constants, type Stats } from "node:fs";
 import { lstat, open } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
 import {
+  explainProjectAuditRoute,
   ProjectAuditInput,
+  publicAuditOutcome,
   resolveAuditRoute,
   resolveProjectAuditRoute,
 } from "../lib/audit-routing.ts";
@@ -16,20 +18,43 @@ const Settings = ProjectAuditInput.omit({ now: true, expectedRevision: true }).e
 
 async function readMetadata(dir: string, name: string): Promise<unknown> {
   const file = join(dir, name);
-  if (!(await lstat(dir)).isDirectory()) throw new Error("Invalid settings directory");
+  const parent = await lstat(dir);
+  if (!parent.isDirectory()) throw new Error("Invalid settings directory");
   const stat = await lstat(file);
   if (!stat.isFile() || stat.size > 65536) throw new Error("Invalid settings file");
-  const handle = await open(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
-  try {
-    const current = await handle.stat();
+  function check(current: Stats) {
     if (
       !current.isFile() ||
       current.ino !== stat.ino ||
       current.dev !== stat.dev ||
-      current.size > 65536
+      current.size !== stat.size ||
+      current.mtimeMs !== stat.mtimeMs ||
+      current.ctimeMs !== stat.ctimeMs
     )
       throw new Error("Settings changed");
-    return JSON.parse(await handle.readFile("utf8"));
+  }
+  const handle = await open(
+    file,
+    constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0),
+  );
+  try {
+    check(await handle.stat());
+    // An extra byte detects growth without letting a writer extend the read indefinitely.
+    const bytes = Buffer.alloc(stat.size + 1);
+    let offset = 0;
+    while (offset < bytes.length) {
+      const { bytesRead } = await handle.read(bytes, offset, bytes.length - offset, null);
+      if (!bytesRead) break;
+      offset += bytesRead;
+    }
+    if (offset !== stat.size) throw new Error("Settings changed");
+    const [current, path, directory] = await Promise.all([handle.stat(), lstat(file), lstat(dir)]);
+    check(current);
+    check(path);
+    if (!directory.isDirectory() || directory.ino !== parent.ino || directory.dev !== parent.dev)
+      throw new Error("Settings directory changed");
+    const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+    return JSON.parse(decoder.decode(bytes.subarray(0, offset)));
   } finally {
     await handle.close();
   }
@@ -56,13 +81,13 @@ async function previewSettings(project: string, expectedRevision: string) {
   return { ...input, now: Date.now(), expectedRevision };
 }
 
-async function readPacket() {
+async function readInput(maxBytes: number) {
   const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
   let text = "";
   let size = 0;
   for await (const chunk of Bun.stdin.stream()) {
     size += chunk.byteLength;
-    if (size > 64000) throw new Error("Evidence too large");
+    if (size > maxBytes) throw new Error("Input too large");
     text += decoder.decode(chunk, { stream: true });
   }
   return text + decoder.decode();
@@ -89,14 +114,7 @@ export async function runPublicAudit(
     const { evidenceSha256, ...input } = Settings.parse(await settings());
     const route = resolveProjectAuditRoute({ ...input, expectedRevision, now: Date.now() });
     const { director, performance } = route;
-    // Native bridges use the signed-in seat. They cannot attest a named account.
-    if (
-      input.project !== project ||
-      input.policy?.profile !== "approved-cloud" ||
-      !director ||
-      (input.performance && !performance) ||
-      [director, performance].some((s) => s && (s.account !== "current" || s.pool === "agy-claude"))
-    ) {
+    if (input.project !== project || !director || publicAuditOutcome(input, route) !== "review") {
       throw new Error("Unavailable route");
     }
     return { director, performance, evidenceSha256 };
@@ -149,6 +167,19 @@ if (import.meta.main) {
   const args = process.argv.slice(2);
   try {
     if (
+      args[0] === "--explain" &&
+      (args.length === 1 || (args.length === 3 && args[1] && args[2]))
+    ) {
+      const input =
+        args[1] && args[2]
+          ? await previewSettings(args[1], args[2])
+          : JSON.parse(await readInput(65536));
+      const report = explainProjectAuditRoute(input);
+      const json = JSON.stringify(report);
+      if (Buffer.byteLength(json) + 1 > 65536) throw new Error("Report too large");
+      console.log(json);
+      if (report.outcome === "manual") process.exitCode = 2;
+    } else if (
       !args.length ||
       (args.length === 3 && args[0] === "--preview-public" && args[1] && args[2])
     ) {
@@ -161,7 +192,7 @@ if (import.meta.main) {
         process.exitCode = 2;
       }
     } else if (args.length === 3 && args[0] === "--run-public" && args[1] && args[2]) {
-      const result = await runPublicAudit(args[1], args[2], readSettings, readPacket);
+      const result = await runPublicAudit(args[1], args[2], readSettings, () => readInput(64000));
       console.log(JSON.stringify(result));
     } else throw new Error("Invalid arguments");
   } catch {
