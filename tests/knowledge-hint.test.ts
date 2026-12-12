@@ -294,6 +294,9 @@ function baseEnv(home: string): Record<string, string | undefined> {
   delete env.CLAUDE_CODE_SESSION_ID;
   env.HOME = home;
   env.USERPROFILE = home;
+  env.CC_SETTINGS_HOME = join(home, ".claude");
+  env.GH_HOST = "github.com";
+  env.KNOWLEDGE_REPO = "darkroomengineering/team-knowledge";
   return env;
 }
 
@@ -301,7 +304,10 @@ async function seedIndex(home: string, notes: KnowledgeNote[]): Promise<void> {
   const dir = join(home, ".claude", "tmp");
   await mkdir(dir, { recursive: true });
   const index: KnowledgeIndex = { notes, checkedAt: new Date().toISOString() };
-  await writeFile(join(dir, "knowledge-index.json"), JSON.stringify(index));
+  await writeFile(
+    join(dir, "knowledge-index.json"),
+    JSON.stringify({ ...index, source: "github.com/darkroomengineering/team-knowledge" }),
+  );
 }
 
 async function runHintHook(
@@ -322,6 +328,31 @@ async function runHintHook(
 }
 
 describe("knowledge-hint hook (e2e)", () => {
+  test.each([
+    ["expired", 7, "github.com/darkroomengineering/team-knowledge"],
+    ["other source", 1, "github.com/synthetic/other"],
+    ["unbound", 1, undefined],
+  ] as const)("ignores %s notes", async (_, age, source) => {
+    const home = await mkdtemp(join(tmpdir(), "cc-knowledge-hint-"));
+    try {
+      await seedIndex(home, [DRIZZLE]);
+      const checkedAt = new Date(Date.now() - age * 3_600_000).toISOString();
+      await writeFile(
+        join(home, ".claude", "tmp", "knowledge-index.json"),
+        JSON.stringify({ notes: [DRIZZLE], checkedAt, source }),
+      );
+      const { stdout, exit } = await runHintHook(home, {
+        session_id: "session-A",
+        tool_name: "Bash",
+        tool_input: { command: "bun drizzle-kit push" },
+      });
+      expect(exit).toBe(0);
+      expect(stdout).not.toContain(DRIZZLE.name);
+    } finally {
+      await rm(home, { recursive: true, force: true });
+    }
+  });
+
   test("Bash command matching a note emits an additionalContext hint", async () => {
     const home = await mkdtemp(join(tmpdir(), "cc-knowledge-hint-"));
     try {

@@ -47,6 +47,10 @@ describe("githubSlugFrom", () => {
     "",
     "https://gitlab.com/darkroomengineering/example-site.git",
     "/local/path/website.git",
+    "https://notgithub.com/owner/repo.git",
+    "https://example.com/github.com/owner/repo.git",
+    "git@notgithub.com:owner/repo.git",
+    "https://github.com@example.com/owner/repo.git",
   ])("returns null for %p", (url) => {
     expect(githubSlugFrom(url)).toBeNull();
   });
@@ -148,9 +152,14 @@ function cachePath(home: string): string {
   return join(home, ".claude", "tmp", "linear-map.json");
 }
 
-async function writeCache(home: string, checkedAt: Date, map: unknown = MAP): Promise<string> {
+async function writeCache(
+  home: string,
+  checkedAt: Date,
+  map: unknown = MAP,
+  source = "github.com/darkroomengineering/team-knowledge",
+): Promise<string> {
   await mkdir(join(home, ".claude", "tmp"), { recursive: true });
-  const text = JSON.stringify({ map, checkedAt: checkedAt.toISOString() });
+  const text = JSON.stringify({ map, source, checkedAt: checkedAt.toISOString() });
   await writeFile(cachePath(home), text);
   return text;
 }
@@ -165,7 +174,15 @@ async function sessionStart(home: string, originUrl: string): Promise<string> {
   await git(repo, ["remote", "add", "origin", originUrl]);
   const { stdout, exit } = await spawnCapture(["bun", SESSION_START], {
     cwd: repo,
-    env: { ...GIT_ISOLATION_ENV, HOME: home, USERPROFILE: home, KNOWLEDGE_REPO_PATH: undefined },
+    env: {
+      ...GIT_ISOLATION_ENV,
+      HOME: home,
+      USERPROFILE: home,
+      KNOWLEDGE_REPO_PATH: undefined,
+      CC_SETTINGS_HOME: join(home, ".claude"),
+      GH_HOST: "github.com",
+      KNOWLEDGE_REPO: "darkroomengineering/team-knowledge",
+    },
     stdin: JSON.stringify({ session_id: "sess-linear", source: "startup" }),
   });
   expect(exit).toBe(0);
@@ -200,6 +217,18 @@ describe("session-start Linear line", () => {
     expect(out).not.toContain("Linear:");
   });
 
+  test.each([
+    ["expired", 7, "github.com/darkroomengineering/team-knowledge"],
+    ["future", -1, "github.com/darkroomengineering/team-knowledge"],
+    ["other repo", 1, "github.com/synthetic/other"],
+    ["other host", 1, "example.org/darkroomengineering/team-knowledge"],
+  ] as const)("ignores %s cache", async (_, age, source) => {
+    const home = await tempDir("cc-linear-home");
+    await writeCache(home, hoursAgo(age), MAP, source);
+    const out = await sessionStart(home, "https://github.com/darkroomengineering/example-site.git");
+    expect(out).not.toContain("Linear:");
+  });
+
   test("a cache older than a week is ignored", async () => {
     const home = await tempDir("cc-linear-home");
     await writeCache(home, hoursAgo(24 * 8));
@@ -220,7 +249,12 @@ interface RefreshRun {
 /** Runs the detached refresh script with a fake `gh` that answers the
  *  linear-map.json request with `body` (or exits 1 when `body` is null) and
  *  fails every other request, as an unreachable INDEX.md would. */
-async function refresh(home: string, body: string | null): Promise<RefreshRun> {
+async function refresh(
+  home: string,
+  body: string | null,
+  host = "github.com",
+  repo = "darkroomengineering/team-knowledge",
+): Promise<RefreshRun> {
   const dir = await tempDir("cc-linear-gh");
   const bin = join(dir, "bin");
   await mkdir(bin);
@@ -245,6 +279,9 @@ async function refresh(home: string, body: string | null): Promise<RefreshRun> {
       ...GIT_ISOLATION_ENV,
       HOME: home,
       USERPROFILE: home,
+      CC_SETTINGS_HOME: join(home, ".claude"),
+      GH_HOST: host,
+      KNOWLEDGE_REPO: repo,
       PATH: prependTestPath(bin),
       FAKE_GH_LOG: gitBashPath(log),
       FAKE_GH_PAYLOAD: gitBashPath(payload),
@@ -261,8 +298,27 @@ describe("refresh-knowledge-index.ts Linear map cache", () => {
     const { calls } = await refresh(home, JSON.stringify(FRESH_MAP));
     expect(calls).toHaveLength(1);
     const cache = JSON.parse(await readFile(cachePath(home), "utf8"));
+    expect(cache.source).toBe("github.com/darkroomengineering/team-knowledge");
     expect(cache.map).toEqual(FRESH_MAP);
     expect(Date.now() - Date.parse(cache.checkedAt)).toBeLessThan(60_000);
+  });
+
+  test("switching source refetches even with a fresh cache", async () => {
+    const home = await tempDir("cc-linear-home");
+    await writeCache(home, hoursAgo(1));
+    const { calls } = await refresh(
+      home,
+      JSON.stringify(FRESH_MAP),
+      "git.example.org",
+      "studio/notes",
+    );
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).toContain(
+      "--hostname git.example.org repos/studio/notes/contents/linear-map.json",
+    );
+    const cache = JSON.parse(await readFile(cachePath(home), "utf8"));
+    expect(cache.source).toBe("git.example.org/studio/notes");
+    expect(cache.map).toEqual(FRESH_MAP);
   });
 
   test("fresh cache: no fetch, cache untouched", async () => {

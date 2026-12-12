@@ -18,6 +18,7 @@
 import { readdir } from "node:fs/promises";
 import { runGit } from "./git.ts";
 import {
+  KNOWLEDGE_HOST,
   type KnowledgeIndex,
   type LinearMap,
   NON_NOTE_FILES,
@@ -79,8 +80,19 @@ export async function teamKnowledgeAwareness(
 
 /** `owner/repo` of a GitHub remote URL (https, ssh, scp-like), or null. */
 export function githubSlugFrom(originUrl: string): string | null {
-  const match = /github\.com[/:]([^/\s]+)\/([^/\s]+?)(?:\.git)?\/?$/i.exec(originUrl.trim());
-  return match ? `${match[1]}/${match[2]}` : null;
+  const remote = originUrl.trim();
+  const scp = /^(?:[^@/:\s]+@)?([A-Za-z0-9.-]+):([A-Za-z0-9._-]+\/[A-Za-z0-9._-]+)\/?$/.exec(
+    remote,
+  );
+  try {
+    if (!scp && !/^(?:https|ssh|git):\/\//i.test(remote)) return null;
+    const url = new URL(scp ? `ssh://${scp[1]}/${scp[2]}` : remote);
+    if (url.hostname.toLowerCase() !== KNOWLEDGE_HOST.toLowerCase()) return null;
+    const path = /^\/([A-Za-z0-9._-]+\/[A-Za-z0-9._-]+?)\/?$/.exec(url.pathname);
+    return path?.[1]?.replace(/\.git$/i, "") ?? null;
+  } catch {
+    return null;
+  }
 }
 
 /** The session line for a repo and a Linear map. A mapped repo gets its team
