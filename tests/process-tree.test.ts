@@ -67,6 +67,30 @@ test("ignores malformed snapshot lines", () => {
   expect(descendantPids(100, snapshot)).toEqual([{ pid: 105 }]);
 });
 
+test.each([0, 1])(
+  "live Windows tree uses bounded taskkill before snapshot fallback (exit %d)",
+  (exit) => {
+    const platform = process.platform;
+    const result = Bun.spawnSync([process.execPath, "-e", `process.exit(${exit})`]);
+    const spawn = spyOn(Bun, "spawnSync").mockReturnValue(result);
+    const kill = mock<(signal: NodeJS.Signals) => void>();
+    try {
+      Object.defineProperty(process, "platform", { value: "win32" });
+      killProcessTree({ pid: 100, exitCode: null, signalCode: null, kill });
+      expect(spawn).toHaveBeenCalledTimes(exit === 0 ? 1 : 2);
+      const [command, options] = spawn.mock.calls[0] ?? [];
+      expect(command?.[0]).toEndWith("\\System32\\taskkill.exe");
+      expect(command?.slice(1)).toEqual(["/T", "/F", "/PID", "100"]);
+      expect(options).toMatchObject({ timeout: 1500 });
+      if (exit) expect(spawn.mock.calls[1]?.[0]?.[0]).toBe("powershell");
+      expect(kill.mock.calls).toEqual([["SIGKILL"]]);
+    } finally {
+      Object.defineProperty(process, "platform", { value: platform });
+      spawn.mockRestore();
+    }
+  },
+);
+
 test("runs Windows tree cleanup in one PowerShell launch before killing the root", () => {
   const platform = process.platform;
   const snapshot = Bun.spawnSync([
