@@ -149,6 +149,27 @@ export async function buildAntigravityPackage(
   ];
   await Promise.all(artifacts.map((path) => assertRuntimeSourceFile(sourceDir, path)));
   await copyRuntimeManifest(sourceDir, destination, artifacts);
+  // Antigravity packages have no dependency tree. Resolve Zod from the installer
+  // so a cold preview never needs Bun's package auto-install or a registry.
+  const audit = join(destination, "src/scripts/audit-route.ts");
+  const bundle = await Bun.build({
+    entrypoints: [audit],
+    target: "bun",
+    minify: { whitespace: true },
+    plugins: [
+      {
+        name: "installer-dependencies",
+        setup(build) {
+          build.onResolve({ filter: /^zod$/ }, () => ({
+            path: Bun.resolveSync("zod", import.meta.dir),
+          }));
+        },
+      },
+    ],
+  });
+  const [output] = bundle.outputs;
+  if (!output || bundle.outputs.length !== 1) throw new Error("Expected one audit bundle");
+  await writeFile(audit, await output.text());
   const files = {
     "plugin.json": json({
       $schema: "https://antigravity.google/schemas/v1/plugin.json",
