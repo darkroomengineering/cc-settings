@@ -372,7 +372,7 @@ export async function createHistoricalSourceFixture(home: string): Promise<{
 
 export async function runRemoteBootstrap(
   home: string,
-  origin = "https://github.com/darkroomengineering/cc-settings.git",
+  origin = "https://github.com/darkroomengineering/engine.git",
   history: "official" | "ahead" | "diverged" = "official",
 ): Promise<InstallResult> {
   const bin = join(home, "bootstrap-bin");

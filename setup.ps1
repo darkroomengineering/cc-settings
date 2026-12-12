@@ -5,9 +5,9 @@
 #   3. exec `bun "$Repo\src\setup.ts" --source="$Repo" @Args`.
 #
 # Remote one-liner (default auto target):
-#   powershell -ExecutionPolicy Bypass -c "irm https://raw.githubusercontent.com/darkroomengineering/cc-settings/main/setup.ps1 | iex"
+#   powershell -ExecutionPolicy Bypass -c "irm https://raw.githubusercontent.com/darkroomengineering/engine/main/setup.ps1 | iex"
 # Remote with flags (script-block invocation populates $Args):
-#   powershell -ExecutionPolicy Bypass -c "& ([scriptblock]::Create((irm https://raw.githubusercontent.com/darkroomengineering/cc-settings/main/setup.ps1))) --light"
+#   powershell -ExecutionPolicy Bypass -c "& ([scriptblock]::Create((irm https://raw.githubusercontent.com/darkroomengineering/engine/main/setup.ps1))) --light"
 #
 # Flags (forwarded to src\setup.ts):
 #   --target=TARGET   auto, claude, codex, antigravity, both, claude-antigravity, or all (default: auto)
@@ -26,7 +26,7 @@
 
 $ErrorActionPreference = "Stop"
 
-$RepoUrl = "https://github.com/darkroomengineering/cc-settings.git"
+$RepoUrl = "https://github.com/darkroomengineering/engine.git"
 
 # --- Resolve repo dir --------------------------------------------------------
 
@@ -40,14 +40,26 @@ $ScriptDir = if ($ScriptPath) { Split-Path -Parent $ScriptPath } else { $null }
 if (-not $ScriptDir -or -not (Test-Path $ScriptDir) -or -not (Test-Path (Join-Path $ScriptDir "src\setup.ts"))) {
     # No checkout next to the script - clone into a temp dir.
     $Clone = Join-Path ([System.IO.Path]::GetTempPath()) ("cc-settings-" + [System.Guid]::NewGuid().ToString("N"))
-    Write-Host "Fetching cc-settings..."
+    Write-Host "Fetching Engine..."
     if (-not (Get-Command git -ErrorAction SilentlyContinue)) {
         Write-Error "git is required for remote install. Install git or clone manually: git clone $RepoUrl"
         exit 1
     }
     # --quiet keeps git off stderr: under Windows PowerShell 5.1 with
     # ErrorActionPreference=Stop, redirected stderr becomes terminating errors.
-    git clone --quiet --depth 1 $RepoUrl $Clone
+    # Ignore Git URL rewrites, hooks and redirects when fetching executable code.
+    $SavedGitEnv = @(Get-ChildItem Env:GIT_*)
+    try {
+        Remove-Item Env:GIT_*
+        $env:GIT_CONFIG_NOSYSTEM = "1"
+        $env:GIT_CONFIG_GLOBAL = "/dev/null"
+        $env:GIT_TERMINAL_PROMPT = "0"
+        git -c core.hooksPath=/dev/null -c http.followRedirects=false clone --quiet --branch main --depth 1 $RepoUrl $Clone
+    }
+    finally {
+        Remove-Item Env:GIT_*
+        foreach ($Entry in $SavedGitEnv) { Set-Item "Env:$($Entry.Name)" $Entry.Value }
+    }
     if ($LASTEXITCODE -ne 0) {
         Write-Error "git clone failed. Clone manually: git clone $RepoUrl"
         exit 1

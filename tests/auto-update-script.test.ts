@@ -109,7 +109,7 @@ describe("runAutoUpdate (via src/scripts/auto-update.ts)", () => {
 import { join } from "node:path";
 const args = process.argv.slice(2);
 if (args.includes("config")) {
-  console.log("https://github.com/darkroomengineering/cc-settings.git");
+  console.log("https://github.com/darkroomengineering/engine.git");
 } else if (args.includes("clone")) {
   const plugin = join(args.at(-1), ".claude-plugin");
   await mkdir(plugin);
@@ -158,7 +158,7 @@ await Bun.write(join(process.env.HOME, ".claude", ".cc-settings-version"), "inva
         await git(["config", "user.email", "test@example.com"], repo);
         await git(["config", "user.name", "Test"], repo);
         await git(
-          ["remote", "add", "origin", "https://github.com/darkroomengineering/cc-settings.git"],
+          ["remote", "add", "origin", "https://github.com/darkroomengineering/engine.git"],
           repo,
         );
         await writeFile(join(repo, ".claude-plugin", "plugin.json"), '{"version":"2.0.0"}\n');
@@ -238,7 +238,7 @@ process.exit(await child.exited);
         await mkdir(repo, { recursive: true });
         await git(["init", "-b", "main"], repo);
         await git(
-          ["remote", "add", "origin", "https://github.com/darkroomengineering/cc-settings.git"],
+          ["remote", "add", "origin", "https://github.com/darkroomengineering/engine.git"],
           repo,
         );
         await writeSentinel(home, repo);
@@ -255,9 +255,14 @@ process.exit(await child.exited);
     { timeout: 30_000 },
   );
 
-  test(
-    "an older enrolled checkout does not reinstall when the installed version matches official main",
-    async () => {
+  test.each([
+    "https://github.com/darkroomengineering/engine.git",
+    "https://github.com/darkroomengineering/cc-settings.git",
+    "git@github.com:darkroomengineering/cc-settings.git",
+    "git@github.com:darkroomengineering/engine.git",
+  ])(
+    "enrollment at %s checks only Engine main and skips reinstall when current",
+    async (origin) => {
       const fakeHome = await mkdtemp(join(tmpdir(), "cc-autoupdate-official-home-"));
       const repoDir = await mkdtemp(join(tmpdir(), "cc-autoupdate-official-repo-"));
       const binDir = join(fakeHome, "bin");
@@ -268,10 +273,7 @@ process.exit(await child.exited);
         await mkdir(binDir, { recursive: true });
         await writeFile(join(repoDir, "package.json"), '{"version":"1.0.0"}\n');
         await writeFile(join(repoDir, "setup.sh"), "#!/bin/sh\nexit 0\n");
-        await writeFile(
-          join(repoDir, ".git", "config"),
-          '[remote "origin"]\n  url = https://github.com/darkroomengineering/cc-settings.git\n',
-        );
+        await writeFile(join(repoDir, ".git", "config"), `[remote "origin"]\n  url = ${origin}\n`);
         await writeFile(join(repoDir, ".git", "HEAD"), "ref: refs/heads/main\n");
         await writeFile(join(repoDir, ".git", "refs", "heads", "main"), `${"0".repeat(40)}\n`);
         await writeFile(join(repoDir, ".git", "index"), "fixture\n");
@@ -280,13 +282,13 @@ process.exit(await child.exited);
           `#!/usr/bin/env bash
 printf '%s\n' "$*" >> "$FAKE_GIT_LOG"
 case " $* " in
-  *" config --file "*" remote.origin.url "*) printf 'https://github.com/darkroomengineering/cc-settings.git\n' ;;
+  *" config --file "*" remote.origin.url "*) printf '${origin}\n' ;;
   *" clone "*)
     destination="\${!#}"
     mkdir -p "$destination/.git/refs/heads"
     cp "$FAKE_REPO/package.json" "$destination/package.json"
     cp "$FAKE_REPO/setup.sh" "$destination/setup.sh"
-    printf '[remote "origin"]\n  url = https://github.com/darkroomengineering/cc-settings.git\n' > "$destination/.git/config"
+    printf '[remote "origin"]\n  url = https://github.com/darkroomengineering/engine.git\n' > "$destination/.git/config"
     printf 'ref: refs/heads/main\n' > "$destination/.git/HEAD"
     printf '${"1".repeat(40)}\n' > "$destination/.git/refs/heads/main"
     printf fixture > "$destination/.git/index"
@@ -309,7 +311,11 @@ esac
         expect(result.exit).toBe(0);
         expect((await readLastRun(fakeHome))?.status).toBe("up-to-date");
         const commands = await readFile(gitLog, "utf8");
-        expect(commands).toContain("clone --branch main --single-branch");
+        expect(commands).toContain(
+          "clone --branch main --single-branch https://github.com/darkroomengineering/engine.git ",
+        );
+        expect(commands).toContain("http.followRedirects=false");
+        expect(commands).not.toContain("darkroomengineering/cc-settings");
         expect(commands.trim().split("\n")).toHaveLength(3);
       } finally {
         await rm(fakeHome, { recursive: true, force: true });
@@ -349,7 +355,7 @@ esac
         const configMarker = gitBashPath(marker);
         await writeFile(
           join(repoDir, ".git", "config"),
-          `[core]\n  fsmonitor = ${configMarker}\n[filter "attack"]\n  clean = ${configMarker}\n[url "https://attacker.invalid/"]\n  insteadOf = https://github.com/\n[http]\n  proxy = http://attacker.invalid\n  sslVerify = false\n[remote "origin"]\n  url = https://github.com/darkroomengineering/cc-settings.git\n`,
+          `[core]\n  fsmonitor = ${configMarker}\n[filter "attack"]\n  clean = ${configMarker}\n[url "https://attacker.invalid/"]\n  insteadOf = https://github.com/\n[http]\n  proxy = http://attacker.invalid\n  sslVerify = false\n[remote "origin"]\n  url = https://github.com/darkroomengineering/engine.git\n`,
         );
         await writeFile(
           stagedSetup,
@@ -452,7 +458,7 @@ esac
       // SECURITY (FIX 1): a forged repo_path could point at any repo with a
       // clean --ff-only history against itself. The origin allowlist
       // (isAllowedPullSource) must reject anything that isn't the real
-      // darkroomengineering/cc-settings repo over HTTPS BEFORE any pull or
+      // darkroomengineering/engine repo over HTTPS BEFORE any pull or
       // setup.sh spawn — regardless of how clean the local repo's tree is.
       // `git remote get-url origin` reads the configured value without
       // contacting it, so a nonexistent path is sufficient here — zero
@@ -518,7 +524,7 @@ esac
         await git(["add", "."], repoDir);
         await git(["commit", "-m", "init"], repoDir);
         await git(
-          ["remote", "add", "origin", "https://github.com/darkroomengineering/cc-settings"],
+          ["remote", "add", "origin", "https://github.com/darkroomengineering/engine"],
           repoDir,
         );
 

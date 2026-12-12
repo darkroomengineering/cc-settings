@@ -147,7 +147,7 @@ import type { PersonalOverrides } from "./schemas/personal-overrides.ts";
 
 export type { InstallTarget } from "./lib/install-types.ts";
 
-const VERSION = "16.11.0";
+const VERSION = "17.0.0";
 const STRICT_VERSION = /^\d+\.\d+\.\d+$/;
 
 export function parseArgs(argv: string[]): InstallArgs {
@@ -235,13 +235,13 @@ async function resolveInstallTarget(target: InstallTarget): Promise<ResolvedInst
   const codexLooksInstalled = codexCliAvailable();
   const wantsCodex = await promptYn(
     codexLooksInstalled
-      ? "Codex detected. Install cc-settings for Codex too?"
-      : "Also install cc-settings for the Codex CLI? (only if you use Codex)",
+      ? "Codex detected. Install Engine for Codex too?"
+      : "Also install Engine for the Codex CLI? (only if you use Codex)",
     codexLooksInstalled,
   );
   if (
     antigravityCliAvailable() &&
-    (await promptYn("Antigravity detected. Install cc-settings for Antigravity too?", true))
+    (await promptYn("Antigravity detected. Install Engine for Antigravity too?", true))
   ) {
     return wantsCodex ? "all" : "claude-antigravity";
   }
@@ -283,7 +283,7 @@ async function readClaudeInstalledVersionForGuard(): Promise<ClaudeInstalledVers
 
 async function normalInstallVersionGuard(target: ResolvedInstallTarget): Promise<boolean> {
   if (!STRICT_VERSION.test(VERSION)) {
-    error(`Packaged cc-settings version is invalid: ${VERSION}. Update or replace this checkout.`);
+    error(`Packaged Engine version is invalid: ${VERSION}. Update or replace this checkout.`);
     return false;
   }
 
@@ -320,13 +320,13 @@ async function normalInstallVersionGuard(target: ResolvedInstallTarget): Promise
     if (!STRICT_VERSION.test(installed.version)) {
       if (installed.usesHistoricalOwnership) continue;
       error(
-        `${installed.product} has invalid installed version metadata (${installed.version}). Repair or remove its cc-settings sentinel before reinstalling.`,
+        `${installed.product} has invalid installed version metadata (${installed.version}). Repair or remove its Engine sentinel before reinstalling.`,
       );
       return false;
     }
     if (compareVersion(installed.version, VERSION) > 0) {
       error(
-        `${installed.product} has cc-settings v${installed.version}, which is newer than this source checkout (v${VERSION}). Update or replace the checkout before reinstalling, or use explicit --rollback for an intentional downgrade.`,
+        `${installed.product} has Engine v${installed.version}, which is newer than this source checkout (v${VERSION}). Update or replace the checkout before reinstalling, or use explicit --rollback for an intentional downgrade.`,
       );
       return false;
     }
@@ -637,7 +637,7 @@ async function main(): Promise<number> {
     retiredAtStart.length > 0 &&
     isInteractive() &&
     (await promptYn(
-      `cc-settings no longer ships these skills: ${retiredAtStart.join(", ")}. Remove them?`,
+      `Engine no longer ships these skills: ${retiredAtStart.join(", ")}. Remove them?`,
       false,
     ));
 
@@ -937,7 +937,7 @@ async function main(): Promise<number> {
       const list = retired.join(", ");
       if (!isInteractive()) {
         warn(
-          `Retired cc-settings skills still installed: ${list}. Re-run setup in a terminal to remove them.`,
+          `Retired Engine skills still installed: ${list}. Re-run setup in a terminal to remove them.`,
         );
       } else if (removeRetired) {
         const moved = await retireSkills(

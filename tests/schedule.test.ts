@@ -215,24 +215,26 @@ describe("decideAutoUpdate — every flag × sentinel × TTY × jobPresent combi
 });
 
 describe("isAllowedPullSource", () => {
+  test("never allows the legacy checkout name as a network source", () => {
+    expect(isAllowedPullSource("https://github.com/darkroomengineering/cc-settings.git")).toBe(
+      false,
+    );
+  });
+
   test("the real github url — bare — is allowed", () => {
-    expect(isAllowedPullSource("https://github.com/darkroomengineering/cc-settings")).toBe(true);
+    expect(isAllowedPullSource("https://github.com/darkroomengineering/engine")).toBe(true);
   });
 
   test("the real github url with .git suffix is allowed", () => {
-    expect(isAllowedPullSource("https://github.com/darkroomengineering/cc-settings.git")).toBe(
-      true,
-    );
+    expect(isAllowedPullSource("https://github.com/darkroomengineering/engine.git")).toBe(true);
   });
 
   test("the real github url with a trailing slash is allowed", () => {
-    expect(isAllowedPullSource("https://github.com/darkroomengineering/cc-settings/")).toBe(true);
+    expect(isAllowedPullSource("https://github.com/darkroomengineering/engine/")).toBe(true);
   });
 
   test("the real github url with .git and a trailing slash is allowed", () => {
-    expect(isAllowedPullSource("https://github.com/darkroomengineering/cc-settings.git/")).toBe(
-      true,
-    );
+    expect(isAllowedPullSource("https://github.com/darkroomengineering/engine.git/")).toBe(true);
   });
 
   test("a local filesystem path is rejected", () => {
@@ -240,7 +242,7 @@ describe("isAllowedPullSource", () => {
   });
 
   test("an http (non-https) url is rejected", () => {
-    expect(isAllowedPullSource("http://github.com/darkroomengineering/cc-settings")).toBe(false);
+    expect(isAllowedPullSource("http://github.com/darkroomengineering/engine")).toBe(false);
   });
 
   test("a different owner/repo is rejected", () => {
@@ -249,7 +251,7 @@ describe("isAllowedPullSource", () => {
   });
 
   test("a different host is rejected", () => {
-    expect(isAllowedPullSource("https://gitlab.com/darkroomengineering/cc-settings")).toBe(false);
+    expect(isAllowedPullSource("https://gitlab.com/darkroomengineering/engine")).toBe(false);
   });
 
   test("the bare remote name 'origin' is rejected", () => {

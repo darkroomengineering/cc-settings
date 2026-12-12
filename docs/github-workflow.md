@@ -129,7 +129,7 @@ Use Projects for the big picture. Use Issues for the actual plan. Don't conflate
 
 ---
 
-## Integration with cc-settings
+## Integration with Engine
 
 | Skill | GitHub Integration |
 |-------|-------------------|

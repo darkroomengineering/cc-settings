@@ -92,7 +92,7 @@ describe("Published JSON Schemas vs zod sources", () => {
   // stay in sync with the zod sources — `bun run schemas:emit` regenerates
   // them; CI fails if a commit changes a zod source without re-emitting.
   const schemas = [
-    { file: "settings.schema.json", expectedTitle: "Claude Code settings.json (cc-settings)" },
+    { file: "settings.schema.json", expectedTitle: "Claude Code settings.json (Engine)" },
     { file: "skill.schema.json", expectedTitle: "Darkroom skill frontmatter" },
     { file: "claude-json.schema.json", expectedTitle: "~/.claude.json (passthrough)" },
   ] as const;
@@ -102,7 +102,7 @@ describe("Published JSON Schemas vs zod sources", () => {
       const raw = await readFile(resolve(ROOT, "schemas", file), "utf8");
       const schema = JSON.parse(raw) as { $id?: string; title?: string };
       expect(schema.$id).toBe(
-        `https://raw.githubusercontent.com/darkroomengineering/cc-settings/main/schemas/${file}`,
+        `https://raw.githubusercontent.com/darkroomengineering/engine/main/schemas/${file}`,
       );
       expect(schema.title).toBe(expectedTitle);
     });

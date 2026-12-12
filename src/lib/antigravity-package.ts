@@ -153,11 +153,11 @@ export async function buildAntigravityPackage(
     "plugin.json": json({
       $schema: "https://antigravity.google/schemas/v1/plugin.json",
       name: ANTIGRAVITY_PLUGIN,
-      displayName: "Darkroom Engineering",
+      displayName: "Engine",
       version,
       description: "Darkroom Engineering coding standards and reusable engineering workflows.",
       author: "Darkroom Engineering",
-      repository: "https://github.com/darkroomengineering/cc-settings",
+      repository: "https://github.com/darkroomengineering/engine",
     }),
     "rules/AGENTS.md": rules,
     "rules/darkroom-antigravity.md": HOST_RULES,

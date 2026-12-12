@@ -1,6 +1,6 @@
-# Your first cc-settings session
+# Your first Engine session
 
-> **Audience:** people who have just installed cc-settings
+> **Audience:** people who have just installed Engine
 > **Purpose:** prove the setup with one harmless task and explain what happens next
 > **Status:** canonical first-use guide
 
@@ -21,7 +21,7 @@ The report describes installed instructions, output style, model settings, hooks
 MCP servers, and permissions. It does not show invocation history and it does not fully resolve
 project or managed-policy overrides.
 
-For Codex, run `/status` for native session state. If the full cc-settings plugin was installed,
+For Codex, run `/status` for native session state. If the full Engine plugin was installed,
 open `/hooks` and review its hooks once. Codex has no exact equivalent of Claude's `whats-on`
 report.
 
@@ -74,7 +74,7 @@ You normally describe the outcome. Explicit names are useful when two workflows 
 | Pin a shared skill | `/skill-name` | `$skill-name` |
 | Inspect the current session | Native statusline and `/status` where available | `/status` |
 | Review installed hooks | Claude settings and hook docs | `/hooks` |
-| Inspect installed cc-settings user scope | `bun ~/.claude/src/scripts/whats-on.ts` | No exact equivalent |
+| Inspect installed Engine user scope | `bun ~/.claude/src/scripts/whats-on.ts` | No exact equivalent |
 
 Claude's native `/code-review` reviews a diff without the Darkroom checklist. Use `/dr-review`
 (`$dr-review` in standalone Codex) when you need that exact workflow.

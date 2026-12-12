@@ -8,6 +8,7 @@ import { Settings } from "../schemas/settings.ts";
 import { type EngineDescriptor, ensureEngineInstalled } from "./code-intel-engine.ts";
 import { debug, info, progressArrow, progressOk, warn, withProgress } from "./colors.ts";
 import { composeSettings } from "./compose-settings.ts";
+import { runGit } from "./git.ts";
 import { writeFingerprint as writeHooksFingerprint } from "./hooks-fingerprint.ts";
 import { atomicWriteJson, readJsonOrNull } from "./json-io.ts";
 import { applyLightProfile, type Profile, stripManagedSettings } from "./light-profile.ts";
@@ -341,7 +342,7 @@ export const UPSTREAM_PINNED_SHA = "e3f262a7f4d42bd8dd32ced30d26176f7cb545b0";
 // Exported so the --dry-run reporter (install-display.ts) prints exactly what
 // installPlugins would run, instead of a second hand-maintained copy.
 export const PLUGIN_INSTALL_COMMANDS: readonly (readonly string[])[] = [
-  ["plugin", "marketplace", "add", "darkroomengineering/cc-settings"],
+  ["plugin", "marketplace", "add", "darkroomengineering/engine"],
   ["plugin", "marketplace", "add", "tamaratran/fast-jev-compaction"],
   // `add` is a no-op for a marketplace already registered; `update` refreshes
   // the clone so a plugin added in this release is visible to `install`.
@@ -571,6 +572,35 @@ export interface ParsedMarketplaceEntry {
   name: string;
   repo?: string;
   installLocation?: string;
+}
+
+export async function engineMarketplaceVerified(entries: ParsedMarketplaceEntry[] | null) {
+  const matches = entries?.filter((entry) => entry.name === "cc-settings");
+  const entry = matches?.[0];
+  if (
+    matches?.length !== 1 ||
+    !entry?.installLocation ||
+    entry.repo !== "darkroomengineering/engine"
+  )
+    return false;
+  const cwd = entry.installLocation;
+  try {
+    // Git for Windows can spell a worktree differently from the native filesystem.
+    const location = await runGit(["rev-parse", "--is-inside-work-tree", "--show-prefix"], {
+      cwd,
+      throwOnFailure: true,
+    });
+    if (location !== "true") return false;
+    const origin = await runGit(["remote", "get-url", "--all", "origin"], {
+      cwd,
+      throwOnFailure: true,
+    });
+    return /^(?:https:\/\/github\.com\/|git@github\.com:|ssh:\/\/git@github\.com\/)darkroomengineering\/engine(?:\.git)?\/?$/.test(
+      origin,
+    );
+  } catch {
+    return false;
+  }
 }
 
 export interface PluginCommandDecision {
@@ -1021,7 +1051,28 @@ export async function installPlugins(
     false,
     !!storeKey,
   );
-  for (const args of marketplaceDecision.toRun) await execute(args);
+  for (const args of marketplaceDecision.toRun) {
+    if (args[2] === "add") await execute(args);
+  }
+  // Adding a marketplace by URL can leave a pre-existing clone under the same name.
+  const verified = await engineMarketplaceVerified(
+    parseMarketplaceListJson(
+      await runClaudeCommand(
+        ["plugin", "marketplace", "list", "--json"],
+        undefined,
+        OFFLINE_PROBE_ENV,
+      ),
+    ),
+  );
+  if (verified) {
+    for (const args of marketplaceDecision.toRun) {
+      if (args[2] === "update") await execute(args);
+    }
+  } else {
+    warn(
+      "Skipped Engine plugins. Verify the cc-settings marketplace points to darkroomengineering/engine and rerun setup.",
+    );
+  }
 
   // Offered versions/pinned SHA can only be read now that "marketplace
   // update cc-settings" (just run above, unconditionally) has refreshed the
@@ -1043,7 +1094,7 @@ export async function installPlugins(
   }
 
   const installDecision = decidePluginCommands(
-    installCommands,
+    installCommands.filter((args) => verified || !args[2]?.endsWith("@cc-settings")),
     installedPlugins,
     registeredMarketplaces,
     offeredVersions,

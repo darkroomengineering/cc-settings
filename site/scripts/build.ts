@@ -24,4 +24,4 @@ const routes = [
   { src: "^/.*$", dest: "/404.html", status: 404 },
 ];
 await Bun.write(join(output, "config.json"), JSON.stringify({ version: 3, routes }, null, 2) + "\n");
-console.log("Built static cc-settings site in .vercel/output");
+console.log("Built static Engine site in .vercel/output");

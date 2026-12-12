@@ -1,6 +1,6 @@
 # Skill guide
 
-> **Audience:** anyone using cc-settings in Claude Code, standalone Codex, or Antigravity
+> **Audience:** anyone using Engine in Claude Code, standalone Codex, or Antigravity
 > **Purpose:** explain the value, effects, approvals, output, run style, prerequisites, and host behavior of every active skill
 > **Status:** canonical human skill inventory
 
@@ -111,11 +111,11 @@ the installed guide for authorized preview access.
 | [`harvest`](../skills/harvest/SKILL.md): "turn this successful workflow into a durable skill" or "harvest this recorded walkthrough" | Measures whether behavior from the session or a transcript (file, NoteTaker, Granola) repeats, validates a contract, and promotes only supported evidence. | Repository or team-knowledge write after a PASS verdict and review. | Background. Both hosts; autoresearch follow-up is Claude-only. |
 | [`retro`](../skills/retro/SKILL.md): "how was my engineering week?", "PR retro, where did our fixes go?" | Summarizes measured commit and session patterns without inventing savings or velocity. `/retro prs` classifies a repo's merged corrective work by stack bucket and weights it by changed lines. | Reads Git and local metrics, then writes `<repo>/.context/retros/YYYY-MM-DD.json`. `prs` is read-only on the target and writes to `~/.claude/tmp/pr-retro/` and `~/.claude/retros/`. | Background. Both hosts use the installed stats runner; `prs` fans classification out to Sonnet subagents in Claude Code. |
 
-## Maintain cc-settings and team knowledge
+## Maintain Engine and team knowledge
 
 | Skill and what to say | Value and output | Effects and approval | Run style and host notes |
 |---|---|---|---|
-| [`cc`](../skills/cc/SKILL.md): "update cc-settings" or "sync with claude code" | Refreshes an installed product, or helps maintainers reconcile Claude Code, Codex, and Antigravity upstreams. | Local install or repository write. Update provenance is validated; maintainer sync stops before product decisions. | Inline. Update refreshes Claude Code or Codex; upstream sync covers Claude Code, Codex, and Antigravity. |
+| [`cc`](../skills/cc/SKILL.md): "update Engine", "update cc-settings", or "sync with claude code" | Refreshes an installed product, or helps maintainers reconcile Claude Code, Codex, and Antigravity upstreams. | Local install or repository write. Update provenance is validated; maintainer sync stops before product decisions. | Inline. Update refreshes Claude Code or Codex; upstream sync covers Claude Code, Codex, and Antigravity. |
 | [`autoresearch`](../skills/autoresearch/SKILL.md): "optimize this skill prompt" | Repeats measured prompt mutations and keeps only improvements. | Repeated repository writes to one skill with automatic reverts on worse scores. | Background. Claude-only until Codex has an equivalent controlled evaluation loop. |
 | [`share-learning`](../skills/share-learning/SKILL.md): "share this gotcha with the team" | Deduplicates and posts one durable team note with a link. | External write to the team-knowledge repository. Shows the proposed note and confirms before posting. | Inline. Requires `gh`, authentication, and repository access. |
 | [`codex`](../skills/codex/SKILL.md): "have Codex review this diff" | Gives a Claude session a second model family for bulk work or independent review. | Read-only for review/ask; repository write for explicitly delegated execution. | Inline. Claude bridge only. Standalone Codex uses native work or a fresh reviewer and never invokes itself recursively. |

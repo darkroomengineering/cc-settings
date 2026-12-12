@@ -17,7 +17,7 @@
 // with an attacker origin, and turn this nightly job into arbitrary code
 // execution. Two independent gates below defend against that: an origin
 // allowlist (isAllowedPullSource — the pull source must resolve to the real
-// darkroomengineering/cc-settings repo over HTTPS) and, when the enrolling
+// darkroomengineering/engine repo over HTTPS) and, when the enrolling
 // plist embedded it, a CC_EXPECTED_REPO path pin that the sentinel's
 // repo_path must match. Both must pass before any pull or setup.sh spawn.
 
@@ -27,7 +27,7 @@ import { homedir } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
 import { writeState } from "../lib/hook-runtime.ts";
 import { CLAUDE_DIR, isoNow } from "../lib/platform.ts";
-import { autoUpdateLogPath, isAllowedPullSource } from "../lib/schedule.ts";
+import { autoUpdateLogPath, EXPECTED_ORIGIN, isAllowedPullSource } from "../lib/schedule.ts";
 import {
   computeDrift,
   readInstalledVersion,
@@ -112,20 +112,15 @@ async function log(msg: string): Promise<void> {
 }
 
 /**
- * Rewrite a generic SSH GitHub-style origin (`git@host:owner/repo.git`) to
- * HTTPS — launchd runs with no ssh-agent, so an SSH origin would hang/fail
- * the pull. Leaves an already-HTTPS origin as-is. Returns null (not a bare
- * remote name) when the input can't be resolved to a concrete HTTPS URL —
- * a bare remote name like "origin" can't be verified against the origin
- * allowlist, so treating it as a fallback would defeat that gate.
+ * An enrolled origin identifies a checkout only. A legacy name could be
+ * re-registered, so the network destination is always pinned.
  */
 export function resolvePullSource(originUrl: string): string | null {
-  const trimmed = originUrl.trim();
-  if (!trimmed) return null;
-  if (/^https:\/\//.test(trimmed)) return trimmed;
-  const m = /^git@([^:]+):(.+?)(?:\.git)?$/.exec(trimmed);
-  if (m) return `https://${m[1]}/${m[2]}.git`;
-  return null;
+  const source = originUrl.trim().replace(/^git@github\.com:/, "https://github.com/");
+  const legacy = /^https:\/\/github\.com\/darkroomengineering\/cc-settings(?:\.git)?\/*$/;
+  return isAllowedPullSource(source) || legacy.test(source)
+    ? `https://${EXPECTED_ORIGIN}.git`
+    : null;
 }
 
 interface GitResult {
@@ -147,6 +142,8 @@ const SAFE_GIT_CONFIG = [
   "http.proxy=",
   "-c",
   "http.sslVerify=true",
+  "-c",
+  "http.followRedirects=false",
 ] as const;
 
 function isAutoUpdateTest(): boolean {
@@ -290,8 +287,8 @@ export async function runAutoUpdate(claudeDir: string = CLAUDE_DIR): Promise<voi
 
     // Gate (a): the origin allowlist. A forged repo_path pointing at an
     // attacker-controlled clone is rejected here — only the real
-    // darkroomengineering/cc-settings repo over HTTPS is ever pulled from.
-    if (pullSource === null || !isAllowedPullSource(pullSource)) {
+    // darkroomengineering/engine repo over HTTPS is ever pulled from.
+    if (pullSource === null) {
       run = transitionUpdate(run, { kind: "finish", status: "blocked-origin" });
       await log(`blocked — origin '${originUrl}' is not the expected cc-settings repo`);
       await sendNotification(

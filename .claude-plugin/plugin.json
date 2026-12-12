@@ -1,13 +1,13 @@
 {
   "name": "darkroom",
-  "displayName": "Darkroom Engineering",
+  "displayName": "Engine",
   "description": "Darkroom Engineering AI coding standards. Layered config with portable AGENTS.md, progressive complexity, and two-tier knowledge system.",
-  "version": "16.11.0",
+  "version": "17.0.0",
   "author": {
     "name": "Darkroom Engineering",
     "url": "https://darkroom.engineering"
   },
-  "repository": "https://github.com/darkroomengineering/cc-settings",
+  "repository": "https://github.com/darkroomengineering/engine",
   "homepage": "https://darkroom.engineering",
   "license": "MIT",
   "keywords": [

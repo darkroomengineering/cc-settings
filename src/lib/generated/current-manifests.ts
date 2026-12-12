@@ -229,6 +229,11 @@ export const CLAUDE_MANIFEST_RECORDS: readonly ClaudeManifestRecord[] = [
     full: { added: ["src/lib/audit-routing.ts", "src/scripts/audit-route.ts"], removed: [] },
     light: { added: ["src/lib/audit-routing.ts", "src/scripts/audit-route.ts"], removed: [] },
   },
+  {
+    version: 77,
+    full: { added: ["docs/engine-routing.md"], removed: [] },
+    light: { added: [], removed: [] },
+  },
 ];
 
 export const CODEX_RUNTIME_MANIFEST_RECORDS: readonly RuntimeManifestRecord[] = [

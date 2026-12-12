@@ -1,4 +1,4 @@
-# cc-settings manual
+# Engine manual
 
 > **Audience:** people doing daily work with Darkroom's Claude Code, Codex, or Antigravity setup
 > **Purpose:** choose the right workflow from the outcome you want
@@ -15,14 +15,14 @@ when you need an exact workflow.
 - [Understand, plan, and decide](#understand-plan-and-decide)
 - [Review, proof, and diagnosis](#review-proof-and-diagnosis)
 - [Coordinate and preserve work](#coordinate-and-preserve-work)
-- [Maintain cc-settings and team knowledge](#maintain-cc-settings-and-team-knowledge)
+- [Maintain Engine and team knowledge](#maintain-engine-and-team-knowledge)
 - [Automatic guardrails](#automatic-guardrails)
 - [Inspect and troubleshoot](#inspect-and-troubleshoot)
 - [Reference routes](#reference-routes)
 
 New users should follow [installation](./docs/install.md) and then
 [your first session](./docs/first-session.md). Maintainers should start from the
-[documentation index](./docs/README.md#maintain-cc-settings).
+[documentation index](./docs/README.md#maintain-engine).
 
 ## Start here
 
@@ -33,7 +33,7 @@ Open Claude Code, Codex, or Antigravity in a project and say the outcome:
 | "fix the login redirect" | The `fix` workflow finds the cause, reproduces it, lands a narrow fix, and verifies it. |
 | "add a dashboard with stats" | The `build` workflow checks feasibility, plans, implements, tests, and reviews. |
 | "where does auth happen?" | The `explore` agent maps the code read-only with file and line evidence. |
-| "review my changes" | The cc-settings `dr-review` workflow reads the current diff and returns findings. |
+| "review my changes" | The Engine `dr-review` workflow reads the current diff and returns findings. |
 | "is this review-ready?" | `proof-of-work` runs the real type, test, lint, and relevant visual gates. |
 | "poke holes in this" | `poke-holes` asks independent agents to find, disprove, and judge issues. |
 | "first pass on this client repo" | `triage` returns ranked findings and stays read-only on external repositories. |
@@ -120,7 +120,7 @@ ticket's closing comment, and `/dr-review` flags thin tickets.
 
 ### Review a diff
 
-Say "review my changes". The cc-settings `dr-review` skill returns only behavior or risk findings that
+Say "review my changes". The Engine `dr-review` skill returns only behavior or risk findings that
 matter under the Darkroom review rules. Formatting and naming taste are not findings.
 
 ### Prove the work is green
@@ -190,11 +190,11 @@ file ownership there is only a convention and the skill reports that limitation.
 `review-batch` gathers real diffs and re-entry cards so several completed tasks can be reviewed in
 one sitting without trusting prose-only summaries.
 
-## Maintain cc-settings and team knowledge
+## Maintain Engine and team knowledge
 
-### Update or synchronize cc-settings
+### Update or synchronize Engine
 
-Say "update cc-settings" for `cc` update mode. It validates the installed source, shows the change,
+Say "update Engine" or "update cc-settings" for `cc` update mode. It validates the installed source, shows the change,
 and refreshes the selected product. Maintainers can say "sync with Claude Code upstream" for the
 separate repository-maintenance mode.
 

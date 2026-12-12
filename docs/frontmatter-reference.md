@@ -26,13 +26,13 @@ Agent files define reusable personas that Claude Code can delegate work to via `
 | `maxTurns` | number | No | Maximum agentic turns before the subagent stops |
 | `disallowedTools` | list | No | Tools to deny (removed from inherited tool list) |
 | `background` | boolean | No | When `true`, always run this subagent as a background task |
-| `omitClaudeMd` | boolean | No | When `true`, the subagent runs without user, project, and local CLAUDE.md files; managed policy files still load (v2.1.271). No cc-settings agent sets it, because AGENTS.md standards reach subagents through the CLAUDE.md hierarchy |
+| `omitClaudeMd` | boolean | No | When `true`, the subagent runs without user, project, and local CLAUDE.md files; managed policy files still load (v2.1.271). No Engine agent sets it, because AGENTS.md standards reach subagents through the CLAUDE.md hierarchy |
 | `isolation` | string | No | `worktree` runs the agent in a temporary git worktree for isolated repo access; `remote` runs it in a remote/sandboxed environment |
 | `effort` | string | No | Effort level for this agent: `low`, `medium`, `high`, `xhigh`, `max`. Honored on Fable 5 and Opus 4.7/4.8 since v2.1.267; earlier versions ignored it on models with a pinned default effort. The Agent tool's `effort` parameter overrides it for a single spawn (v2.1.292) |
 | `permissionMode` | string | No | Permission mode for this agent's subagent session (used by `explore`, `reviewer`, `security-reviewer`) |
 | `initialPrompt` | string | No | Text prepended to the agent's first turn, before the delegated task (used by `explore`) |
-| `experimental.cacheTtl` | string | No | Per-agent prompt cache TTL, `5m` or `1h`, used when no `subagentPromptCacheTtl` setting is configured (v2.1.248). cc-settings sets `subagentPromptCacheTtl: "5m"` globally, so this only matters for an agent run under a config that drops that setting |
-| `autoCompactWindow` | — | No | Lets a subagent auto-compact earlier than the main conversation's window; also accepted in `--agents` definitions (v2.1.296). Since v2.1.312 it also lowers a window set by `CLAUDE_CODE_AUTO_COMPACT_WINDOW`; it never raises one. Upstream does not document the value format yet, so the install-time check accepts it without validating it. No cc-settings agent sets it |
+| `experimental.cacheTtl` | string | No | Per-agent prompt cache TTL, `5m` or `1h`, used when no `subagentPromptCacheTtl` setting is configured (v2.1.248). Engine sets `subagentPromptCacheTtl: "5m"` globally, so this only matters for an agent run under a config that drops that setting |
+| `autoCompactWindow` | — | No | Lets a subagent auto-compact earlier than the main conversation's window; also accepted in `--agents` definitions (v2.1.296). Since v2.1.312 it also lowers a window set by `CLAUDE_CODE_AUTO_COMPACT_WINDOW`; it never raises one. Upstream does not document the value format yet, so the install-time check accepts it without validating it. No Engine agent sets it |
 
 ### Auto-Invocation via `description`
 
@@ -80,7 +80,7 @@ color: purple
 ---
 ```
 
-### All Agents in cc-settings
+### All Agents in Engine
 
 | Agent | Model | Memory | Tools | Color |
 |-------|-------|--------|-------|-------|
@@ -211,7 +211,7 @@ automatically and are not activated through a settings key or `@profile-name` co
 Read the one that matches the project; an explicit `/orchestrate` in Claude or `$orchestrate` in Codex
 requests the broad coordinator.
 
-All frontmatter fields in profiles are **advisory** — validated at install time for well-formedness and readable as documented intent. They are not enforced at runtime: cc-settings does not switch the active model, gate skills, or restrict tools based on a profile.
+All frontmatter fields in profiles are **advisory** — validated at install time for well-formedness and readable as documented intent. They are not enforced at runtime: Engine does not switch the active model, gate skills, or restrict tools based on a profile.
 
 ### Fields
 

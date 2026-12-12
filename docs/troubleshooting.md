@@ -1,4 +1,4 @@
-# Troubleshooting cc-settings
+# Troubleshooting Engine
 
 > **Audience:** installed users and administrators
 > **Purpose:** diagnose setup, host, skill, prerequisite, hook-trust, and recovery problems
@@ -56,10 +56,10 @@ again: its `version` must be the release whose files are on disk (the commit the
    invocation log.
 
 Claude's native `/code-review` reviews a diff without the Darkroom checklist. Use `/dr-review` for
-the cc-settings review.
+the Engine review.
 
 If Codex warns that skill descriptions were shortened, run `bun run codex:skill-budget` from a
-cc-settings checkout. It shows how much of the budget (2% of the model context window, 10,000
+Engine checkout. It shows how much of the budget (2% of the model context window, 10,000
 tokens on `gpt-6-astra`) each plugin and user skill directory consumes and which plugin to disable
 to get back under. `[skills] max_context_tokens` cannot raise that cap. If the report shows
 `~/.agents/skills` names that duplicate the plugin, run `bun run migrate:codex-skills`: a former
@@ -70,7 +70,7 @@ Codex Desktop can recreate the duplicates when `[desktop]
 external-agent-import-sync-enabled = true` in `$CODEX_HOME/config.toml`, or
 `~/.codex/config.toml` when `CODEX_HOME` is unset. The preview warns when this is the cause, and
 `--apply` refuses without moving anything or creating a backup. Disable the setting yourself, quit
-and restart Codex completely, then rerun the preview and apply. cc-settings reads this setting but
+and restart Codex completely, then rerun the preview and apply. Engine reads this setting but
 never edits `config.toml`. Malformed TOML and non-boolean values fail closed with the config path.
 The migration does not delete skills or touch non-overlapping directories. See
 [Codex support](./codex.md#if-codex-says-skill-descriptions-were-shortened).
@@ -93,7 +93,7 @@ capability is unavailable.
 
 ### Context7 shows "needs authentication"
 
-cc-settings installs Context7 as its hosted OAuth server (`https://mcp.context7.com/mcp/oauth`), so
+Engine installs Context7 as its hosted OAuth server (`https://mcp.context7.com/mcp/oauth`), so
 each user signs in once instead of storing an API key. Until then Claude Code lists the server as
 needing authentication and its tools are unavailable. Run `/mcp` in Claude Code, select `context7`,
 and finish the Context7 sign-in in the browser. Claude Code stores and refreshes the token itself;
@@ -115,8 +115,8 @@ Review every unknown or suspicious command before refreshing trust. If the chang
 use a fresh, verified checkout to reinstall and refresh the fingerprint:
 
 ```bash
-git clone https://github.com/darkroomengineering/cc-settings.git
-cd cc-settings
+git clone https://github.com/darkroomengineering/engine.git
+cd engine
 bash setup.sh --target=claude
 ```
 

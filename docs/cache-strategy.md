@@ -15,7 +15,7 @@ Placing dynamic content (timestamps, user-specific data) early in context invali
 ## TTL
 
 - Default: 5 minutes.
-- `promptCacheTtl` / `subagentPromptCacheTtl` settings keys → `"5m"` or `"1h"` per scope. cc-settings sets `1h` for the main conversation and `5m` for subagents.
+- `promptCacheTtl` / `subagentPromptCacheTtl` settings keys → `"5m"` or `"1h"` per scope. Engine sets `1h` for the main conversation and `5m` for subagents.
 - `FORCE_PROMPT_CACHING_5M=1` → override back to 5 minutes.
 - `DISABLE_PROMPT_CACHING=1` → disable entirely (warns at startup).
 

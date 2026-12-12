@@ -40,7 +40,7 @@
 		"cc-settings": {
 			"source": {
 				"source": "github",
-				"repo": "darkroomengineering/cc-settings"
+				"repo": "darkroomengineering/engine"
 			}
 		}
 	},

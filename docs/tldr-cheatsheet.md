@@ -52,7 +52,7 @@ Adds multi-language support plus `semantic`, `dead`, `diagnostics`, `slice`,
 `cfg`, `dfg`, `search`. Worth it on Rust/Python/Go repos. Select it with
 `CC_CODE_INTEL_ENGINE=llm-tldr bash setup.sh` and restart Claude Code — a
 shell-only export leaves the MCP server on the previously installed engine.
-Requires `pipx install llm-tldr` (v1.5+); cc-settings starts its daemon on `SessionStart`
+Requires `pipx install llm-tldr` (v1.5+); Engine starts its daemon on `SessionStart`
 and notifies it on every Write/Edit, so queries hit a hot in-memory index
 (~100 ms) instead of cold-spawning the CLI (~30 s). Check with
 `tldr daemon status`.
@@ -86,7 +86,7 @@ on `llm-tldr`, in each project you worked in:
 
 `tldr-code` (`github.com/parcadei/tldr-code` v0.4.0) is a Rust rewrite of the
 archived `llm-tldr`, shared by its maintainer once the old project went stale.
-Its **CLI only** — never its bundled MCP server — is wired into cc-settings.
+Its **CLI only** — never its bundled MCP server — is wired into Engine.
 
 **Why CLI-only.** The CLI was measured accurate: `tldr dead . --lang
 typescript` against this repo returns `dead_functions: []`,

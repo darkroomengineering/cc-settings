@@ -1,6 +1,6 @@
 # Skill Authoring Guide
 
-How to create, structure, and register a new cc-settings skill.
+How to create, structure, and register a new Engine skill.
 
 ---
 

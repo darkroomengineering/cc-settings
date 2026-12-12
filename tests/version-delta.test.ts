@@ -276,7 +276,7 @@ describe("entriesBetween", () => {
 describe("formatVersionDelta", () => {
   test("first install (prev null)", () => {
     const out = formatVersionDelta({ prev: null, current: "10.5.1", entries: [] });
-    expect(out).toBe("cc-settings: first install at v10.5.1");
+    expect(out).toBe("Engine: first install at v10.5.1");
   });
 
   test("same version → null", () => {
@@ -327,7 +327,7 @@ describe("buildVersionDelta — end-to-end", () => {
 
   test("first install (prev null) returns first-install message", async () => {
     const out = await buildVersionDelta(null, "10.5.1", "/nonexistent/CHANGELOG.md");
-    expect(out).toBe("cc-settings: first install at v10.5.1");
+    expect(out).toBe("Engine: first install at v10.5.1");
   });
 
   test("missing CHANGELOG → still produces forward-delta header without entries", async () => {

@@ -1,10 +1,10 @@
-# How cc-settings works
+# How Engine works
 
 > **Audience:** new users, evaluators, and maintainers
 > **Purpose:** explain the product value and the relationship among its runtime parts
 > **Status:** canonical concept guide
 
-cc-settings makes an AI coding product behave like a consistent member of the Darkroom engineering
+Engine makes an AI coding product behave like a consistent member of the Darkroom engineering
 team. One installer supplies shared standards, task workflows, role specialization, safety checks,
 and proof gates. The practical value is less machine-to-machine drift: the same request reaches the
 same quality and safety expectations on another engineer's laptop.
@@ -30,7 +30,7 @@ flowchart TB
 | MCP servers | External tool providers connected through the Model Context Protocol | Claude can fetch current docs, inspect Figma, map code, or drive browser checks |
 | Hooks | Small programs that run at lifecycle events | Dangerous commands and git hook skips can be stopped before damage |
 | Proof gates | Type checks, builds, tests, lint, and visual evidence | "Done" has machine-verifiable receipts |
-| Sentinel | Product-specific ownership and version record | Reinstall, rollback, and uninstall can preserve files cc-settings does not own |
+| Sentinel | Product-specific ownership and version record | Reinstall, rollback, and uninstall can preserve files Engine does not own |
 
 A terminal user interface, or TUI, is the interactive Claude Code or Codex screen in a terminal. A
 model pool is the set of models available for a main session and delegated work. Neither term is
@@ -54,14 +54,14 @@ The workflow may differ between Claude Code and Codex. The outcome contract shou
 
 A vanilla Claude Code or Codex install answers the same requests, but with no team memory and no
 gates: "fix this" edits the first plausible cause, "review this" may start editing, "ship it"
-pushes whatever is in the tree. cc-settings adds the standards, the workflows, the role split, the
+pushes whatever is in the tree. Engine adds the standards, the workflows, the role split, the
 hooks that stop destructive commands, and the proof gates (`/proof-of-work`, plus each repository's own git hooks and CI) that run the repository's real checks.
 The request-by-request comparison is in the
-[README](../README.md#what-cc-settings-adds-on-top-of-a-vanilla-install).
+[README](../README.md#what-engine-adds-on-top-of-a-vanilla-install).
 
-## What cc-settings does not replace
+## What Engine does not replace
 
-cc-settings does not install a Claude Code or Codex subscription for you. It does not grant GitHub,
+Engine does not install a Claude Code or Codex subscription for you. It does not grant GitHub,
 Figma, browser, or team-repository access. It does not make every shared skill equally capable on
 both hosts. It also does not remove human ownership of product direction, irreversible choices,
 security decisions, or visual taste.

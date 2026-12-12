@@ -1,4 +1,4 @@
-# cc-settings landing page
+# Engine landing page
 
 Run `bun run serve` and open http://cc-settings.localhost:4318/. The home, privacy,
 support and 404 pages use static HTML and CSS with a small clipboard script, following the

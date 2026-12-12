@@ -48,7 +48,7 @@ describe("setup.sh remote bootstrap", () => {
   // origin pin still sees the real URL). The fixture's setup.sh is a stub
   // that echoes its argv, so these tests assert flag forwarding without
   // running a real install.
-  const OFFICIAL_URL = "https://github.com/darkroomengineering/cc-settings.git";
+  const OFFICIAL_URL = "https://github.com/darkroomengineering/engine.git";
 
   async function makeBootstrapHarness(root: string): Promise<{ env: Record<string, string> }> {
     const fixture = join(root, "fixture");
@@ -95,6 +95,7 @@ URL="${OFFICIAL_URL}"
 is_clone=0; dest=""
 args=(); for a in "$@"; do
   [[ "$a" == "clone" ]] && is_clone=1
+  [[ "$a" == *"darkroomengineering/cc-settings"* ]] && exit 3
   [[ "$a" == "$URL" ]] && a="${fixture}"
   args+=("$a"); dest="$a"
 done
@@ -157,6 +158,23 @@ exit $rc
         const second = await runBootstrap(env, "pipe", ["--again"]);
         expect(second.exitCode, `${second.stdout}\n${second.stderr}`).toBe(0);
         expect(second.stdout).toContain("STUB-ARGS:[--again]");
+
+        const config = join(
+          root,
+          "home",
+          ".local",
+          "share",
+          "cc-settings",
+          "source",
+          ".git",
+          "config",
+        );
+        const legacy = "https://github.com/darkroomengineering/cc-settings.git";
+        await writeFile(config, (await readFile(config, "utf8")).replace(OFFICIAL_URL, legacy));
+        expect(await readFile(config, "utf8")).toContain(legacy);
+        const migrated = await runBootstrap(env, "pipe", ["--again"]);
+        expect(migrated.exitCode, migrated.stderr).toBe(0);
+        expect(await readFile(config, "utf8")).toContain(OFFICIAL_URL);
 
         // A genuinely dirty managed clone is still refused.
         await writeFile(
@@ -410,7 +428,7 @@ exit $rc
         await cp(join(REPO, "setup.sh"), join(source, "setup.sh"));
         await writeFile(
           join(source, ".git", "config"),
-          '[remote "origin"]\n  url = https://github.com/darkroomengineering/cc-settings.git\n',
+          '[remote "origin"]\n  url = https://github.com/darkroomengineering/engine.git\n',
         );
         await writeFile(join(source, ".git", "HEAD"), "ref: refs/heads/main\n");
         await writeFile(join(source, ".git", "refs", "heads", "main"), `${"2".repeat(40)}\n`);
