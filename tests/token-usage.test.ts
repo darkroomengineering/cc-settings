@@ -7,6 +7,7 @@ import {
   parseTranscript,
   projectSlug,
   promptSize,
+  threadCost,
   zero,
 } from "../src/lib/token-usage.ts";
 
@@ -30,6 +31,51 @@ describe("parseTranscript", () => {
       line("r2", "claude-opus-5-5", usage),
     ].join("\n");
     expect(parseTranscript(text)).toHaveLength(2);
+  });
+
+  test("replaces zero usage in place and falls back to message.id only without a requestId", () => {
+    const block = (requestId: string | undefined, output: number) =>
+      JSON.stringify({
+        type: "assistant",
+        requestId,
+        message: { id: "m1", model: "claude-sonnet-5", usage: { output_tokens: output } },
+      });
+    const requests = parseTranscript(
+      [block("r1", 0), block(undefined, 1), block("r1", 8), block(undefined, 3)].join("\n"),
+    );
+    expect(requests.map((r) => [r.id, r.tokens.output])).toEqual([
+      ["r1", 8],
+      ["m1", 3],
+    ]);
+  });
+
+  test("prices the single largest token observation in either order without blending categories", () => {
+    const smaller = line("r1", "claude-opus-5", { input_tokens: 1000 });
+    const larger = line("r1", "claude-sonnet-5", {
+      cache_read_input_tokens: 800,
+      cache_creation: { ephemeral_1h_input_tokens: 200 },
+      output_tokens: 100,
+    });
+    for (const blocks of [
+      [smaller, larger],
+      [larger, smaller],
+    ]) {
+      const requests = parseTranscript(blocks.join("\n"));
+      expect(threadCost({ kind: "main", requests })).toEqual({
+        ...zero(),
+        cacheRead: 0.00016,
+        write1h: 0.0008,
+        output: 0.001,
+      });
+    }
+  });
+
+  test("keeps the first observation when total tokens tie", () => {
+    const first = line("r1", "claude-sonnet-5", { input_tokens: 20 });
+    const tied = line("r1", "claude-sonnet-5", { output_tokens: 20 });
+    expect(parseTranscript([first, tied].join("\n")).map((r) => r.tokens)).toEqual([
+      { ...zero(), input: 20 },
+    ]);
   });
 
   test("splits cache writes by TTL and bills untyped writes at 5m", () => {
@@ -218,6 +264,53 @@ describe("parseCodexSession", () => {
 });
 
 describe("buildCodexReport", () => {
+  test("credits each complete response to its model and session regardless of rollout order", () => {
+    const main = parseCodexSession(
+      [
+        codexMeta("main", "/repo"),
+        codexTurn("a", "gpt-6-luna"),
+        codexRecord("r1", "a", codexUsage(0, 0, 0, 0)),
+        codexRecord("r2", "a", codexUsage(80, 80, 10, 10)),
+      ].join("\n"),
+    );
+    const sub = parseCodexSession(
+      [
+        codexMeta("sub", "/repo", { subagent: { other: "guardian" } }),
+        codexTurn("b", "gpt-6-astra"),
+        codexRecord("r1", "b", codexUsage(40, 12, 10, 4)),
+        codexRecord("r2", "b", codexUsage(80, 0, 20, 0)),
+      ].join("\n"),
+    );
+    if (!main || !sub) throw new Error("fixture did not parse");
+    const tokens = { input: 120, cached: 12, cacheWrite: 0, output: 30, reasoning: 4 };
+    for (const sessions of [
+      [main, sub],
+      [sub, main],
+    ]) {
+      const report = buildCodexReport(sessions);
+      expect(report.sessions).toEqual({ main: 1, subagent: 1 });
+      expect(report.requests).toEqual({ main: 0, subagent: 2 });
+      expect(report.tokens.subagent).toEqual(tokens);
+      expect(report.byModel).toEqual({ "gpt-6-astra": tokens });
+    }
+  });
+
+  test("keeps the first response on input plus output ties despite cached and reasoning subsets", () => {
+    const session = parseCodexSession(
+      [
+        codexMeta("main", "/repo"),
+        codexTurn("a", "gpt-6-luna"),
+        codexRecord("r1", "a", codexUsage(80, 0, 20, 0)),
+        codexTurn("b", "gpt-6-astra"),
+        codexRecord("r1", "b", codexUsage(60, 60, 40, 40)),
+      ].join("\n"),
+    );
+    if (!session) throw new Error("fixture did not parse");
+    expect(buildCodexReport([session]).byModel).toEqual({
+      "gpt-6-luna": { input: 80, cached: 0, cacheWrite: 0, output: 20, reasoning: 0 },
+    });
+  });
+
   test("splits main and subagent, dedupes response ids across rollouts, reports no cost", () => {
     const main = parseCodexSession(
       [

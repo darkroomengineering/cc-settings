@@ -3,9 +3,8 @@
 // and unpriced token counts from Codex CLI rollouts (see the Codex section).
 // Pure parsing and aggregation; src/scripts/token-report.ts does the I/O.
 //
-// Claude Code writes one transcript line per content block, and every line of
-// one API response repeats the same requestId and usage. Summing lines
-// overcounts, so usage is deduped by requestId (message.id as fallback).
+// A Claude response can repeat across content blocks with partial usage.
+// Keep the largest observation for each requestId (message.id as fallback).
 
 /** USD per million tokens. Cache writes bill at 1.25x input (5-minute TTL)
  *  or 2x input (1-hour TTL). Source: the bundled claude-api skill's model
@@ -113,8 +112,7 @@ function obj(v: unknown): Record<string, unknown> | undefined {
 /** One transcript's assistant requests, deduped, in order. Malformed lines
  *  and `<synthetic>` placeholder messages are skipped. */
 export function parseTranscript(text: string): RequestUsage[] {
-  const seen = new Set<string>();
-  const out: RequestUsage[] = [];
+  const requests = new Map<string, RequestUsage>();
   for (const line of text.split("\n")) {
     if (!line) continue;
     let entry: Record<string, unknown> | undefined;
@@ -129,26 +127,25 @@ export function parseTranscript(text: string): RequestUsage[] {
     const model = typeof message?.model === "string" ? message.model : "";
     if (!usage || !model || model === "<synthetic>") continue;
     const id = String(entry.requestId ?? message?.id ?? "");
-    if (!id || seen.has(id)) continue;
-    seen.add(id);
+    if (!id) continue;
     const creation = obj(usage.cache_creation);
     const write5m = num(creation?.ephemeral_5m_input_tokens);
     const write1h = num(creation?.ephemeral_1h_input_tokens);
     // Older transcripts carry only the total; bill it at the 5-minute rate.
     const untyped = Math.max(0, num(usage.cache_creation_input_tokens) - write5m - write1h);
-    out.push({
-      id,
-      model,
-      tokens: {
-        input: num(usage.input_tokens),
-        write5m: write5m + untyped,
-        write1h,
-        cacheRead: num(usage.cache_read_input_tokens),
-        output: num(usage.output_tokens),
-      },
-    });
+    const tokens = {
+      input: num(usage.input_tokens),
+      write5m: write5m + untyped,
+      write1h,
+      cacheRead: num(usage.cache_read_input_tokens),
+      output: num(usage.output_tokens),
+    };
+    const previous = requests.get(id);
+    if (!previous || total(tokens) > total(previous.tokens)) {
+      requests.set(id, { id, model, tokens });
+    }
   }
-  return out;
+  return [...requests.values()];
 }
 
 export function threadCost(t: Thread): Breakdown {
@@ -428,18 +425,23 @@ export function buildCodexReport(sessions: CodexSession[]): CodexReport {
     peakContextShare: 0,
     cost: null,
   };
-  const seen = new Set<string>();
+  const responses = new Map<string, { kind: CodexSession["kind"]; request: CodexRequest }>();
   const peaks: number[] = [];
   for (const s of sessions) {
     report.sessions[s.kind]++;
     if (s.peakContextShare > 0) peaks.push(s.peakContextShare);
     for (const r of s.requests) {
-      if (seen.has(r.id)) continue;
-      seen.add(r.id);
-      report.requests[s.kind]++;
-      report.tokens[s.kind] = addCodex(report.tokens[s.kind], r.tokens);
-      report.byModel[r.model] = addCodex(report.byModel[r.model] ?? codexZero(), r.tokens);
+      const previous = responses.get(r.id)?.request.tokens;
+      if (!previous || r.tokens.input + r.tokens.output > previous.input + previous.output) {
+        responses.set(r.id, { kind: s.kind, request: r });
+      }
     }
+  }
+  for (const { kind, request } of responses.values()) {
+    const { model, tokens } = request;
+    report.requests[kind]++;
+    report.tokens[kind] = addCodex(report.tokens[kind], tokens);
+    report.byModel[model] = addCodex(report.byModel[model] ?? codexZero(), tokens);
   }
   report.peakContextShare = median(peaks);
   return report;
