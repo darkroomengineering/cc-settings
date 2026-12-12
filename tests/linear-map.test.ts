@@ -136,8 +136,28 @@ describe("linearMapAwareness", () => {
 
 const cleanups: string[] = [];
 afterEach(async () => {
-  await Promise.all(cleanups.splice(0).map((d) => rm(d, { recursive: true, force: true })));
+  await Promise.all(cleanups.splice(0).map(removeFixture));
 });
+
+// Windows can keep the launcher's cwd locked until the delayed command exits.
+// Only retry cleanup. The hook still has to reject the first late response.
+async function removeFixture(dir: string): Promise<void> {
+  const deadline = performance.now() + 4_000;
+  for (;;) {
+    try {
+      await rm(dir, { recursive: true, force: true });
+      return;
+    } catch (error) {
+      if (
+        !(error instanceof Error && "code" in error && error.code === "EBUSY") ||
+        performance.now() >= deadline
+      ) {
+        throw error;
+      }
+      await Bun.sleep(100);
+    }
+  }
+}
 
 async function tempDir(prefix: string): Promise<string> {
   const dir = await sandbox(prefix);
@@ -207,6 +227,8 @@ async function fakeGh(home: string, reply: Reply = {}) {
       "  *contents/linear-map.json*)",
       '    [ "$GH_PROMPT_DISABLED" = 1 ] || exit 1',
       '    [ -n "$FAKE_MAP" ] || exit 1',
+      // Delayed children outlive the hook and would lock the temporary repo on Windows.
+      "    cd / || exit 1",
       '    if [ "$FAKE_RESPONSE" = late ]; then',
       "      exec bun --no-env-file -e 'await Bun.sleep(2500); console.log(process.env.FAKE_MAP)'",
       "    fi",
