@@ -423,6 +423,9 @@ describe("marketplaceCloneMatchesSource", () => {
       expect(await engineMarketplaceVerified([entry])).toBe(false);
       git(dir, "remote", "set-url", "origin", "https://github.com/darkroomengineering/engine.git");
       expect(await engineMarketplaceVerified([entry])).toBe(true);
+      const nested = join(dir, "plugins");
+      await mkdir(nested);
+      expect(await engineMarketplaceVerified([{ ...entry, installLocation: nested }])).toBe(false);
       expect(await engineMarketplaceVerified([entry, entry])).toBe(false);
       expect(await engineMarketplaceVerified(null)).toBe(false);
       expect(await engineMarketplaceVerified([{ ...entry, repo: "other/engine" }])).toBe(false);

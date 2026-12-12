@@ -585,8 +585,12 @@ export async function engineMarketplaceVerified(entries: ParsedMarketplaceEntry[
     return false;
   const cwd = entry.installLocation;
   try {
-    const root = await runGit(["rev-parse", "--show-toplevel"], { cwd, throwOnFailure: true });
-    if (realpathSync(root) !== realpathSync(cwd)) return false;
+    // Git for Windows can spell a worktree differently from the native filesystem.
+    const location = await runGit(["rev-parse", "--is-inside-work-tree", "--show-prefix"], {
+      cwd,
+      throwOnFailure: true,
+    });
+    if (location !== "true") return false;
     const origin = await runGit(["remote", "get-url", "--all", "origin"], {
       cwd,
       throwOnFailure: true,
