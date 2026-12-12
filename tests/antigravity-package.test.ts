@@ -56,6 +56,24 @@ test("the package carries the shared skills and agents, rules, hooks and MCP ser
     expect(existsSync(join(destination, "node_modules"))).toBe(false);
     expect(existsSync(join(destination, "package.json"))).toBe(false);
     expect(existsSync(join(destination, "bun.lock"))).toBe(false);
+    const preview = Bun.spawnSync(
+      [
+        process.execPath,
+        "--no-env-file",
+        "--no-install",
+        `--config=${join(destination, "src/bunfig.toml")}`,
+        join(destination, "src/scripts/audit-route.ts"),
+      ],
+      {
+        cwd: home,
+        env: { HOME: home, USERPROFILE: home, PATH: "" },
+        stdin: Buffer.from(
+          JSON.stringify({ performance: true, allowed: ["agy"], available: ["agy"] }),
+        ),
+      },
+    );
+    expect(preview.exitCode, preview.stderr.toString()).toBe(0);
+    expect(JSON.parse(preview.stdout.toString()).performance.model).toBe("gemini-4-neon-high");
     expect(JSON.parse(await read("mcp_config.json"))).toEqual({
       mcpServers: {
         figma: { serverUrl: "https://mcp.figma.com/mcp" },
