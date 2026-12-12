@@ -16,6 +16,7 @@ import {
   UPSTREAM_PINNED_SHA,
 } from "../src/lib/claude-install-settings.ts";
 import { killProcessTree } from "../src/lib/process-tree.ts";
+import { GIT_ISOLATION_ENV } from "./support/git.ts";
 import { spawnCapture } from "./support/proc.ts";
 
 test("plugin discovery finishes when a helper retains stdout after the CLI exits", async () => {
@@ -406,8 +407,14 @@ describe("marketplaceCloneMatchesSource", () => {
     return dir;
   }
 
-  const git = (dir: string, ...args: string[]) =>
-    Bun.spawnSync(["git", "-C", dir, "-c", "user.email=t@t", "-c", "user.name=t", ...args]);
+  function git(dir: string, ...args: string[]) {
+    const result = Bun.spawnSync(["git", "-c", "user.email=t@t", "-c", "user.name=t", ...args], {
+      cwd: dir,
+      env: { ...process.env, ...GIT_ISOLATION_ENV },
+      stderr: "pipe",
+    });
+    if (result.exitCode !== 0) throw new Error(result.stderr.toString());
+  }
   const offeredAll = {
     "compaction-trigger": "0.3.0",
     "context-report": "0.1.0",
