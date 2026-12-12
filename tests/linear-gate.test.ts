@@ -8,14 +8,13 @@ import {
   gateReason,
   hasGitCommit,
   hasIssueId,
-  type LinearTarget,
-  lookup,
   main,
   prCommands,
   teamKeys,
 } from "../src/hooks/linear-gate.ts";
 import { captureIO, HookBlocked } from "../src/lib/hook-runtime.ts";
 import type { LinearMap } from "../src/lib/knowledge-index.ts";
+import { type LinearTarget, lookup } from "../src/lib/team-knowledge.ts";
 
 const CWD = "/work/app";
 
@@ -152,7 +151,7 @@ describe("lookup", () => {
     "darkroomengineering/none": null,
   };
 
-  test("the teams file wins over the cached map", () => {
+  test("the teams file wins over the shared map", () => {
     const teams = { "darkroomengineering/app": { team: "OWN" } };
     expect(lookup("darkroomengineering/app", teams, map)).toEqual({
       team: "OWN",
@@ -235,10 +234,24 @@ describe("gateReason", () => {
   test.each([
     ["an unmapped repo", { origin: "https://github.com/someone/else.git" }],
     ["a null-mapped repo", { map: { "darkroomengineering/app": null } }],
-    ["no teams file and no fresh map", { teams: null, map: null }],
+    ["no teams file and no authorized map", { teams: null, map: null }],
     ["a non-GitHub origin", { origin: "git@gitlab.com:darkroomengineering/app.git" }],
   ] as [string, FakeOpts][])("passes for %s", async (_name, opts) => {
     expect(await gateReason("gh pr create -t 'Add hero'", CWD, fakeDeps(opts))).toBeNull();
+  });
+
+  test("an unrelated origin and a local opt-out need no shared project lookup", async () => {
+    for (const opts of [
+      { origin: "git@gitlab.com:darkroomengineering/app.git" },
+      { teams: { "darkroomengineering/app": null } },
+    ]) {
+      const deps = fakeDeps(opts);
+      deps.readMap = async () => {
+        throw new Error("unexpected shared lookup");
+      };
+      expect(await gateReason("gh pr create -t x", CWD, deps)).toBeNull();
+      expect(await commitReminder("git commit -m x", CWD, deps)).toBeNull();
+    }
   });
 
   test("the teams file mapping applies when the map has nothing", async () => {
@@ -371,7 +384,11 @@ describe("commitReminder", () => {
 
   test("passes main, master and a detached HEAD", async () => {
     for (const branch of ["main", "master", ""]) {
-      expect(await commitReminder("git commit -m x", CWD, fakeDeps({ branch }))).toBeNull();
+      const deps = fakeDeps({ branch });
+      deps.readMap = async () => {
+        throw new Error("unexpected lookup for a branch without reminders");
+      };
+      expect(await commitReminder("git commit -m x", CWD, deps)).toBeNull();
     }
   });
 
@@ -405,8 +422,23 @@ describe("linear-gate handler", () => {
     }
   }
 
-  // main() reads the real HOME and git through defaultDeps, so only paths that
-  // return before gateReason touches a dependency are tested here.
+  test("a combined command gets one current map, with no reuse across commands", async () => {
+    const deps = fakeDeps({ branch: "feat/OSS-12" });
+    let calls = 0;
+    deps.readMap = async () => {
+      calls++;
+      return calls === 1 ? { "darkroomengineering/app": { team: "OSS", project: "p" } } : null;
+    };
+    const command = "git commit -m 'feat: hero' && gh pr create --title 'Hero (OSS-12)'";
+    for (const count of [1, 2]) {
+      const io = captureIO(
+        JSON.stringify({ tool_name: "Bash", cwd: CWD, tool_input: { command } }),
+      );
+      await main(io, deps);
+      expect(calls).toBe(count);
+    }
+  });
+
   test("ignores other tools, missing commands and commands without gh", async () => {
     expect(await run("Edit", "gh pr create -t x")).toBeNull();
     expect(await run("Bash", undefined)).toBeNull();

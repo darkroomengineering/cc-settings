@@ -1,10 +1,5 @@
-// The Linear map: team-knowledge's linear-map.json cached under ~/.claude/tmp,
-// printed as one SessionStart line, never fetched on the hot path.
-//   - pure matching and the awareness seam (githubSlugFrom, linearLines, linearMapAwareness)
-//   - refresh-knowledge-index.ts against a fake `gh`: fresh cache, stale cache,
-//     404, bad JSON, wrong shape — a failed fetch never overwrites a good cache
-//   - session-start.ts end to end: mapped, unmapped org repo, repo outside the
-//     org, no cache, expired cache
+// A private repository map is only available to the account that can fetch it
+// now. The offline note index has its own independent refresh and expiry.
 
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
@@ -70,7 +65,9 @@ describe("linearLines", () => {
   });
 
   test("repo match ignores case", () => {
-    expect(linearLines("DarkroomEngineering/Website", MAP)).toHaveLength(1);
+    expect(linearLines("DarkroomEngineering/Example-Site", MAP)).toEqual([
+      'Linear: team DR, project "P-DR-1"',
+    ]);
   });
 
   test("unmapped org repo asks for an entry", () => {
@@ -93,36 +90,36 @@ describe("linearLines", () => {
 describe("linearMapAwareness", () => {
   const origin = (url: string) => async () => url;
 
-  test("no cache: silent, and git is never consulted", async () => {
-    let asked = false;
-    const lines = await linearMapAwareness(
-      async () => {
-        asked = true;
-        return "https://github.com/darkroomengineering/example-site.git";
-      },
-      async () => null,
-    );
-    expect(lines).toEqual([]);
-    expect(asked).toBe(false);
+  test("invalid origins never fetch the private map", async () => {
+    const reads: string[] = [];
+    for (const remote of ["", "file:///example", "https://other.example/project/site.git"]) {
+      const lines = await linearMapAwareness(origin(remote), async () => {
+        reads.push(remote);
+        return MAP;
+      });
+      expect(lines).toEqual([]);
+    }
+    expect(reads).toEqual([]);
   });
 
   test("mapped repo", async () => {
     const lines = await linearMapAwareness(
       origin("git@github.com:darkroomengineering/example-site.git"),
       async () => MAP,
+      async () => null,
     );
     expect(lines).toEqual(['Linear: team DR, project "P-DR-1"']);
   });
 
-  test("no origin remote: silent", async () => {
-    expect(await linearMapAwareness(origin(""), async () => MAP)).toEqual([]);
-  });
-
   test("a throwing reader or git never escapes", async () => {
     expect(
-      await linearMapAwareness(origin("x"), async () => {
-        throw new Error("boom");
-      }),
+      await linearMapAwareness(
+        origin("https://github.com/darkroomengineering/example-site.git"),
+        async () => {
+          throw new Error("boom");
+        },
+        async () => null,
+      ),
     ).toEqual([]);
     expect(
       await linearMapAwareness(
@@ -164,191 +161,257 @@ async function writeCache(
   return text;
 }
 
-const HOURS = 3_600_000;
-const hoursAgo = (h: number) => new Date(Date.now() - h * HOURS);
+const ORIGIN = "https://github.com/darkroomengineering/example-site.git";
+const CORPUS = "darkroomengineering/team-knowledge";
+const LIVE = JSON.stringify(MAP);
 
-/** Runs session-start in a repo whose origin is `originUrl`, under a throwaway HOME. */
-async function sessionStart(home: string, originUrl: string): Promise<string> {
-  const repo = await makeRepo("cc-linear-repo");
-  cleanups.push(repo);
-  await git(repo, ["remote", "add", "origin", originUrl]);
-  const { stdout, exit } = await spawnCapture(["bun", SESSION_START], {
-    cwd: repo,
-    env: {
-      ...GIT_ISOLATION_ENV,
-      HOME: home,
-      USERPROFILE: home,
-      KNOWLEDGE_REPO_PATH: undefined,
-      CC_SETTINGS_HOME: join(home, ".claude"),
-      GH_HOST: "github.com",
-      KNOWLEDGE_REPO: "darkroomengineering/team-knowledge",
-    },
-    stdin: JSON.stringify({ session_id: "sess-linear", source: "startup" }),
-  });
-  expect(exit).toBe(0);
-  return stdout;
+interface Reply {
+  body?: string | null;
+  host?: string;
+  repo?: string;
+  response?: "late" | "failed" | "held";
+  account?: string;
 }
 
-describe("session-start Linear line", () => {
-  test("mapped repo prints team and project", async () => {
-    const home = await tempDir("cc-linear-home");
-    await writeCache(home, hoursAgo(1));
-    const out = await sessionStart(home, "https://github.com/darkroomengineering/example-site.git");
-    expect(out).toContain('Linear: team DR, project "P-DR-1"');
-  });
-
-  test("unmapped org repo asks for an entry", async () => {
-    const home = await tempDir("cc-linear-home");
-    await writeCache(home, hoursAgo(1));
-    const out = await sessionStart(home, "git@github.com:darkroomengineering/brand-new-repo.git");
-    expect(out).toContain("darkroomengineering/brand-new-repo has no entry in linear-map.json");
-  });
-
-  test("repo outside the org prints nothing", async () => {
-    const home = await tempDir("cc-linear-home");
-    await writeCache(home, hoursAgo(1));
-    const out = await sessionStart(home, "https://github.com/someone/personal-repo.git");
-    expect(out).not.toContain("Linear:");
-  });
-
-  test("no cache prints nothing", async () => {
-    const home = await tempDir("cc-linear-home");
-    const out = await sessionStart(home, "https://github.com/darkroomengineering/example-site.git");
-    expect(out).not.toContain("Linear:");
-  });
-
-  test.each([
-    ["expired", 7, "github.com/darkroomengineering/team-knowledge"],
-    ["future", -1, "github.com/darkroomengineering/team-knowledge"],
-    ["other repo", 1, "github.com/synthetic/other"],
-    ["other host", 1, "example.org/darkroomengineering/team-knowledge"],
-  ] as const)("ignores %s cache", async (_, age, source) => {
-    const home = await tempDir("cc-linear-home");
-    await writeCache(home, hoursAgo(age), MAP, source);
-    const out = await sessionStart(home, "https://github.com/darkroomengineering/example-site.git");
-    expect(out).not.toContain("Linear:");
-  });
-
-  test("a cache older than a week is ignored", async () => {
-    const home = await tempDir("cc-linear-home");
-    await writeCache(home, hoursAgo(24 * 8));
-    const out = await sessionStart(home, "https://github.com/darkroomengineering/example-site.git");
-    expect(out).not.toContain("Linear:");
-  });
-});
-
-// --- Refresh against a fake gh ----------------------------------------------
-
-const FRESH_MAP = { "darkroomengineering/new": { team: "DR", project: "P-DR-99" } };
-
-interface RefreshRun {
-  home: string;
-  calls: string[];
+function isolatedEnv(home: string) {
+  return {
+    ...GIT_ISOLATION_ENV,
+    HOME: home,
+    USERPROFILE: home,
+    SSH_AUTH_SOCK: undefined,
+    GH_TOKEN: undefined,
+    GH_ENTERPRISE_TOKEN: undefined,
+    GITHUB_TOKEN: undefined,
+    GITHUB_ENTERPRISE_TOKEN: undefined,
+    GH_CONFIG_DIR: join(home, "gh"),
+    GH_PROMPT_DISABLED: undefined,
+    KNOWLEDGE_REPO_PATH: undefined,
+    CC_SETTINGS_HOME: join(home, ".claude"),
+    GH_HOST: "github.com",
+    KNOWLEDGE_REPO: CORPUS,
+  };
 }
 
-/** Runs the detached refresh script with a fake `gh` that answers the
- *  linear-map.json request with `body` (or exits 1 when `body` is null) and
- *  fails every other request, as an unreachable INDEX.md would. */
-async function refresh(
-  home: string,
-  body: string | null,
-  host = "github.com",
-  repo = "darkroomengineering/team-knowledge",
-): Promise<RefreshRun> {
-  const dir = await tempDir("cc-linear-gh");
-  const bin = join(dir, "bin");
-  await mkdir(bin);
-  const log = join(dir, "calls.log");
-  const payload = join(dir, "payload.b64");
+async function fakeGh(home: string, reply: Reply = {}) {
+  const bin = await tempDir("cc-linear-gh");
+  const log = join(bin, "calls.log");
   await writeFile(log, "");
-  await writeFile(payload, body === null ? "" : Buffer.from(body).toString("base64"));
   await writeFile(
     join(bin, "gh"),
     [
       "#!/usr/bin/env bash",
+      '[ "$1" = api ] || exit 1',
       'echo "$*" >> "$FAKE_GH_LOG"',
-      'case "$*" in *contents/linear-map.json*) ;; *) exit 1 ;; esac',
-      '[ -s "$FAKE_GH_PAYLOAD" ] || exit 1',
-      'cat "$FAKE_GH_PAYLOAD"',
+      'case "$*" in',
+      '  *contents/INDEX.md*) echo "$FAKE_INDEX" ;;',
+      "  *contents/linear-map.json*)",
+      '    [ "$GH_PROMPT_DISABLED" = 1 ] || exit 1',
+      '    [ -n "$FAKE_MAP" ] || exit 1',
+      '    if [ "$FAKE_RESPONSE" = late ]; then',
+      "      exec bun --no-env-file -e 'await Bun.sleep(2500); console.log(process.env.FAKE_MAP)'",
+      "    fi",
+      '    if [ "$FAKE_RESPONSE" = held ]; then',
+      "      bun --no-env-file -e 'await Bun.sleep(2800)' &",
+      "    fi",
+      '    echo "$FAKE_MAP"',
+      '    [ "$FAKE_RESPONSE" != failed ] ;;',
+      "  *) exit 1 ;;",
+      "esac",
       "",
     ].join("\n"),
     { mode: 0o755 },
   );
-  const { exit } = await spawnCapture(["bun", REFRESH], {
+  const note = "- [gotcha: example](example.md) — Keep the example synthetic.";
+  return {
     env: {
-      ...GIT_ISOLATION_ENV,
-      HOME: home,
-      USERPROFILE: home,
-      CC_SETTINGS_HOME: join(home, ".claude"),
-      GH_HOST: host,
-      KNOWLEDGE_REPO: repo,
+      ...isolatedEnv(home),
       PATH: prependTestPath(bin),
+      GH_CONFIG_DIR: join(home, reply.account ?? "a"),
+      GH_HOST: reply.host ?? "github.com",
+      KNOWLEDGE_REPO: reply.repo ?? CORPUS,
       FAKE_GH_LOG: gitBashPath(log),
-      FAKE_GH_PAYLOAD: gitBashPath(payload),
+      FAKE_MAP: reply.body === null ? "" : Buffer.from(reply.body ?? LIVE).toString("base64"),
+      FAKE_INDEX: Buffer.from(note).toString("base64"),
+      FAKE_RESPONSE: reply.response,
     },
-  });
-  expect(exit).toBe(0);
-  const calls = (await readFile(log, "utf8")).split("\n").filter((l) => l.includes("linear-map"));
-  return { home, calls };
+    calls: async () => (await readFile(log, "utf8")).split(/\r?\n/).filter(Boolean),
+  };
 }
 
-describe("refresh-knowledge-index.ts Linear map cache", () => {
-  test("no cache: fetches and writes the map", async () => {
+async function sessionStart(home: string, reply: Reply = {}, originUrl = ORIGIN) {
+  const repo = await makeRepo("cc-linear-repo");
+  cleanups.push(repo);
+  await git(repo, ["remote", "add", "origin", originUrl]);
+  const { env, calls } = await fakeGh(home, reply);
+  const { stdout, exit } = await spawnCapture(["bun", "--no-env-file", SESSION_START], {
+    cwd: repo,
+    env,
+    stdin: JSON.stringify({ session_id: "sess-linear", source: "startup" }),
+  });
+  expect(exit).toBe(0);
+  const requests = (await calls()).filter((line) => line.includes("linear-map"));
+  return { stdout, requests };
+}
+
+async function expectNoWrite(home: string) {
+  expect(await Bun.file(cachePath(home)).exists()).toBe(false);
+}
+
+describe("session-start Linear access", () => {
+  test("rechecks access after logout, account switch and withdrawal in one HOME", async () => {
     const home = await tempDir("cc-linear-home");
-    const { calls } = await refresh(home, JSON.stringify(FRESH_MAP));
-    expect(calls).toHaveLength(1);
-    const cache = JSON.parse(await readFile(cachePath(home), "utf8"));
-    expect(cache.source).toBe("github.com/darkroomengineering/team-knowledge");
-    expect(cache.map).toEqual(FRESH_MAP);
-    expect(Date.now() - Date.parse(cache.checkedAt)).toBeLessThan(60_000);
+    const first = await sessionStart(home);
+    expect(first.stdout).toContain('Linear: team DR, project "P-DR-1"');
+    expect(first.requests).toEqual([
+      `api --hostname github.com repos/${CORPUS}/contents/linear-map.json --jq .content`,
+    ]);
+    await expectNoWrite(home);
+
+    await writeCache(home, new Date());
+    const loggedOut = await sessionStart(home, { body: null });
+    expect(loggedOut.stdout).not.toContain("Linear:");
+    expect(loggedOut.requests).toEqual(first.requests);
+
+    await expectNoWrite(home);
+    const denied = await sessionStart(home, { account: "b", response: "failed" });
+    expect(denied.stdout).not.toContain("Linear:");
+    expect(denied.requests).toEqual(first.requests);
+    const next = JSON.stringify({
+      "darkroomengineering/example-site": { team: "B", project: "P-B-2" },
+    });
+    const authorized = await sessionStart(home, { account: "b", body: next });
+    expect(authorized.stdout).toContain('Linear: team B, project "P-B-2"');
+    expect(authorized.stdout).not.toContain("P-DR-1");
+    expect(authorized.requests).toEqual(first.requests);
+    const revoked = await sessionStart(home, { account: "b", body: null });
+    expect(revoked.stdout).not.toContain("Linear:");
+    expect(revoked.requests).toEqual(first.requests);
+    await expectNoWrite(home);
   });
 
-  test("switching source refetches even with a fresh cache", async () => {
+  test("uses only the configured host and source even when the previous map is fresh", async () => {
     const home = await tempDir("cc-linear-home");
-    await writeCache(home, hoursAgo(1));
-    const { calls } = await refresh(
+    await writeCache(home, new Date());
+    const { stdout, requests } = await sessionStart(
       home,
-      JSON.stringify(FRESH_MAP),
-      "git.example.org",
-      "studio/notes",
+      { host: "git.example.org", repo: "studio/notes" },
+      "ssh://git@git.example.org/darkroomengineering/named.git",
     );
-    expect(calls).toHaveLength(1);
-    expect(calls[0]).toContain(
-      "--hostname git.example.org repos/studio/notes/contents/linear-map.json",
+    expect(requests).toEqual([
+      "api --hostname git.example.org repos/studio/notes/contents/linear-map.json --jq .content",
+    ]);
+    expect(stdout).toContain('Linear: team OSS, project "Open Source"');
+    await expectNoWrite(home);
+  });
+
+  test("an authorized unmapped org repo gets an entry request", async () => {
+    const home = await tempDir("cc-linear-home");
+    const { stdout } = await sessionStart(
+      home,
+      {},
+      "git@github.com:darkroomengineering/brand-new-repo.git",
     );
-    const cache = JSON.parse(await readFile(cachePath(home), "utf8"));
-    expect(cache.source).toBe("git.example.org/studio/notes");
-    expect(cache.map).toEqual(FRESH_MAP);
+    expect(stdout).toContain("darkroomengineering/brand-new-repo has no entry in linear-map.json");
   });
 
-  test("fresh cache: no fetch, cache untouched", async () => {
+  test.each(["darkroomengineering/no-linear", "someone/personal-repo"])(
+    "a deliberate opt-out or unknown external repo %s is silent",
+    async (slug) => {
+      const home = await tempDir("cc-linear-home");
+      const { stdout, requests } = await sessionStart(home, {}, `https://github.com/${slug}.git`);
+      expect(requests).toHaveLength(1);
+      expect(stdout).not.toContain("Linear:");
+    },
+  );
+
+  test.each([
+    [null, undefined],
+    [{ team: "ME", project: "my-project" }, 'Linear: team ME, project "my-project"'],
+    [{ team: "ME" }, "Linear: team ME"],
+    [{ team: "ME", project: "" }, "Linear: team ME"],
+  ] as const)("local mapping %j skips the shared read", async (entry, line) => {
     const home = await tempDir("cc-linear-home");
-    const before = await writeCache(home, hoursAgo(1));
-    const { calls } = await refresh(home, JSON.stringify(FRESH_MAP));
-    expect(calls).toEqual([]);
-    expect(await readFile(cachePath(home), "utf8")).toBe(before);
+    await mkdir(join(home, ".claude"), { recursive: true });
+    await writeFile(
+      join(home, ".claude", "linear-teams.json"),
+      JSON.stringify({
+        "DARKROOMENGINEERING/Example-Site": entry,
+        "fixture/legacy": { team: "ABC", project: "" },
+        "fixture/invalid": { team: "BAD\nTEAM" },
+      }),
+    );
+    const { requests, stdout } = await sessionStart(home);
+    expect(requests).toEqual([]);
+    if (line) expect(stdout).toContain(line);
+    else expect(stdout).not.toContain("Linear:");
+    expect(stdout).not.toContain("P-DR-1");
   });
 
-  test("stale cache: refetches and replaces it", async () => {
+  test("honors explicit external mappings", async () => {
     const home = await tempDir("cc-linear-home");
-    await writeCache(home, hoursAgo(7));
-    const { calls } = await refresh(home, JSON.stringify(FRESH_MAP));
-    expect(calls).toHaveLength(1);
-    expect(JSON.parse(await readFile(cachePath(home), "utf8")).map).toEqual(FRESH_MAP);
+    const body = JSON.stringify({ "example/demo": { team: "OSS", project: "OSS-1" } });
+    const { stdout } = await sessionStart(home, { body }, "https://github.com/example/demo.git");
+    expect(stdout).toContain('Linear: team OSS, project "OSS-1"');
   });
 
-  test("404 on a stale cache keeps the old cache byte for byte", async () => {
+  test("a mismatched remote never requests the map", async () => {
     const home = await tempDir("cc-linear-home");
-    const before = await writeCache(home, hoursAgo(7));
-    const { calls } = await refresh(home, null);
-    expect(calls).toHaveLength(1);
-    expect(await readFile(cachePath(home), "utf8")).toBe(before);
+    const { stdout, requests } = await sessionStart(home, { host: "git.example.org" });
+    expect(requests).toEqual([]);
+    expect(stdout).not.toContain("Linear:");
   });
 
-  test("404 with no cache writes nothing", async () => {
+  test("gh missing is silent even with a fresh cached map", async () => {
     const home = await tempDir("cc-linear-home");
-    await refresh(home, null);
-    expect(await Bun.file(cachePath(home)).exists()).toBe(false);
+    const previous = await writeCache(home, new Date());
+    const { stdout, exit } = await spawnCapture(
+      [
+        process.execPath,
+        "--no-env-file",
+        "-e",
+        'import { readLinearMap } from "./src/lib/knowledge-index.ts"; console.log(JSON.stringify(await readLinearMap()));',
+      ],
+      { cwd: resolve(import.meta.dir, ".."), env: { ...isolatedEnv(home), PATH: home } },
+    );
+    expect(exit).toBe(0);
+    expect(stdout.trim()).toBe("null");
+    expect(await Bun.file(cachePath(home)).text()).toBe(previous);
+  });
+
+  test.each(["held", "late"] as const)(
+    "discards a response past the hook budget with %s stdout without retrying",
+    async (response) => {
+      const home = await tempDir("cc-linear-home");
+      const { requests, stdout } = await sessionStart(home, { response });
+      expect(requests).toHaveLength(1);
+      expect(stdout).not.toContain("Linear:");
+      await expectNoWrite(home);
+    },
+  );
+
+  test.each([
+    ["fresh", 1, "github.com/darkroomengineering/team-knowledge"],
+    ["expired", 7, "github.com/darkroomengineering/team-knowledge"],
+    ["older than a week", 24 * 8, "github.com/darkroomengineering/team-knowledge"],
+    ["future", -1, "github.com/darkroomengineering/team-knowledge"],
+    ["other repo", 1, "github.com/synthetic/other"],
+    ["other host", 1, "example.org/darkroomengineering/team-knowledge"],
+  ] as const)("unavailable map never falls back to %s cache", async (_, age, source) => {
+    const home = await tempDir("cc-linear-home");
+    await writeCache(home, new Date(Date.now() - age * 3_600_000), MAP, source);
+    const { stdout, requests } = await sessionStart(home, { body: null });
+    expect(stdout).not.toContain("Linear:");
+    expect(requests).toHaveLength(1);
+    await expectNoWrite(home);
+  });
+
+  test("a corrupt cache cannot suppress an authorized live mapping", async () => {
+    const home = await tempDir("cc-linear-home");
+    await mkdir(join(home, ".claude", "tmp"), { recursive: true });
+    await writeFile(cachePath(home), "{bad json");
+    const { stdout } = await sessionStart(home);
+    expect(stdout).toContain('Linear: team DR, project "P-DR-1"');
+    await expectNoWrite(home);
   });
 
   test.each([
@@ -361,11 +424,28 @@ describe("refresh-knowledge-index.ts Linear map cache", () => {
     ],
     ["empty map", "{}"],
     ["array", "[]"],
-  ])("%s on a stale cache keeps the old cache byte for byte", async (_label, body) => {
+  ])("%s cannot expose a private map or an unmapped-project hint", async (_label, body) => {
     const home = await tempDir("cc-linear-home");
-    const before = await writeCache(home, hoursAgo(7));
-    const { calls } = await refresh(home, body);
-    expect(calls).toHaveLength(1);
-    expect(await readFile(cachePath(home), "utf8")).toBe(before);
+    await writeCache(home, new Date());
+    const { requests, stdout } = await sessionStart(home, { body });
+    expect(stdout).not.toContain("Linear:");
+    expect(requests).toHaveLength(1);
+    await expectNoWrite(home);
   });
+});
+
+test("detached refresh warms offline notes without fetching or persisting the map", async () => {
+  const home = await tempDir("cc-linear-home");
+  const { env, calls } = await fakeGh(home);
+  for (let i = 0; i < 2; i++) {
+    const { exit } = await spawnCapture(["bun", "--no-env-file", REFRESH], { env });
+    expect(exit).toBe(0);
+  }
+  expect(await calls()).toEqual([
+    `api --hostname github.com repos/${CORPUS}/contents/INDEX.md --jq .content`,
+  ]);
+  await expectNoWrite(home);
+  const { stdout } = await sessionStart(home, { body: null });
+  expect(stdout).toContain("team-knowledge: 1 shared note");
+  expect(stdout).not.toContain("Linear:");
 });

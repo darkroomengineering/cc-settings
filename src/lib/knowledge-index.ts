@@ -6,14 +6,10 @@
 // Hooks consume only fresh entries from the configured GitHub host and repo.
 // A failed refresh leaves the file untouched and returns no expired data.
 
-import type {
-  KnowledgeIndex,
-  KnowledgeNote,
-  LinearMap,
-  LinearMapCache,
-} from "../schemas/knowledge-index.ts";
+import type { KnowledgeIndex, KnowledgeNote, LinearMap } from "../schemas/knowledge-index.ts";
 import { readState, writeState } from "./hook-runtime.ts";
 import { hasCommand } from "./platform.ts";
+import { collectText, settlesWithin } from "./process-tree.ts";
 
 export type { KnowledgeIndex, KnowledgeNote, LinearMap } from "../schemas/knowledge-index.ts";
 
@@ -123,7 +119,7 @@ export async function readKnowledgeIndex(): Promise<KnowledgeIndex | null> {
 /** Fetch one file from the corpus repo via `gh api` and return its decoded text.
  *  Null on a non-zero exit (404, no access, network). Throws on spawn errors and
  *  timeouts; callers wrap it in try/catch. */
-async function fetchCorpusFile(path: string): Promise<string | null> {
+async function fetchCorpusFile(path: string, timeout = 10_000): Promise<string | null> {
   const proc = Bun.spawn(
     [
       "gh",
@@ -134,12 +130,25 @@ async function fetchCorpusFile(path: string): Promise<string | null> {
       "--jq",
       ".content",
     ],
-    { stdout: "pipe", stderr: "ignore", timeout: 10_000 },
+    {
+      env: { ...process.env, GH_PROMPT_DISABLED: "1" },
+      stdin: "ignore",
+      stdout: "pipe",
+      stderr: "ignore",
+      timeout,
+      killSignal: "SIGKILL",
+    },
   );
-  const [text, exit] = await Promise.all([new Response(proc.stdout).text(), proc.exited]);
+  // A wrapper can exit successfully while its descendants still hold stdout.
+  const output = collectText(proc.stdout);
+  const finished = Promise.all([proc.exited, output.done]);
+  if (!(await settlesWithin(finished, timeout))) {
+    output.cancel();
+    return null;
+  }
+  const [exit] = await finished;
   if (exit !== 0) return null;
-  // The API's base64 payload has embedded newlines — strip whitespace first.
-  return Buffer.from(text.replace(/\s/g, ""), "base64").toString("utf8");
+  return Buffer.from(output.text().replace(/\s/g, ""), "base64").toString("utf8");
 }
 
 export async function refreshKnowledgeIndex(): Promise<KnowledgeIndex | null> {
@@ -169,34 +178,17 @@ export async function refreshKnowledgeIndex(): Promise<KnowledgeIndex | null> {
 
 // ── Linear map ─────────────────────────────────────────────────────────────────
 
-const LINEAR_CACHE_FILE = "linear-map.json";
-async function readLinearCache(): Promise<LinearMapCache | null> {
-  const raw = await readCorpusCache(LINEAR_CACHE_FILE);
-  if (raw === null) return null;
-  const { LinearMapCacheSchema } = await import("../schemas/knowledge-index.ts");
-  const parsed = LinearMapCacheSchema.safeParse(raw);
-  return parsed.success && !isStale(parsed.data.checkedAt) ? parsed.data : null;
-}
-
+/** Shared project names are private. The contents request checks the current
+ *  account and returns its data in one step, even on a shared workstation. */
 export async function readLinearMap(): Promise<LinearMap | null> {
-  return (await readLinearCache())?.map ?? null;
-}
-
-export async function refreshLinearMap(): Promise<LinearMapCache | null> {
-  const existing = await readLinearCache();
-  if (existing || !hasCommand("gh")) return existing;
-
+  if (!hasCommand("gh")) return null;
   try {
-    const text = await fetchCorpusFile("linear-map.json");
-    if (text === null) return existing;
+    const text = await fetchCorpusFile("linear-map.json", 1_500);
+    if (text === null) return null;
     const { LinearMapSchema } = await import("../schemas/knowledge-index.ts");
     const parsed = LinearMapSchema.safeParse(JSON.parse(text));
-    if (!parsed.success || Object.keys(parsed.data).length === 0) return existing;
-
-    const cache: LinearMapCache = { map: parsed.data, checkedAt: new Date().toISOString() };
-    await writeState(LINEAR_CACHE_FILE, { ...cache, source: SOURCE });
-    return cache;
+    return parsed.success && Object.keys(parsed.data).length > 0 ? parsed.data : null;
   } catch {
-    return existing;
+    return null;
   }
 }

@@ -5,17 +5,15 @@
 // a local clone is configured and non-empty — or from a TTL-cached remote index
 // when no local clone is available.
 //
-// Hot-path constraint: this runs inside the SessionStart hook, so it does ZERO
-// blocking network I/O and is fully fail-open — any error → no output, never
-// block session start. Network warming happens in a detached background script
-// (refresh-knowledge-index.ts) and the result is read from a TTL cache.
-//
+// Note hints read local data only. Linear lookups require the current account
+// to fetch the private map and stay silent if GitHub is unavailable.
 // Priority:
 //   1. Explicit repoPath (local clone) — used by tests and $KNOWLEDGE_REPO_PATH.
 //   2. TTL cache written by refresh-knowledge-index.ts (no local clone needed).
 //   3. No output.
 
-import { readdir } from "node:fs/promises";
+import { readdir, readFile } from "node:fs/promises";
+import { join } from "node:path";
 import { runGit } from "./git.ts";
 import {
   KNOWLEDGE_HOST,
@@ -25,6 +23,8 @@ import {
   readKnowledgeIndex,
   readLinearMap,
 } from "./knowledge-index.ts";
+import { isPlainObject } from "./merge-keyed.ts";
+import { CLAUDE_DIR } from "./platform.ts";
 
 const LINEAR_ORG = "darkroomengineering";
 
@@ -95,6 +95,43 @@ export function githubSlugFrom(originUrl: string): string | null {
   }
 }
 
+export interface LinearTarget {
+  team: string;
+  project?: string;
+}
+
+/** The mapping for `slug`: an entry, null for "no Linear here", undefined when unlisted. */
+export function lookup(
+  slug: string,
+  teams: Record<string, LinearTarget | null> | null,
+  map: LinearMap | null,
+): LinearTarget | null | undefined {
+  const key = slug.toLowerCase();
+  for (const source of [teams, map]) {
+    if (!source) continue;
+    const hit = Object.entries(source).find(([k]) => k.toLowerCase() === key);
+    if (hit) return hit[1] ? { team: hit[1].team, project: hit[1].project } : null;
+  }
+  return undefined;
+}
+
+export async function readTeamsFile(): Promise<Record<string, LinearTarget | null> | null> {
+  try {
+    const raw: unknown = JSON.parse(await readFile(join(CLAUDE_DIR, "linear-teams.json"), "utf8"));
+    if (!isPlainObject(raw)) return null;
+    const { LinearOverrideSchema } = await import("../schemas/knowledge-index.ts");
+    // A malformed override must not erase an unrelated repo's opt-out.
+    const entries: [string, LinearTarget | null][] = [];
+    for (const [slug, value] of Object.entries(raw)) {
+      const parsed = LinearOverrideSchema.safeParse(value);
+      if (parsed.success) entries.push([slug, parsed.data]);
+    }
+    return Object.fromEntries(entries);
+  } catch {
+    return null;
+  }
+}
+
 /** The session line for a repo and a Linear map. A mapped repo gets its team
  *  and project; an unmapped repo in the org gets a request to add it; a repo
  *  mapped to null, or outside the org, gets nothing. */
@@ -113,19 +150,23 @@ export function linearLines(slug: string, map: LinearMap): string[] {
   ];
 }
 
-/** SessionStart line tying the cwd repo to its Linear team and project, from
- *  the cached map. Reads the cache before running git, and stays silent when
- *  there is no cache, no GitHub origin, or anything fails. No network, no
- *  token. `getOrigin` and `readMap` are test seams. Never throws. */
+/** Resolve the GitHub origin before requesting project data. */
 export async function linearMapAwareness(
   getOrigin: () => Promise<string> = () => runGit(["remote", "get-url", "origin"]),
   readMap: () => Promise<LinearMap | null> = readLinearMap,
+  readTeams = readTeamsFile,
 ): Promise<string[]> {
   try {
-    const map = await readMap();
-    if (!map) return [];
     const slug = githubSlugFrom(await getOrigin());
-    return slug ? linearLines(slug, map) : [];
+    if (!slug) return [];
+    const local = lookup(slug, await readTeams(), null);
+    if (local === null) return [];
+    if (local) {
+      const project = local.project ? `, project "${local.project}"` : "";
+      return [`Linear: team ${local.team}${project}`];
+    }
+    const map = await readMap();
+    return map ? linearLines(slug, map) : [];
   } catch {
     return [];
   }
