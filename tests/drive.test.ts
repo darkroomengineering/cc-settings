@@ -313,7 +313,10 @@ test("macOS builds an optional Xcode project and launches the saved product with
       ]);
     }),
   ).toEqual([product]);
-  const running = ["-f", `^${join(product, "Contents", "MacOS").replaceAll(".", "\\.")}/`];
+  const executableDir = join(product, "Contents", "MacOS")
+    .replaceAll("\\", "\\\\")
+    .replaceAll(".", "\\.");
+  const running = ["-f", `^${executableDir}/`];
   let previousBuild = 2;
   const run = mock((argv: string[], _dir: string) => {
     if (argv[0] === "/usr/libexec/PlistBuddy") return "dev.test.editor\n";
@@ -600,7 +603,7 @@ test("init detects XcodeGen, the Swift log subsystem, and the Gradle Kotlin app 
   const [output] = cli(["init", "--dry-run", "--project", cwd]);
   expect(JSON.parse(output ?? "")).toEqual({
     ios: {
-      spec: "ios/project.yml",
+      spec: join("ios", "project.yml"),
       scheme: "Camera QA",
       bundleId: "dev.test.Camera",
       logSubsystem: "dev.test.capture",
@@ -1019,7 +1022,7 @@ test("Android uses the debug APK metadata and launcher activity, and refuses an 
   const calls: string[][] = [];
   expect(
     cli(["launch", "android"], ([tool, ...args]) => {
-      expect(tool).toEndWith("/platform-tools/adb");
+      expect(tool).toEndWith(join("/", "platform-tools", "adb"));
       calls.push(args);
       if (args[0] === "devices") return "List of devices attached\nemulator-5554\tdevice\n";
       if (args.includes("resolve-activity")) return "priority=0\ndev.test.camera/.MainActivity";
@@ -1205,7 +1208,7 @@ function androidHistoryLogs(
   cli(["init"]);
   cli(["device", "android", "emulator-5554"]);
   return ([tool, ...args]: string[]) => {
-    expect(tool).toEndWith("/platform-tools/adb");
+    expect(tool).toEndWith(join("/", "platform-tools", "adb"));
     if (args[0] === "devices") return "List of devices attached\nemulator-5554\tdevice\n";
     if (args[3] === "am") {
       expect(args).toEqual(["-s", "emulator-5554", "shell", "am", "get-current-user"]);

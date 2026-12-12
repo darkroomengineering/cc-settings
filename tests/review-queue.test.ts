@@ -361,21 +361,16 @@ describe("tool-cadence hook — review-queue branch (e2e)", () => {
           tool_response: response,
         })});
         await gitStarted.promise;
-        let timer;
         try {
-          await Promise.race([
-            run({ tool_name: "Agent", tool_input: {} }),
-            new Promise((_, reject) => {
-              timer = setTimeout(() => reject(new Error("The Agent hook is blocked by Git")), 500);
-            }),
-          ]);
+          await run({ tool_name: "Agent", tool_input: {} });
+          const queue = await Bun.file(${JSON.stringify(join(home, ".claude", "tmp", "review-queue.json"))}).json();
+          if (queue.awaiting !== 1) throw new Error("Agent did not persist before Git resolved");
           if (${observesHead}) {
             const { updateReviewQueue } = await import(${JSON.stringify(resolve(import.meta.dir, "../src/lib/review-queue.ts"))});
             await updateReviewQueue(() => ({ kind: "drain", head: "new-head" }));
             await run({ tool_name: "Agent", tool_input: {} });
           }
         } finally {
-          clearTimeout(timer);
           gitResult.resolve("head");
           await bash;
         }

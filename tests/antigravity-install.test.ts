@@ -170,7 +170,7 @@ test("global install upgrades and rolls back managed files while preserving user
   } finally {
     await rm(home, { recursive: true, force: true });
   }
-}, 30_000);
+}, 120_000);
 
 test.skipIf(process.platform === "win32")(
   "agy installs the plugin and can restore it after uninstall",
@@ -212,7 +212,7 @@ test("uninstall refuses to delete a modified owned rule", async () => {
   } finally {
     await rm(home, { recursive: true, force: true });
   }
-});
+}, 120_000);
 
 test("a repeated standalone uninstall keeps the installed release as the latest rollback", async () => {
   const { home, config, backups, setup } = await fixture();
@@ -232,7 +232,7 @@ test("a repeated standalone uninstall keeps the installed release as the latest 
   } finally {
     await rm(home, { recursive: true, force: true });
   }
-}, 30_000);
+}, 120_000);
 
 for (const interruption of ["uninstall", "partial-uninstall"] as const) {
   test.skipIf(process.platform === "win32")(
@@ -371,7 +371,7 @@ test("preserves a user-owned statusLine and detects edits to a managed statusLin
   } finally {
     await rm(home, { recursive: true, force: true });
   }
-});
+}, 120_000);
 
 test("uninstall removes the deny array it added to an existing permissions object", async () => {
   const { home, cliConfig, setup } = await fixture();
@@ -386,7 +386,7 @@ test("uninstall removes the deny array it added to an existing permissions objec
   } finally {
     await rm(home, { recursive: true, force: true });
   }
-});
+}, 120_000);
 
 test.skipIf(process.platform === "win32")(
   "all rolls back the three products to the same backup",

@@ -1,9 +1,9 @@
-import { expect, test } from "bun:test";
-import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { afterAll, beforeAll, expect, test } from "bun:test";
+import { link, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { z } from "zod";
-import { envWithoutPath, gitBashPath, prependTestPath } from "./support/portable-process.ts";
+import { envWithoutPath, prependTestPath } from "./support/portable-process.ts";
 
 const CLI = resolve(import.meta.dir, "../src/scripts/independent-review.ts");
 const traceEntry = z.object({
@@ -21,6 +21,41 @@ function firstCall(trace: TraceEntry[]): TraceEntry {
   return call;
 }
 
+// Windows batch wrappers cannot carry the bridge's JSON arguments verbatim.
+let bin: string;
+beforeAll(async () => {
+  bin = await mkdtemp(join(tmpdir(), "cc-review-providers-"));
+  const source = join(bin, "model.js");
+  const suffix = process.platform === "win32" ? ".exe" : "";
+  const executable = join(bin, "agy" + suffix);
+  await writeFile(
+    source,
+    `import { appendFileSync } from "node:fs";
+import { basename } from "node:path";
+const name = basename(process.execPath, ".exe");
+const args = process.argv.slice(2);
+if (name === "codex" && args[0] === "login") process.exit(0);
+const input = await Bun.stdin.text();
+appendFileSync(process.env.REVIEW_TRACE, JSON.stringify({
+  name, args, input, cwd: process.cwd(), nested: process.env.CC_SETTINGS_INDEPENDENT_REVIEW,
+}) + "\\n");
+console.log(name === "agy" ? process.env.GEMINI_REPLY : \`Opinion from \${name}\`);
+`,
+  );
+  const build = Bun.spawn(
+    [process.execPath, "build", "--compile", source, "--outfile", executable],
+    {
+      stderr: "inherit",
+    },
+  );
+  if ((await build.exited) !== 0) throw new Error("Failed to build review fixture");
+  for (const name of ["claude", "codex"]) await link(executable, join(bin, name + suffix));
+}, 30_000);
+
+afterAll(async () => {
+  if (bin) await rm(bin, { recursive: true, force: true });
+});
+
 async function fixture(
   args: string[],
   options: {
@@ -33,31 +68,10 @@ async function fixture(
 ) {
   const dir = await mkdtemp(join(tmpdir(), "cc-independent-review-"));
   try {
-    const stubFile = join(dir, "model.js");
     const traceFile = join(dir, "trace.jsonl");
-    await writeFile(
-      stubFile,
-      `import { appendFileSync } from "node:fs";
-const [name, ...args] = process.argv.slice(2);
-if (name === "codex" && args[0] === "login") process.exit(0);
-const input = await Bun.stdin.text();
-appendFileSync(process.env.REVIEW_TRACE, JSON.stringify({
-  name, args, input, cwd: process.cwd(), nested: process.env.CC_SETTINGS_INDEPENDENT_REVIEW,
-}) + "\\n");
-console.log(name === "agy" ? process.env.GEMINI_REPLY : \`Opinion from \${name}\`);
-`,
-    );
-    for (const name of ["agy", "claude", "codex"]) {
-      const path = join(dir, name);
-      await writeFile(
-        path,
-        `#!/bin/sh\nexec "${gitBashPath(process.execPath)}" "${gitBashPath(stubFile)}" ${name} "$@"\n`,
-      );
-      await chmod(path, 0o755);
-    }
     const env = {
       ...envWithoutPath(),
-      PATH: prependTestPath(dir),
+      PATH: prependTestPath(bin),
       HOME: dir,
       USERPROFILE: dir,
       CLAUDECODE: options.host === "claude" ? "1" : undefined,
