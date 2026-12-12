@@ -134,6 +134,10 @@ jobs:
           bun test tests/install-e2e-bootstrap.test.ts tests/install-e2e-ownership.test.ts
           tests/install-e2e-upgrades.test.ts tests/golden-migrations.test.ts tests/plugin-install-guard.test.ts
           tests/antigravity-hook-command.test.ts
+      - name: Check Windows device paths, provider arguments and queue ordering
+        run: >-
+          bun test tests/drive.test.ts tests/independent-review.test.ts
+          tests/review-queue.test.ts tests/antigravity-install.test.ts
 
   install-bash-bootstrap:
     # Smoke test setup.sh's bootstrap path (the bash wrapper that ensures
