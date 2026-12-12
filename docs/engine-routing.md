@@ -65,9 +65,27 @@ Check `project`, `revision`, both selections and `blocked`. The example returns 
 - Optional `capacity` entries contain `account`, `pool`, `observedAt` in Unix milliseconds and `remaining` as a percentage. Pools are `codex`, `claude`, `agy-gemini` and `agy-claude`. Fresh positive readings take priority. Fresh zero excludes that account and pool. Readings older than ten minutes are stale. Unknown and stale capacity remain eligible.
 - Missing, mismatched, inactive, expired, disabled and local-only policies block selection. Restricted policies, named accounts and Claude hosted through Antigravity can appear in preview. The public runner excludes them.
 
+## Explain a recommendation
+
+Use `--explain` with the same project and expected revision for a local report. With no additional arguments, this option reads a project routing input on stdin, including the fixture clock `now`. It accepts no evidence. The compact preview without this option keeps its usual shape.
+
+```sh
+bun --no-env-file src/scripts/audit-route.ts --explain public-demo demo-1
+```
+
+Version 1 records the project, policy profile, revision, expiry and snapshot time (`asOf`). Times are Unix milliseconds. Each approved option lists its stage, tool, model, account, quota pool, last reading and selection status. The director also synthesizes the report. The two stages can share a quota pool. Count its remaining percentage once. Missing readings have null values. The `blocked` list explains model-level decisions.
+
+| Outcome | What to do |
+| --- | --- |
+| `review` | Confirm the current signed-in accounts, policy and exact public evidence before running the CLI. |
+| `preview-only` | The policy, named seat or delegated model requires an executor that can verify it. |
+| `manual` | At least one required role lacks a selection. Keep working manually. The CLI exits 2. |
+
+Reports are untrusted snapshots. Never use a saved report as approval or pass it to a provider. They include approved account labels and quota details, so keep them local. The input and report are each limited to 64 KiB. Invalid input or oversized output exits 1 without a report.
+
 ## Use Programa capacity
 
-To use an exported snapshot, set `"capacitySource": "programa"` in the approval file and omit `capacity`. Both `--preview-public` and `--run-public` read `~/.engine/programa-capacity.json` locally. The file contains just a `capacity` array with `current` seats. Missing or invalid exports stop the request. Refresh in Programa after switching accounts or when readings go stale. No account identity travels with an export. A change in the selected route during execution stops the handoff.
+To use an exported snapshot, set `"capacitySource": "programa"` in the approval file and omit `capacity`. The saved-project commands read `~/.engine/programa-capacity.json` locally. The file contains just a `capacity` array with `current` seats. Missing or invalid exports stop the request. Refresh in Programa after switching accounts or when readings go stale. No account identity travels with an export. A change in the selected route during execution stops the handoff.
 
 ## Run only after approval
 

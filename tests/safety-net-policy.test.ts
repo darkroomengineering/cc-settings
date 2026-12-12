@@ -2,6 +2,7 @@ import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { GIT_ISOLATION_ENV } from "./support/git.ts";
 
 // Each case spawns git several times; Windows runners need well over the 5 s default.
 setDefaultTimeout(30_000);
@@ -20,7 +21,11 @@ afterEach(() => {
 });
 
 function git(cwd: string, ...args: string[]): void {
-  const result = Bun.spawnSync(["git", ...args], { cwd, stderr: "pipe" });
+  const result = Bun.spawnSync(["git", ...args], {
+    cwd,
+    env: { ...process.env, ...GIT_ISOLATION_ENV },
+    stderr: "pipe",
+  });
   if (result.exitCode !== 0) throw new Error(result.stderr.toString());
 }
 

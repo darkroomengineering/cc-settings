@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   AuditRouteInput,
+  explainProjectAuditRoute,
   ProjectAuditInput,
   resolveAuditRoute,
   resolveProjectAuditRoute,
@@ -127,14 +128,30 @@ test.each([
   [["claude", "codex", "agy"], "codex", "agy"],
 ] as const)("project routing with %j installed", (harnesses, director, performance) => {
   const installed: readonly string[] = harnesses;
-  const route = resolveProjectAuditRoute({
+  const input = {
     ...project,
     available: available.filter(({ harness }) => installed.includes(harness)),
-  });
+  };
+  const route = resolveProjectAuditRoute(input);
   expect(route.director?.harness ?? null).toBe(director);
   expect(route.performance?.harness ?? null).toBe(performance);
   expect(route.synthesis).toEqual(route.director);
   expect(route.revision).toBe(policy.revision);
+  const report = explainProjectAuditRoute(input);
+  expect(report.outcome).toBe(director ? "preview-only" : "manual");
+  for (const stage of ["director", "performance"] as const) {
+    const selected = report.options.filter(
+      (entry) => entry.stage === stage && entry.status === "selected",
+    );
+    const seat = route[stage];
+    if (seat) {
+      const { model, harness, pool, account, capacity } = seat;
+      expect(selected).toHaveLength(1);
+      expect(selected[0]).toMatchObject({ model, harness, pool, account, capacity });
+    } else {
+      expect(selected).toHaveLength(0);
+    }
+  }
 });
 
 test.each([
@@ -285,6 +302,139 @@ const approved = {
   policy: { ...policy, effectiveAt: 0, expiresAt: Number.MAX_SAFE_INTEGER, allowed: seats },
 };
 
+test("explain reports only approved accounts and the reading used to rank each pool", () => {
+  const codex = { harness: "codex", models: ["gpt-6.3-astra"] };
+  const accounts = ["empty", "missing", "stale", "unknown", "chosen", "chosen"].map((account) => ({
+    ...codex,
+    account,
+  }));
+  const report = explainProjectAuditRoute({
+    ...project,
+    performance: false,
+    available: [
+      ...accounts.filter(({ account }) => account !== "missing"),
+      { ...codex, account: "hidden" },
+    ],
+    policy: { ...policy, allowed: accounts },
+    capacity: [
+      { ...reading, account: "hidden", remaining: 100 },
+      { ...reading, account: "missing", remaining: 50 },
+      { ...reading, account: "empty", remaining: 90 },
+      { ...reading, account: "empty" },
+      { ...reading, account: "stale", observedAt: now - 600_001 },
+      { ...reading, account: "unknown", observedAt: now + 1 },
+      { ...reading, account: "chosen", remaining: 26.5 },
+    ],
+  });
+  expect(report).toMatchObject({
+    version: 1,
+    project: "demo",
+    revision: "r7",
+    profile: policy.profile,
+    asOf: now,
+    expiresAt: policy.expiresAt,
+    performance: false,
+    outcome: "preview-only",
+  });
+  expect(
+    report.options.map(({ account, status, capacity, observedAt, remaining }) => [
+      account,
+      status,
+      capacity,
+      observedAt,
+      remaining,
+    ]),
+  ).toEqual([
+    ["empty", "exhausted", "exhausted", now, 0],
+    ["missing", "unavailable", "unknown", null, null],
+    ["stale", "eligible", "stale", now - 600_001, 0],
+    ["unknown", "eligible", "unknown", null, null],
+    ["chosen", "selected", "fresh", now, 26.5],
+  ]);
+  expect(report.blocked.every((item) => item.stage === "director")).toBe(true);
+  expect(JSON.stringify(report)).not.toContain("hidden");
+});
+
+test("explain distinguishes review from preview-only and manual decisions without dispatch", async () => {
+  const { evidenceSha256, ...metadata } = approved;
+  const input = { ...metadata, now };
+  for (const [override, outcome] of [
+    [{}, "review"],
+    [{ policy: { ...input.policy, profile: "restricted" } }, "preview-only"],
+    [{ requested: { performance: "claude-sonnet-5-5-medium" } }, "preview-only"],
+    [{ requested: { performance: "private-canary" } }, "manual"],
+    [{ policy: undefined }, "manual"],
+    [
+      { policy: { ...input.policy, project: "private-canary", revision: "private-canary" } },
+      "manual",
+    ],
+  ] as const) {
+    const [exit, stdout, stderr] = await preview({ ...input, ...override }, ["--explain"]);
+    expect(exit).toBe(outcome === "manual" ? 2 : 0);
+    const report = JSON.parse(stdout);
+    expect(report.outcome).toBe(outcome);
+    expect(stdout + stderr).not.toContain("private-canary");
+    expect(stdout + stderr).not.toContain(evidenceSha256);
+    if (report.profile === null) {
+      expect(report.options).toEqual([]);
+      expect(report.revision).toBeNull();
+      expect(report.expiresAt).toBeNull();
+    }
+  }
+});
+
+test("explain rejects malformed metadata and oversized output without echoing fields", async () => {
+  const allowed = Array.from({ length: 190 }, (_, index) => ({
+    harness: "codex",
+    account: `private-canary-${index}`,
+    models: ["gpt-6.3-astra", "gpt-6.2-sol"],
+  }));
+  const oversizedReport = { ...project, policy: { ...policy, allowed } };
+  expect(Buffer.byteLength(JSON.stringify(oversizedReport))).toBeLessThan(65536);
+  expect(
+    Buffer.byteLength(JSON.stringify(explainProjectAuditRoute(oversizedReport))),
+  ).toBeGreaterThan(65536);
+  for (const input of [
+    full,
+    { ...project, prompt: "private-canary" },
+    { ...project, policy: { ...policy, revision: "private-canary\u202e" } },
+    {
+      ...project,
+      policy: { ...policy, allowed: [{ ...allowed[0], account: "private-canary\0" }] },
+    },
+    oversizedReport,
+    { ...project, available: Array(500).fill(available[2]) },
+  ]) {
+    const [exit, stdout, stderr] = await preview(input, ["--explain"]);
+    expect(exit).toBe(1);
+    expect(stdout).toBe("");
+    expect(stderr).not.toContain("private-canary");
+  }
+  expect((await preview(project, ["--explain", "demo"]))[0]).toBe(1);
+});
+
+test("saved audit metadata must be bounded and valid UTF-8 before routing", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "engine-metadata-"));
+  const path = join(dir, "public-audit.json");
+  const snapshot = join(dir, "programa-capacity.json");
+  try {
+    const json = JSON.stringify(approved);
+    await Bun.write(path, json.padEnd(65536));
+    expect<unknown>(await readSettings(dir)).toEqual(approved);
+    await Bun.write(path, json.padEnd(65537));
+    await expect(readSettings(dir)).rejects.toThrow();
+    const invalid = Buffer.from(json);
+    invalid[invalid.indexOf("demo")] = 0xff;
+    await Bun.write(path, invalid);
+    await expect(readSettings(dir)).rejects.toThrow();
+    await Bun.write(path, JSON.stringify({ ...approved, capacitySource: "programa" }));
+    await Bun.write(snapshot, JSON.stringify({ capacity: [] }).padEnd(65537));
+    await expect(readSettings(dir)).rejects.toThrow();
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
 test("Programa and stdin previews agree on fresh and stale Gemini exhaustion", async () => {
   const home = await mkdtemp(join(tmpdir(), "engine-preview-"));
   const dir = join(home, ".engine");
@@ -314,6 +464,17 @@ test("Programa and stdin previews agree on fresh and stale Gemini exhaustion", a
       expect(route.performance.model).toBe(model);
       expect(saved[1] + saved[2]).not.toContain(evidenceSha256);
       expect(saved[1] + saved[2]).not.toContain("private-canary");
+      const [code, stdout, stderr] = await preview(
+        "private-canary",
+        ["--explain", "demo", "r7"],
+        home,
+      );
+      expect(code).toBe(0);
+      const report = JSON.parse(stdout);
+      expect(report).toEqual(explainProjectAuditRoute({ ...input, now: report.asOf }));
+      expect(report.outcome).toBe("review");
+      expect(stdout + stderr).not.toMatch(/private-canary|evidenceSha256/);
+      expect(stdout + stderr).not.toContain(evidenceSha256);
     }
   } finally {
     await rm(home, { recursive: true, force: true });
