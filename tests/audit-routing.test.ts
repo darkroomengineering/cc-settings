@@ -50,20 +50,21 @@ test("Neon only investigates performance when the mode includes it", () => {
   expect(resolveAuditRoute(full).performance?.model).toBe("gemini-4-neon-high");
 });
 
-async function preview(input: unknown, ...args: string[]) {
-  const proc = Bun.spawn([process.execPath, "src/scripts/audit-route.ts", ...args], {
-    cwd: `${import.meta.dir}/..`,
+async function preview(input: unknown, args: string[] = [], home?: string) {
+  const script = join(import.meta.dir, "..", "src", "scripts", "audit-route.ts");
+  const proc = Bun.spawn([process.execPath, "--no-env-file", script, ...args], {
+    cwd: home ?? join(import.meta.dir, ".."),
     stdin: new Blob([JSON.stringify(input)]),
     stdout: "pipe",
     stderr: "pipe",
-    env: { PATH: "" },
+    env: { PATH: "", HOME: home, USERPROFILE: home },
   });
   return Promise.all([proc.exited, proc.stdout.text(), proc.stderr.text()]);
 }
 
 test("preview requires no installed CLI and does not echo invalid metadata", async () => {
-  expect((await preview(full, "--preview-public", "", "r7"))[0]).toBe(1);
-  expect((await preview(full, "--preview-public", "demo", ""))[0]).toBe(1);
+  expect((await preview(full, ["--preview-public", "", "r7"]))[0]).toBe(1);
+  expect((await preview(full, ["--preview-public", "demo", ""]))[0]).toBe(1);
   const [code, output] = await preview(full);
   expect(code).toBe(0);
   expect(JSON.parse(output)).toEqual(resolveAuditRoute(full));
@@ -283,6 +284,41 @@ const approved = {
   available: seats,
   policy: { ...policy, effectiveAt: 0, expiresAt: Number.MAX_SAFE_INTEGER, allowed: seats },
 };
+
+test("Programa and stdin previews agree on fresh and stale Gemini exhaustion", async () => {
+  const home = await mkdtemp(join(tmpdir(), "engine-preview-"));
+  const dir = join(home, ".engine");
+  const { evidenceSha256, ...metadata } = approved;
+  try {
+    await Bun.write(
+      join(dir, "public-audit.json"),
+      JSON.stringify({ ...approved, capacitySource: "programa" }),
+    );
+    const clock = Date.now();
+    for (const [observedAt, model] of [
+      [clock - 60_000, "gpt-6.2-sol"],
+      [clock - 3_600_000, "gemini-4-neon-high"],
+    ] as const) {
+      const capacity = [{ account: "current", pool: "agy-gemini", observedAt, remaining: 0 }];
+      await Bun.write(join(dir, "programa-capacity.json"), JSON.stringify({ capacity }));
+      const input = { ...metadata, capacity, now: clock, expectedRevision: "r7" };
+      const [direct, saved] = await Promise.all([
+        preview(input, [], home),
+        preview("private-canary", ["--preview-public", "demo", "r7"], home),
+      ]);
+      expect(direct[0]).toBe(0);
+      expect(saved[0]).toBe(direct[0]);
+      const route = JSON.parse(saved[1]);
+      expect(route).toEqual(JSON.parse(direct[1]));
+      expect(route.director.model).toBe("gpt-6.3-astra");
+      expect(route.performance.model).toBe(model);
+      expect(saved[1] + saved[2]).not.toContain(evidenceSha256);
+      expect(saved[1] + saved[2]).not.toContain("private-canary");
+    }
+  } finally {
+    await rm(home, { recursive: true, force: true });
+  }
+});
 
 test("Programa can affect capacity only and cannot redirect an in-flight investigation", async () => {
   const dir = await mkdtemp(join(tmpdir(), "engine-usage-"));
