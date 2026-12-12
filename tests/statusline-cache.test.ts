@@ -10,6 +10,7 @@ import { describe, expect, setDefaultTimeout, test } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { spawnCapture } from "./support/proc.ts";
 
 const HOOK = resolve(import.meta.dir, "../src/hooks/statusline.ts");
 
@@ -29,24 +30,23 @@ function payload(promptCache?: Record<string, unknown>): Payload {
   return base;
 }
 
-async function statuslineOutput(input: Payload): Promise<string> {
+async function statuslineOutput(input: Payload, noColor = false): Promise<string> {
   const home = await mkdtemp(join(tmpdir(), "cc-statusline-cache-"));
-  const childEnv: Record<string, string> = {};
-  for (const [k, v] of Object.entries({ ...process.env, HOME: home, USERPROFILE: home })) {
-    if (v !== undefined) childEnv[k] = v;
+  try {
+    const result = await spawnCapture([process.execPath, "--no-env-file", HOOK], {
+      env: {
+        HOME: home,
+        USERPROFILE: home,
+        CC_SETTINGS_HOME: undefined,
+        NO_COLOR: noColor ? "1" : undefined,
+      },
+      stdin: JSON.stringify(input),
+    });
+    expect(result.exit).toBe(0);
+    return result.stdout;
+  } finally {
+    await rm(home, { recursive: true, force: true });
   }
-  const proc = Bun.spawn(["bun", HOOK], {
-    env: childEnv,
-    stdin: "pipe",
-    stdout: "pipe",
-    stderr: "pipe",
-  });
-  proc.stdin.write(JSON.stringify(input));
-  proc.stdin.end();
-  const out = await new Response(proc.stdout).text();
-  expect(await proc.exited).toBe(0);
-  await rm(home, { recursive: true, force: true });
-  return out;
 }
 
 describe("statusline context segment", () => {
@@ -127,5 +127,14 @@ describe("statusline prompt-cache segment", () => {
     expect(out).toContain("♻42%");
     // Red ANSI escape immediately preceding the ♻ glyph (RAW_SEQUENCES.red).
     expect(out).toContain("\x1b[38;2;227;6;19m♻42%");
+  });
+
+  test("NO_COLOR keeps the hit ratio without escape sequences", async () => {
+    const out = await statuslineOutput(
+      payload({ warm: true, caching_observed: true, requests: 14, hit_ratio: 0.42 }),
+      true,
+    );
+    expect(out).toContain("♻42%");
+    expect(out).not.toContain("\x1b[");
   });
 });

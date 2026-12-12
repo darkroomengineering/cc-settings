@@ -7,18 +7,24 @@ import { spawnCapture } from "./support/proc.ts";
 
 const HOOK = resolve(import.meta.dir, "..", "src", "hooks", "tool-cadence.ts");
 
+function runHook(home: string, stdin: string) {
+  return spawnCapture([process.execPath, "--no-env-file", HOOK], {
+    env: { HOME: home, USERPROFILE: home, CC_SETTINGS_HOME: undefined, CC_MAX_UNREVIEWED: "3" },
+    stdin,
+  });
+}
+
 test("a nudge persists legacy fields and debounces the next spawn", async () => {
   const home = await mkdtemp(join(tmpdir(), "cc-cadence-"));
   const stateDir = join(home, ".claude", "tmp");
   const stateFile = join(stateDir, "review-queue.json");
   const firstSpawnAt = Date.now() - 1000;
-  const env = { HOME: home, USERPROFILE: home, CC_MAX_UNREVIEWED: "3" };
   const stdin = JSON.stringify({ tool_name: "Agent", tool_input: {} });
   try {
     await mkdir(stateDir, { recursive: true });
     await writeFile(stateFile, JSON.stringify({ awaiting: 2, firstSpawnAt, lastHead: "head1" }));
     const before = Date.now();
-    const first = await spawnCapture(["bun", HOOK], { env, stdin });
+    const first = await runHook(home, stdin);
     expect(first.exit).toBe(0);
     expect(first.stdout).toContain("Review queue: 3");
     const nudged = JSON.parse(await readFile(stateFile, "utf8"));
@@ -31,7 +37,7 @@ test("a nudge persists legacy fields and debounces the next spawn", async () => 
     expect(nudged.firedAt).toBeGreaterThanOrEqual(before);
     expect(nudged.firedAt).toBeLessThanOrEqual(Date.now());
 
-    const second = await spawnCapture(["bun", HOOK], { env, stdin });
+    const second = await runHook(home, stdin);
     expect(second.exit).toBe(0);
     expect(second.stdout).not.toContain("Review queue:");
     expect(JSON.parse(await readFile(stateFile, "utf8"))).toEqual({ ...nudged, awaiting: 4 });
@@ -48,10 +54,7 @@ test("an inconsistent disk queue starts a fresh pending queue on spawn", async (
     await mkdir(stateDir, { recursive: true });
     await writeFile(stateFile, JSON.stringify({ awaiting: 3, lastHead: "head1" }));
     const before = Date.now();
-    const result = await spawnCapture(["bun", HOOK], {
-      env: { HOME: home, USERPROFILE: home, CC_MAX_UNREVIEWED: "3" },
-      stdin: JSON.stringify({ tool_name: "Agent", tool_input: {} }),
-    });
+    const result = await runHook(home, JSON.stringify({ tool_name: "Agent", tool_input: {} }));
     expect(result.exit).toBe(0);
     expect(result.stdout).not.toContain("Review queue:");
     const state = JSON.parse(await readFile(stateFile, "utf8"));
@@ -67,11 +70,10 @@ test("irrelevant Read and Write calls emit nothing and create no state", async (
   const home = await mkdtemp(join(tmpdir(), "cc-cadence-"));
   try {
     for (const toolName of ["Read", "Write"]) {
-      const result = await spawnCapture(["bun", HOOK], {
-        env: { HOME: home, USERPROFILE: home },
-        stdin: JSON.stringify({ tool_name: toolName, tool_input: { file_path: "/tmp/file.ts" } }),
-        stderr: "ignore",
-      });
+      const result = await runHook(
+        home,
+        JSON.stringify({ tool_name: toolName, tool_input: { file_path: "/tmp/file.ts" } }),
+      );
       expect(result.exit).toBe(0);
       expect(result.stdout.trim()).toBe("");
     }
