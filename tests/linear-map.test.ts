@@ -136,8 +136,28 @@ describe("linearMapAwareness", () => {
 
 const cleanups: string[] = [];
 afterEach(async () => {
-  await Promise.all(cleanups.splice(0).map((d) => rm(d, { recursive: true, force: true })));
+  await Promise.all(cleanups.splice(0).map(removeFixture));
 });
+
+// Windows can keep the launcher's cwd locked until the delayed command exits.
+// Only retry cleanup. The hook still has to reject the first late response.
+async function removeFixture(dir: string): Promise<void> {
+  const deadline = performance.now() + 4_000;
+  for (;;) {
+    try {
+      await rm(dir, { recursive: true, force: true });
+      return;
+    } catch (error) {
+      if (
+        !(error instanceof Error && "code" in error && error.code === "EBUSY") ||
+        performance.now() >= deadline
+      ) {
+        throw error;
+      }
+      await Bun.sleep(100);
+    }
+  }
+}
 
 async function tempDir(prefix: string): Promise<string> {
   const dir = await sandbox(prefix);
