@@ -17,9 +17,8 @@ import { hasCommand } from "./platform.ts";
 import {
   collectText,
   independentReviewEnv,
-  KILL_DRAIN_GRACE_MS,
-  killProcessTree,
   settlesWithin,
+  stopTimedOutProvider,
 } from "./process-tree.ts";
 import { redactSecrets } from "./redact.ts";
 
@@ -455,11 +454,7 @@ export async function runCodexExec(opts: CodexRunOptions): Promise<CodexRunResul
       await finished; // a pipe read error reaches the catch below
     } else {
       timedOut = proc.exitCode === null && proc.signalCode === null;
-      if (timedOut) {
-        // SIGKILL, so a process that ignores SIGTERM cannot outrun the ceiling.
-        killProcessTree(proc);
-        await settlesWithin(finished, KILL_DRAIN_GRACE_MS);
-      }
+      await stopTimedOutProvider(proc, finished, startedAt);
       stdoutPipe.cancel();
       stderrPipe.cancel();
     }
