@@ -207,6 +207,8 @@ async function fakeGh(home: string, reply: Reply = {}) {
       "  *contents/linear-map.json*)",
       '    [ "$GH_PROMPT_DISABLED" = 1 ] || exit 1',
       '    [ -n "$FAKE_MAP" ] || exit 1',
+      // Delayed children outlive the hook and would lock the temporary repo on Windows.
+      "    cd / || exit 1",
       '    if [ "$FAKE_RESPONSE" = late ]; then',
       "      exec bun --no-env-file -e 'await Bun.sleep(2500); console.log(process.env.FAKE_MAP)'",
       "    fi",
