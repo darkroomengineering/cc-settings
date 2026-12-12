@@ -264,6 +264,53 @@ describe("parseCodexSession", () => {
 });
 
 describe("buildCodexReport", () => {
+  test("credits each complete response to its model and session regardless of rollout order", () => {
+    const main = parseCodexSession(
+      [
+        codexMeta("main", "/repo"),
+        codexTurn("a", "gpt-6-luna"),
+        codexRecord("r1", "a", codexUsage(0, 0, 0, 0)),
+        codexRecord("r2", "a", codexUsage(80, 80, 10, 10)),
+      ].join("\n"),
+    );
+    const sub = parseCodexSession(
+      [
+        codexMeta("sub", "/repo", { subagent: { other: "guardian" } }),
+        codexTurn("b", "gpt-6-astra"),
+        codexRecord("r1", "b", codexUsage(40, 12, 10, 4)),
+        codexRecord("r2", "b", codexUsage(80, 0, 20, 0)),
+      ].join("\n"),
+    );
+    if (!main || !sub) throw new Error("fixture did not parse");
+    const tokens = { input: 120, cached: 12, cacheWrite: 0, output: 30, reasoning: 4 };
+    for (const sessions of [
+      [main, sub],
+      [sub, main],
+    ]) {
+      const report = buildCodexReport(sessions);
+      expect(report.sessions).toEqual({ main: 1, subagent: 1 });
+      expect(report.requests).toEqual({ main: 0, subagent: 2 });
+      expect(report.tokens.subagent).toEqual(tokens);
+      expect(report.byModel).toEqual({ "gpt-6-astra": tokens });
+    }
+  });
+
+  test("keeps the first response on input plus output ties despite cached and reasoning subsets", () => {
+    const session = parseCodexSession(
+      [
+        codexMeta("main", "/repo"),
+        codexTurn("a", "gpt-6-luna"),
+        codexRecord("r1", "a", codexUsage(80, 0, 20, 0)),
+        codexTurn("b", "gpt-6-astra"),
+        codexRecord("r1", "b", codexUsage(60, 60, 40, 40)),
+      ].join("\n"),
+    );
+    if (!session) throw new Error("fixture did not parse");
+    expect(buildCodexReport([session]).byModel).toEqual({
+      "gpt-6-luna": { input: 80, cached: 0, cacheWrite: 0, output: 20, reasoning: 0 },
+    });
+  });
+
   test("splits main and subagent, dedupes response ids across rollouts, reports no cost", () => {
     const main = parseCodexSession(
       [

@@ -425,18 +425,23 @@ export function buildCodexReport(sessions: CodexSession[]): CodexReport {
     peakContextShare: 0,
     cost: null,
   };
-  const seen = new Set<string>();
+  const responses = new Map<string, { kind: CodexSession["kind"]; request: CodexRequest }>();
   const peaks: number[] = [];
   for (const s of sessions) {
     report.sessions[s.kind]++;
     if (s.peakContextShare > 0) peaks.push(s.peakContextShare);
     for (const r of s.requests) {
-      if (seen.has(r.id)) continue;
-      seen.add(r.id);
-      report.requests[s.kind]++;
-      report.tokens[s.kind] = addCodex(report.tokens[s.kind], r.tokens);
-      report.byModel[r.model] = addCodex(report.byModel[r.model] ?? codexZero(), r.tokens);
+      const previous = responses.get(r.id)?.request.tokens;
+      if (!previous || r.tokens.input + r.tokens.output > previous.input + previous.output) {
+        responses.set(r.id, { kind: s.kind, request: r });
+      }
     }
+  }
+  for (const { kind, request } of responses.values()) {
+    const { model, tokens } = request;
+    report.requests[kind]++;
+    report.tokens[kind] = addCodex(report.tokens[kind], tokens);
+    report.byModel[model] = addCodex(report.byModel[model] ?? codexZero(), tokens);
   }
   report.peakContextShare = median(peaks);
   return report;
