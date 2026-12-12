@@ -65,15 +65,9 @@ jobs:
         SECURITY.md
 
   test:
-    # Linux tests run in the bun job above. The full Windows suite takes ~23
-    # minutes, so it runs only on pushes to main. PRs get Windows coverage from install-e2e and install-ps1-bootstrap.
-    # Draft PRs skip it; it runs when the PR is marked ready for review.
+    name: test (macos-latest)
     if: github.event_name == 'push' || !github.event.pull_request.draft
-    strategy:
-      fail-fast: false
-      matrix:
-        os: ${{ github.event_name == 'push' && fromJSON('["macos-latest","windows-latest"]') || fromJSON('["macos-latest"]') }}
-    runs-on: ${{ matrix.os }}
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
         with:
@@ -82,8 +76,28 @@ jobs:
         with:
           bun-version: ">=1.1.30"
       - run: bun install --frozen-lockfile
-      # The parallel run skips *.acceptance.test.ts; the script runs those alone.
       - run: bun run test
+
+  windows:
+    # Process-heavy fixtures share the runner's process table and wall-clock
+    # deadlines. Parallelize across machines and isolate each file within one.
+    if: github.event_name == 'push'
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: ">=1.1.30"
+      - run: bun install --frozen-lockfile
+      - run: bun test --parallel=1 --shard=${{ matrix.shard }}/4 --path-ignore-patterns '**/*.acceptance.test.ts'
+      - if: ${{ !cancelled() && matrix.shard == 1 }}
+        run: bun run test:acceptance
 
   schemas:
     # Fails if `bun run schemas:emit` or `bun run manifests:emit` would produce a
@@ -138,6 +152,9 @@ jobs:
         run: >-
           bun test tests/drive.test.ts tests/independent-review.test.ts
           tests/review-queue.test.ts tests/antigravity-install.test.ts
+      - run: bun test tests/claude-bridge.test.ts -t 'holds the pipes'
+      - run: bun test tests/session-continuity.test.ts -t 'artifact trail, capped'
+      - run: bun test tests/safety-net.test.ts -t 'protects repo metadata'
 
   install-bash-bootstrap:
     # Smoke test setup.sh's bootstrap path (the bash wrapper that ensures
